@@ -155,11 +155,12 @@ export const App: React.FC = () => {
   };
 
   const handleModeChange = async (mode: 'Simulation' | 'GtsHardware') => {
-    if (mode === 'GtsHardware' && !gtsAvailable) {
-      alert('A ligação directa à placa Googoltech (gts.dll) é activada na Fase 2 no PC da máquina CNC.');
-      return;
+    try {
+      const next = await bridge.invoke<ControllerState>('motion.connect', { mode });
+      if (next) setState(next);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Não foi possível ligar à placa Googoltech GTS.');
     }
-    await bridge.invoke('motion.connect', { mode });
   };
 
   return (
@@ -246,6 +247,9 @@ export const App: React.FC = () => {
           onToggleSpindle={(enabled, rpm) => bridge.invoke('motion.spindle', { enabled, rpm })}
           onFeedConveyor={(distanceMm) => bridge.invoke('motion.conveyor', { distanceMm })}
           onImportTpsFolder={handleImportTpsFolder}
+          onSetServo={(enabled) => bridge.invoke('motion.setServo', { enabled })}
+          onUpdateSafetyOptions={(opts) => bridge.invoke('motion.setSafetyOptions', opts)}
+          onSetOutputBit={(bit, enabled) => bridge.invoke('motion.setOutputBit', { bit, enabled })}
         />
       </div>
     </div>

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BladeFlow.Core.Models;
@@ -23,6 +22,26 @@ public enum MachineRunState
     Alarm
 }
 
+public sealed class HardwareSafetyOptions
+{
+    public bool MonitorOnly { get; set; } = true;
+    public int SpeedLimitPercent { get; set; } = 10;
+    public bool EStopActiveLow { get; set; } = true;
+    public bool CollisionActiveLow { get; set; } = false;
+    public bool OutputsActiveLow { get; set; } = true;
+    public short CardNumber { get; set; } = 0;
+
+    public HardwareSafetyOptions Normalize() => new()
+    {
+        MonitorOnly = MonitorOnly,
+        SpeedLimitPercent = Math.Clamp(SpeedLimitPercent, 5, 100),
+        EStopActiveLow = EStopActiveLow,
+        CollisionActiveLow = CollisionActiveLow,
+        OutputsActiveLow = OutputsActiveLow,
+        CardNumber = CardNumber
+    };
+}
+
 public sealed class DigitalIoSnapshot
 {
     public bool EStopActive { get; set; }
@@ -33,6 +52,15 @@ public sealed class DigitalIoSnapshot
     public int SpindleRpm { get; set; }
     public bool ConveyorMoving { get; set; }
     public bool PenDown { get; set; }
+
+    // Raw hardware diagnostics (Phase 2)
+    public int RawDiMask { get; set; }
+    public int RawDoMask { get; set; }
+    public int LimitPosMask { get; set; }
+    public int LimitNegMask { get; set; }
+    public int HomeMask { get; set; }
+    public int AlarmMask { get; set; }
+    public int[] AxisStatusMasks { get; set; } = new int[8];
 }
 
 public sealed class ControllerState
@@ -40,6 +68,13 @@ public sealed class ControllerState
     public ControllerMode Mode { get; set; } = ControllerMode.Simulation;
     public MachineRunState RunState { get; set; } = MachineRunState.Disconnected;
     public bool IsHomed { get; set; }
+    public bool ServoEnabled { get; set; }
+    public bool MonitorOnly { get; set; } = true;
+    public int SpeedLimitPercent { get; set; } = 10;
+    public bool EStopActiveLow { get; set; } = true;
+    public bool OutputsActiveLow { get; set; } = true;
+    public string? GtsDllPath { get; set; }
+
     public double X { get; set; }
     public double Y { get; set; }
     public double Z { get; set; } = 10.0;
@@ -62,6 +97,8 @@ public interface IMotionController : IDisposable
 
     Task<bool> ConnectAsync(MachineProfile profile);
     Task DisconnectAsync();
+    bool SetServoEnabled(bool enabled);
+    void UpdateSafetyOptions(HardwareSafetyOptions options);
     Task<bool> HomeAllAsync(CancellationToken ct = default);
     Task<bool> JogAsync(string axis, double deltaMm, double speedMmPerSec, CancellationToken ct = default);
     Task<bool> MoveToAsync(double x, double y, double z, double speedMmPerSec, CancellationToken ct = default);

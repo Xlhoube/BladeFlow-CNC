@@ -151,6 +151,12 @@ export interface ControllerState {
   mode: 'Simulation' | 'GtsHardware';
   runState: 'Disconnected' | 'Idle' | 'Homing' | 'Running' | 'Paused' | 'EmergencyStop' | 'Alarm';
   isHomed: boolean;
+  servoEnabled: boolean;
+  monitorOnly: boolean;
+  speedLimitPercent: number;
+  eStopActiveLow: boolean;
+  outputsActiveLow: boolean;
+  gtsDllPath?: string | null;
   x: number;
   y: number;
   z: number;
@@ -171,5 +177,12 @@ export interface ControllerState {
     spindleRpm: number;
     conveyorMoving: boolean;
     penDown: boolean;
+    rawDiMask: number;
+    rawDoMask: number;
+    limitPosMask: number;
+    limitNegMask: number;
+    homeMask: number;
+    alarmMask: number;
+    axisStatusMasks: number[];
   };
 }

@@ -17,13 +17,16 @@ public sealed class SimulatedMotionController : IMotionController
     {
         Mode = ControllerMode.Simulation,
         RunState = MachineRunState.Disconnected,
+        ServoEnabled = true,
+        MonitorOnly = false,
+        SpeedLimitPercent = 100,
         StatusMessage = "Simulador pronto"
     };
 
     private MachineProfile _profile = new();
+    private HardwareSafetyOptions _options = new() { MonitorOnly = false, SpeedLimitPercent = 100 };
     private CancellationTokenSource? _jobCts;
     private volatile bool _paused;
-    private readonly bool[] _extraOutputs = new bool[32];
 
     public ControllerMode Mode => ControllerMode.Simulation;
     public event Action<ControllerState>? StateChanged;
@@ -37,6 +40,12 @@ public sealed class SimulatedMotionController : IMotionController
                 Mode = _state.Mode,
                 RunState = _state.RunState,
                 IsHomed = _state.IsHomed,
+                ServoEnabled = _state.ServoEnabled,
+                MonitorOnly = _state.MonitorOnly,
+                SpeedLimitPercent = _state.SpeedLimitPercent,
+                EStopActiveLow = _state.EStopActiveLow,
+                OutputsActiveLow = _state.OutputsActiveLow,
+                GtsDllPath = _state.GtsDllPath,
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
@@ -57,7 +66,14 @@ public sealed class SimulatedMotionController : IMotionController
                     SpindleOn = _state.Io.SpindleOn,
                     SpindleRpm = _state.Io.SpindleRpm,
                     ConveyorMoving = _state.Io.ConveyorMoving,
-                    PenDown = _state.Io.PenDown
+                    PenDown = _state.Io.PenDown,
+                    RawDiMask = _state.Io.RawDiMask,
+                    RawDoMask = _state.Io.RawDoMask,
+                    LimitPosMask = _state.Io.LimitPosMask,
+                    LimitNegMask = _state.Io.LimitNegMask,
+                    HomeMask = _state.Io.HomeMask,
+                    AlarmMask = _state.Io.AlarmMask,
+                    AxisStatusMasks = (int[])_state.Io.AxisStatusMasks.Clone()
                 }
             };
         }
@@ -69,6 +85,9 @@ public sealed class SimulatedMotionController : IMotionController
         {
             _profile = profile;
             _state.RunState = MachineRunState.Idle;
+            _state.ServoEnabled = !_options.MonitorOnly;
+            _state.MonitorOnly = _options.MonitorOnly;
+            _state.SpeedLimitPercent = _options.SpeedLimitPercent;
             _state.Io.EStopActive = false;
             _state.StatusMessage = $"Simulador ligado ({profile.Name})";
         }
@@ -83,6 +102,7 @@ public sealed class SimulatedMotionController : IMotionController
         {
             _state.RunState = MachineRunState.Disconnected;
             _state.IsHomed = false;
+            _state.ServoEnabled = false;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
             _state.StatusMessage = "Simulador desligado";
@@ -91,12 +111,43 @@ public sealed class SimulatedMotionController : IMotionController
         return Task.CompletedTask;
     }
 
+    public bool SetServoEnabled(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive && enabled) return false;
+            _state.ServoEnabled = enabled;
+            _state.StatusMessage = enabled ? "Servos ligados (Simulação)" : "Servos desligados";
+        }
+        Notify();
+        return true;
+    }
+
+    public void UpdateSafetyOptions(HardwareSafetyOptions options)
+    {
+        lock (_gate)
+        {
+            _options = options.Normalize();
+            _state.MonitorOnly = _options.MonitorOnly;
+            _state.SpeedLimitPercent = _options.SpeedLimitPercent;
+            _state.EStopActiveLow = _options.EStopActiveLow;
+            _state.OutputsActiveLow = _options.OutputsActiveLow;
+            if (_options.MonitorOnly) _state.ServoEnabled = false;
+        }
+        Notify();
+    }
+
     public async Task<bool> HomeAllAsync(CancellationToken ct = default)
     {
         lock (_gate)
         {
             if (_state.RunState == MachineRunState.EmergencyStop || _state.RunState == MachineRunState.Disconnected)
                 return false;
+            if (_state.MonitorOnly)
+            {
+                _state.StatusMessage = "Modo Só Leitura activo — desactive para movimentar";
+                return false;
+            }
             _state.RunState = MachineRunState.Homing;
             _state.StatusMessage = "A executar Homing aos eixos...";
         }
@@ -124,6 +175,8 @@ public sealed class SimulatedMotionController : IMotionController
         lock (_gate)
         {
             if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected or MachineRunState.Running)
+                return Task.FromResult(false);
+            if (_state.MonitorOnly || !_state.ServoEnabled)
                 return Task.FromResult(false);
 
             double maxX = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
@@ -155,6 +208,8 @@ public sealed class SimulatedMotionController : IMotionController
         lock (_gate)
         {
             if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected)
+                return Task.FromResult(false);
+            if (_state.MonitorOnly || !_state.ServoEnabled)
                 return Task.FromResult(false);
 
             double maxX = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
@@ -222,6 +277,7 @@ public sealed class SimulatedMotionController : IMotionController
         lock (_gate)
         {
             _state.RunState = MachineRunState.EmergencyStop;
+            _state.ServoEnabled = false;
             _state.Io.EStopActive = true;
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
@@ -257,6 +313,7 @@ public sealed class SimulatedMotionController : IMotionController
             _state.Io.VacuumMasterOn = enabled;
             if (enabled && !_state.Io.VacuumZonesOn.Any(z => z))
                 _state.Io.VacuumZonesOn[0] = true;
+            SyncDoBit(_profile.Ports.VacuumPumpPort, enabled);
             _state.StatusMessage = enabled ? "Bomba de vácuo ligada" : "Bomba de vácuo desligada";
         }
         Notify();
@@ -268,6 +325,8 @@ public sealed class SimulatedMotionController : IMotionController
         {
             if (zoneIndex < 0 || zoneIndex >= _state.Io.VacuumZonesOn.Length) return;
             _state.Io.VacuumZonesOn[zoneIndex] = enabled;
+            if (zoneIndex < _profile.Ports.VacuumZonePorts.Count)
+                SyncDoBit(_profile.Ports.VacuumZonePorts[zoneIndex], enabled);
             _state.StatusMessage = $"Zona de vácuo {zoneIndex + 1}: {(enabled ? "ON" : "OFF")}";
         }
         Notify();
@@ -280,6 +339,7 @@ public sealed class SimulatedMotionController : IMotionController
             if (_state.Io.EStopActive && enabled) return;
             _state.Io.SpindleOn = enabled;
             _state.Io.SpindleRpm = enabled ? Math.Clamp(rpm, 3000, 60000) : 0;
+            SyncDoBit(_profile.Ports.SpindlePort, enabled);
             _state.StatusMessage = enabled ? $"Fresa ligada a {_state.Io.SpindleRpm} RPM" : "Fresa desligada";
         }
         Notify();
@@ -342,7 +402,7 @@ public sealed class SimulatedMotionController : IMotionController
 
                 var seg = plan.Segments[i];
                 double dist = Math.Sqrt((seg.X2 - seg.X1) * (seg.X2 - seg.X1) + (seg.Y2 - seg.Y1) * (seg.Y2 - seg.Y1));
-                double speed = Math.Max(20.0, seg.SpeedMmPerSec);
+                double speed = Math.Max(20.0, seg.SpeedMmPerSec * (_options.SpeedLimitPercent / 100.0));
                 int steps = seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.Rapid
                     ? Math.Clamp((int)Math.Ceiling(dist / 35.0), 1, 10)
                     : 1;
@@ -432,8 +492,19 @@ public sealed class SimulatedMotionController : IMotionController
 
     public void SetDigitalOutput(int bit, bool value)
     {
-        if (bit >= 0 && bit < _extraOutputs.Length)
-            _extraOutputs[bit] = value;
+        lock (_gate)
+        {
+            SyncDoBit(bit, value);
+        }
+        Notify();
+    }
+
+    private void SyncDoBit(int oneBasedPort, bool value)
+    {
+        if (oneBasedPort is < 1 or > 16) return;
+        int mask = 1 << (oneBasedPort - 1);
+        if (value) _state.Io.RawDoMask |= mask;
+        else _state.Io.RawDoMask &= ~mask;
     }
 
     private void Notify() => StateChanged?.Invoke(GetState());

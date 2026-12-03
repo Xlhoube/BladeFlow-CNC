@@ -14,6 +14,8 @@ import {
   Disc,
   ChevronsLeftRight,
   FolderOpen,
+  Shield,
+  Power,
 } from 'lucide-react';
 import type {
   ControllerState,
@@ -41,6 +43,14 @@ interface RightPanelProps {
   onToggleSpindle: (enabled: boolean, rpm: number) => void;
   onFeedConveyor: (distanceMm: number) => void;
   onImportTpsFolder: () => void;
+  onSetServo: (enabled: boolean) => void;
+  onUpdateSafetyOptions: (opts: {
+    monitorOnly?: boolean;
+    speedLimitPercent?: number;
+    eStopActiveLow?: boolean;
+    outputsActiveLow?: boolean;
+  }) => void;
+  onSetOutputBit: (bit: number, enabled: boolean) => void;
 }
 
 const OP_LABELS: { value: CutOperationType; label: string }[] = [
@@ -69,6 +79,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onToggleSpindle,
   onFeedConveyor,
   onImportTpsFolder,
+  onSetServo,
+  onUpdateSafetyOptions,
+  onSetOutputBit,
 }) => {
   const [tab, setTab] = useState<'job' | 'manual' | 'tuning'>('job');
   const [jogStep, setJogStep] = useState(10);
@@ -78,8 +91,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
 
+  const isOutputActive = (bitIndex0: number) => {
+    const bitHigh = (state.io.rawDoMask & (1 << bitIndex0)) !== 0;
+    return state.mode === 'GtsHardware' && state.outputsActiveLow ? !bitHigh : bitHigh;
+  };
+
   return (
-    <aside className="w-[380px] bg-[#111827] border-l border-[#263248] flex flex-col shrink-0">
+    <aside className="w-[390px] bg-[#111827] border-l border-[#263248] flex flex-col shrink-0">
       {/* 3 Clear Single-Click Tabs */}
       <div className="grid grid-cols-3 border-b border-[#263248] bg-[#0e1420]">
         <button
@@ -301,7 +319,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 />
               </div>
               <div className="text-[11px] text-slate-300 flex justify-between">
-                <span>{state.statusMessage}</span>
+                <span className="truncate">{state.statusMessage}</span>
                 <span>{Math.round(state.jobProgress * 100)}%</span>
               </div>
             </div>
@@ -310,6 +328,55 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
         {tab === 'manual' && (
           <>
+            {/* Safety & Servos Bar */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                  <Shield size={14} className="text-amber-400" />
+                  <span>Segurança & Servos</span>
+                </span>
+                <button
+                  onClick={() => onSetServo(!state.servoEnabled)}
+                  disabled={state.monitorOnly}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition disabled:opacity-40 ${
+                    state.servoEnabled
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-[#0b0f17] text-slate-300 border border-[#2d3b55]'
+                  }`}
+                >
+                  <Power size={12} />
+                  <span>{state.servoEnabled ? 'Servos ON' : 'Servos OFF'}</span>
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={state.monitorOnly}
+                    onChange={(e) => onUpdateSafetyOptions({ monitorOnly: e.target.checked })}
+                    className="accent-amber-400"
+                  />
+                  <span>Só Leitura</span>
+                </label>
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-400 mr-1">Vel.:</span>
+                  {[10, 25, 50, 100].map((pct) => (
+                    <button
+                      key={pct}
+                      onClick={() => onUpdateSafetyOptions({ speedLimitPercent: pct })}
+                      className={`px-1.5 py-0.5 rounded text-[11px] ${
+                        state.speedLimitPercent === pct
+                          ? 'bg-amber-600 text-white font-semibold'
+                          : 'bg-[#0b0f17] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {/* Live DRO */}
             <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 grid grid-cols-4 gap-2 font-mono text-center">
               {[
@@ -493,7 +560,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <>
             <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-200">Perfil Hardware TPS</span>
+                <span className="font-semibold text-slate-200">Perfil Hardware TPS & Polaridade</span>
                 <button
                   onClick={onImportTpsFolder}
                   className="flex items-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] px-2 py-1 rounded text-[11px]"
@@ -508,23 +575,43 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 <div>Origem: <span className="text-white font-mono">{profile.originPosition}</span></div>
                 <div>Sensor AKI: <span className="text-white font-mono">{profile.autoToolHeightX}, {profile.autoToolHeightY}</span></div>
               </div>
+              <div className="pt-1.5 border-t border-[#263248] flex items-center justify-between text-[11px] text-slate-300">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={state.eStopActiveLow}
+                    onChange={(e) => onUpdateSafetyOptions({ eStopActiveLow: e.target.checked })}
+                    className="accent-cyan-400"
+                  />
+                  <span>E-Stop Active-Low (NC)</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={state.outputsActiveLow}
+                    onChange={(e) => onUpdateSafetyOptions({ outputsActiveLow: e.target.checked })}
+                    className="accent-cyan-400"
+                  />
+                  <span>Saídas ACC2 Active-Low</span>
+                </label>
+              </div>
             </div>
 
-            {/* Live Digital I/O LEDs */}
+            {/* Named Safety & Peripheral LEDs */}
             <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2">
-              <div className="text-xs font-semibold text-slate-200">Estado I/O Digital (GTS / GA1-400)</div>
+              <div className="text-xs font-semibold text-slate-200">Estado I/O & Fins de Curso</div>
               <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                 {[
                   { label: `E-Stop (DI ${profile.ports.stopPort})`, active: state.io.eStopActive, danger: true },
                   { label: `Anticolisão (DI ${profile.ports.collisionAvoidancePort})`, active: state.io.collisionTriggered, danger: true },
                   { label: `Bomba Vácuo (DO ${profile.ports.vacuumPumpPort})`, active: state.io.vacuumMasterOn },
                   { label: `Fresa (DO ${profile.ports.spindlePort})`, active: state.io.spindleOn },
-                  { label: `Ferramenta Baixa`, active: state.io.penDown },
-                  { label: `Tapete Activo`, active: state.io.conveyorMoving },
+                  { label: `+Lim / -Lim`, active: (state.io.limitPosMask | state.io.limitNegMask) !== 0, danger: true },
+                  { label: `Home / Alarme`, active: state.io.alarmMask !== 0, danger: true },
                 ].map((led) => (
                   <div key={led.label} className="flex items-center gap-2 bg-[#0b0f17] px-2 py-1.5 rounded border border-[#263248]">
                     <span
-                      className={`w-2.5 h-2.5 rounded-full ${
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                         led.active
                           ? led.danger
                             ? 'bg-red-500 shadow-[0_0_8px_#ef4444]'
@@ -535,6 +622,53 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     <span className="text-slate-300 truncate">{led.label}</span>
                   </div>
                 ))}
+              </div>
+            </div>
+
+            {/* 16-bit DI & DO Matrix */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2.5">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-300 mb-1">Entradas Digitais (DI 1..16)</div>
+                <div className="grid grid-cols-8 gap-1 font-mono text-[10px]">
+                  {Array.from({ length: 16 }, (_, i) => {
+                    const high = (state.io.rawDiMask & (1 << i)) !== 0;
+                    return (
+                      <div
+                        key={i}
+                        className={`py-1 rounded text-center border ${
+                          high
+                            ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300 font-bold'
+                            : 'bg-[#0b0f17] border-[#263248] text-slate-500'
+                        }`}
+                      >
+                        {i + 1}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-semibold text-slate-300 mb-1">Saídas Digitais (DO 1..16)</div>
+                <div className="grid grid-cols-8 gap-1 font-mono text-[10px]">
+                  {Array.from({ length: 16 }, (_, i) => {
+                    const on = isOutputActive(i);
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => onSetOutputBit(i + 1, !on)}
+                        title={`Alternar DO ${i + 1}`}
+                        className={`py-1 rounded text-center border transition ${
+                          on
+                            ? 'bg-emerald-500/25 border-emerald-500/60 text-emerald-300 font-bold'
+                            : 'bg-[#0b0f17] border-[#263248] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {i + 1}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 

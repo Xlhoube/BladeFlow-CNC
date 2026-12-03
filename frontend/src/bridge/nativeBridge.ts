@@ -276,6 +276,12 @@ class NativeBridge {
     mode: 'Simulation',
     runState: 'Idle',
     isHomed: true,
+    servoEnabled: true,
+    monitorOnly: false,
+    speedLimitPercent: 100,
+    eStopActiveLow: true,
+    outputsActiveLow: true,
+    gtsDllPath: null,
     x: 0,
     y: 0,
     z: 10,
@@ -296,6 +302,13 @@ class NativeBridge {
       spindleRpm: 0,
       conveyorMoving: false,
       penDown: false,
+      rawDiMask: 0xFFFE,
+      rawDoMask: 0,
+      limitPosMask: 0,
+      limitNegMask: 0,
+      homeMask: 0,
+      alarmMask: 0,
+      axisStatusMasks: [0x200, 0x200, 0x200, 0x200, 0, 0, 0, 0],
     },
   };
 
@@ -382,10 +395,6 @@ class NativeBridge {
         };
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
-      case 'file.loadSample': {
-        this.mockDoc = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
-        return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
-      }
       case 'layer.update': {
         const layer = params.layer as VectorLayer;
         this.mockDoc.layers = this.mockDoc.layers.map((l) => (l.id === layer.id ? layer : l));
@@ -454,7 +463,32 @@ class NativeBridge {
         }
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
+      case 'motion.setServo':
+        this.mockState.servoEnabled = Boolean(params.enabled);
+        this.mockState.statusMessage = this.mockState.servoEnabled ? 'Servos activos' : 'Servos desligados';
+        this.emitMock();
+        return this.mockState.servoEnabled;
+      case 'motion.setSafetyOptions':
+        if (params.monitorOnly !== undefined) this.mockState.monitorOnly = Boolean(params.monitorOnly);
+        if (params.speedLimitPercent !== undefined) this.mockState.speedLimitPercent = Number(params.speedLimitPercent);
+        if (params.eStopActiveLow !== undefined) this.mockState.eStopActiveLow = Boolean(params.eStopActiveLow);
+        if (params.outputsActiveLow !== undefined) this.mockState.outputsActiveLow = Boolean(params.outputsActiveLow);
+        if (this.mockState.monitorOnly) this.mockState.servoEnabled = false;
+        this.emitMock();
+        return this.cloneMockState();
+      case 'motion.setOutputBit': {
+        const bit = Number(params.bit);
+        const on = Boolean(params.enabled);
+        if (bit >= 1 && bit <= 16) {
+          const m = 1 << (bit - 1);
+          if (on) this.mockState.io.rawDoMask |= m;
+          else this.mockState.io.rawDoMask &= ~m;
+          this.emitMock();
+        }
+        return true;
+      }
       case 'motion.home':
+        if (this.mockState.monitorOnly || !this.mockState.servoEnabled) return false;
         this.mockState.x = 0;
         this.mockState.y = 0;
         this.mockState.z = 10;
@@ -464,6 +498,7 @@ class NativeBridge {
         this.emitMock();
         return true;
       case 'motion.jog': {
+        if (this.mockState.monitorOnly || !this.mockState.servoEnabled) return false;
         const axis = String(params.axis || 'X');
         const delta = Number(params.deltaMm || 0);
         if (axis === 'X') this.mockState.x = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.x + delta));
@@ -506,6 +541,7 @@ class NativeBridge {
       case 'motion.estop':
         if (this.mockSimTimer) window.clearInterval(this.mockSimTimer);
         this.mockState.runState = 'EmergencyStop';
+        this.mockState.servoEnabled = false;
         this.mockState.io.eStopActive = true;
         this.mockState.io.vacuumMasterOn = false;
         this.mockState.io.spindleOn = false;

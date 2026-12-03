@@ -47,11 +47,25 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isPaused = state.runState === 'Paused';
   const isEStop = state.runState === 'EmergencyStop' || state.io.eStopActive;
 
+  const badgeText =
+    state.mode === 'Simulation'
+      ? 'Simulação'
+      : state.monitorOnly
+        ? 'GTS Só Leitura'
+        : `GTS Activo (${state.speedLimitPercent}%)`;
+
+  const badgeStyle =
+    state.mode === 'Simulation'
+      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+      : state.monitorOnly
+        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+
   return (
-    <header className="h-14 bg-[#111827] border-b border-[#263248] px-3 flex items-center justify-between gap-3 shrink-0">
+    <header className="h-14 bg-[#111827] border-b border-[#263248] px-3 flex items-center justify-between gap-2 shrink-0">
       {/* Brand + Machine Profile */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2 pr-3 border-r border-[#263248]">
+      <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 pr-2.5 border-r border-[#263248]">
           <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
             <Cpu size={18} />
           </div>
@@ -59,7 +73,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.1.0</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.2.0</div>
           </div>
         </div>
 
@@ -68,7 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Perfil da máquina"
             value={activeProfile.id}
             onChange={(e) => onSelectProfile(e.target.value)}
-            className="bg-[#1a2234] border border-[#2d3b55] text-slate-100 text-xs rounded-md px-2.5 py-1.5 focus:outline-none focus:border-cyan-400"
+            className="bg-[#1a2234] border border-[#2d3b55] text-slate-100 text-xs rounded-md px-2 py-1.5 focus:outline-none focus:border-cyan-400"
           >
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
@@ -82,7 +96,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2.5 py-1.5 rounded-md transition"
           >
             <FolderOpen size={14} className="text-amber-400" />
-            <span>Importar TPSParameters</span>
+            <span>TPSParameters</span>
           </button>
         </div>
 
@@ -90,7 +104,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="flex items-center bg-[#0b0f17] rounded-md p-0.5 border border-[#263248]">
           <button
             onClick={() => onModeChange('Simulation')}
-            className={`px-2.5 py-1 text-xs rounded transition ${
+            className={`px-2 py-1 text-xs rounded transition ${
               state.mode === 'Simulation'
                 ? 'bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/40'
                 : 'text-slate-400 hover:text-slate-200'
@@ -103,9 +117,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             title={
               gtsAvailable
                 ? 'Ligar à placa Googoltech GTS-PCIe'
-                : 'gts.dll não detectada neste PC (disponível na máquina CNC)'
+                : 'gts.dll não detectada neste PC (disponível no PC da máquina CNC)'
             }
-            className={`px-2.5 py-1 text-xs rounded transition flex items-center gap-1 ${
+            className={`px-2 py-1 text-xs rounded transition flex items-center gap-1 ${
               state.mode === 'GtsHardware'
                 ? 'bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/40'
                 : 'text-slate-400 hover:text-slate-200'
@@ -115,16 +129,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>Máquina Real (GTS)</span>
           </button>
         </div>
+
+        <span className={`text-[11px] font-semibold px-2 py-1 rounded border ${badgeStyle}`}>
+          {badgeText}
+        </span>
       </div>
 
       {/* Job & Safety Controls */}
       <div className="flex items-center gap-2">
         <button
           onClick={onImportFile}
-          className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-3 py-1.5 rounded-md transition"
+          className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
         >
           <FileUp size={14} className="text-cyan-400" />
-          <span>Importar Ficheiro</span>
+          <span>Importar</span>
         </button>
 
         <button
@@ -175,7 +193,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         ) : (
           <button
             onClick={onEStop}
-            className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-3.5 py-1.5 rounded-md shadow-lg shadow-red-950/50 border border-red-400/50 transition"
+            className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-3 py-1.5 rounded-md shadow-lg shadow-red-950/50 border border-red-400/50 transition"
           >
             <OctagonAlert size={15} />
             <span>PARAGEM (E-STOP)</span>

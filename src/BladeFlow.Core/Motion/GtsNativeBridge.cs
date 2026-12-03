@@ -5,28 +5,110 @@ using System.Runtime.InteropServices;
 namespace BladeFlow.Core.Motion;
 
 /// <summary>
-/// Googoltech GTS-PCIe native P/Invoke declarations (gts.dll).
-/// Kept isolated for Phase 2 live hardware integration; offline simulation never calls into gts.dll.
+/// Googoltech GTS-PCIe 64-bit native P/Invoke declarations (gts.dll) matching gts.h.
 /// </summary>
 public static class GtsNativeBridge
 {
-    private const string DllName = "gts.dll";
+    public const string DllName = "gts.dll";
 
-    public static bool IsGtsDllAvailable()
+    // Digital I/O & dedicated sensor types (gts.h)
+    public const short MC_LIMIT_POSITIVE = 0;
+    public const short MC_LIMIT_NEGATIVE = 1;
+    public const short MC_ALARM = 2;
+    public const short MC_HOME = 3;
+    public const short MC_GPI = 4;
+    public const short MC_ARRIVE = 5;
+    public const short MC_ENABLE = 10;
+    public const short MC_CLEAR = 11;
+    public const short MC_GPO = 12;
+
+    // Axis status bitmasks (GT_GetSts)
+    public const int STS_ALARM = 0x0002;
+    public const int STS_POS_ERR = 0x0010;
+    public const int STS_LIMIT_POS = 0x0020;
+    public const int STS_LIMIT_NEG = 0x0040;
+    public const int STS_SMOOTH_STOP = 0x0080;
+    public const int STS_ABRUPT_STOP = 0x0100;
+    public const int STS_SERVO_ON = 0x0200;
+    public const int STS_MOVING = 0x0400;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TTrapPrm
     {
-        if (!OperatingSystem.IsWindows()) return false;
+        public double Acc;
+        public double Dec;
+        public double VelStart;
+        public short SmoothTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct THomePrm
+    {
+        public short Mode;
+        public short MoveDir;
+        public short IndexDir;
+        public short Edge;
+        public short Pad1;
+        public double VelHigh;
+        public double VelLow;
+        public double Acc;
+        public double Dec;
+        public short SmoothTime;
+        public int HomeOffset;
+        public int SearchHomeDistance;
+        public int SearchIndexDistance;
+        public int EscapeStep;
+        public short Pad2_1;
+        public short Pad2_2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct THomeStatus
+    {
+        public short Run;
+        public short Stage;
+        public short Error;
+        public short Pad1;
+        public int CapturePos;
+        public int TargetPos;
+    }
+
+    public static string? FindGtsDllPath(string? profileSourceFolder = null)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+
         string local = Path.Combine(AppContext.BaseDirectory, DllName);
-        if (File.Exists(local)) return true;
+        if (File.Exists(local)) return local;
+
+        if (!string.IsNullOrWhiteSpace(profileSourceFolder))
+        {
+            var parent = Directory.GetParent(profileSourceFolder);
+            if (parent != null)
+            {
+                string besideTps = Path.Combine(parent.FullName, DllName);
+                if (File.Exists(besideTps)) return besideTps;
+            }
+            string inFolder = Path.Combine(profileSourceFolder, DllName);
+            if (File.Exists(inFolder)) return inFolder;
+        }
+
         if (NativeLibrary.TryLoad(DllName, out nint handle))
         {
             NativeLibrary.Free(handle);
-            return true;
+            return DllName;
         }
-        return false;
+
+        return null;
     }
 
+    public static bool IsGtsDllAvailable(string? profileSourceFolder = null)
+        => FindGtsDllPath(profileSourceFolder) != null;
+
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
-    public static extern short GT_Open(short channel = 0, short param = 1);
+    public static extern short GT_SetCardNo(short cardNo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_Open(short channel, short param);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_Close();
@@ -38,7 +120,10 @@ public static class GtsNativeBridge
     public static extern short GT_LoadConfig([MarshalAs(UnmanagedType.LPStr)] string pFile);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
-    public static extern short GT_ClrSts(short axis, short count = 1);
+    public static extern short GT_ClrSts(short axis, short count);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_ZeroPos(short axis, short count);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_AxisOn(short axis);
@@ -47,17 +132,80 @@ public static class GtsNativeBridge
     public static extern short GT_AxisOff(short axis);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
-    public static extern short GT_Stop(int mask, int option);
+    public static extern short GT_LmtsOn(short axis, short limitType);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_LmtsOff(short axis, short limitType);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_AlarmOn(short axis);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_AlarmOff(short axis);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetSts(short axis, out int pSts, short count, out uint pClock);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_GetPrfPos(short profile, out double pValue, short count, out uint pClock);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetEncPos(short encoder, out double pValue, short count, out uint pClock);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_PrfTrap(short profile);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetTrapPrm(short profile, out TTrapPrm pPrm);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_SetTrapPrm(short profile, ref TTrapPrm pPrm);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_SetVel(short profile, double vel);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_SetPos(short profile, int pos);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_Update(int mask);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_Stop(int mask, int option);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetHomePrm(short axis, out THomePrm pHomePrm);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GoHome(short axis, ref THomePrm pHomePrm);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetHomeStatus(short axis, out THomeStatus pHomeStatus);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_GetDi(short diType, out int pValue);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetDo(short doType, out int pValue);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_SetDo(short doType, int value);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_SetDoBit(short doType, short doIndex, short value);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_OpenExtMdl([MarshalAs(UnmanagedType.LPStr)] string pDllName);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_CloseExtMdl();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_LoadExtConfig([MarshalAs(UnmanagedType.LPStr)] string pFile);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetExtIoValue(short mdl, out ushort pValue);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_SetExtIoBit(short mdl, short index, ushort value);
 }

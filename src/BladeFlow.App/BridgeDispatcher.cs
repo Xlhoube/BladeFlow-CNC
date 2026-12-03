@@ -30,6 +30,7 @@ public sealed class BridgeDispatcher : IDisposable
     private MachineProfile _activeProfile;
     private VectorDocument _document;
     private CutPlan _plan;
+    private HardwareSafetyOptions _hardwareSafety = new();
     private IMotionController _controller;
 
     public BridgeDispatcher(Form ownerForm, Action<string> emitEventJson)
@@ -124,7 +125,7 @@ public sealed class BridgeDispatcher : IDisposable
             {
                 "app.init" => BuildInitPayload(),
                 "profile.list" => _profiles.Select(MapProfileDto).ToList(),
-                "profile.select" => SelectProfile(GetStr(p, "profileId")),
+                "profile.select" => await SelectProfileAsync(GetStr(p, "profileId")),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
                 "file.openDialog" => await OpenFileOnUiAsync(),
                 "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
@@ -133,7 +134,11 @@ public sealed class BridgeDispatcher : IDisposable
                 "material.apply" => ApplyMaterial(GetStr(p, "materialName")),
                 "document.transform" => TransformDocument(p),
                 "plan.generate" => RebuildPlan(),
-                "motion.connect" => await _controller.ConnectAsync(_activeProfile),
+                "motion.connect" => await SwitchControllerModeAsync(GetStr(p, "mode")),
+                "motion.setServo" => _controller.SetServoEnabled(GetBool(p, "enabled")),
+                "motion.setSafetyOptions" => ApplySafetyOptions(p),
+                "motion.setOutputBit" => CallVoid(() => _controller.SetDigitalOutput(GetInt(p, "bit"), GetBool(p, "enabled"))),
+                "hardware.diagnostics" => GetHardwareDiagnostics(),
                 "motion.home" => await _controller.HomeAllAsync(),
                 "motion.jog" => await _controller.JogAsync(GetStr(p, "axis"), GetDouble(p, "deltaMm"), 30.0),
                 "motion.setOrigin" => await SetOriginAsync(),
@@ -166,22 +171,99 @@ public sealed class BridgeDispatcher : IDisposable
         document = _document,
         plan = _plan,
         state = _controller.GetState(),
-        gtsAvailable = GtsNativeBridge.IsGtsDllAvailable()
+        gtsAvailable = GtsNativeBridge.IsGtsDllAvailable(_activeProfile.SourceFolderPath)
     };
 
-    private object SelectProfile(string profileId)
+    private async Task<object> SelectProfileAsync(string profileId)
     {
         var found = _profiles.FirstOrDefault(x => x.Id == profileId) ?? _activeProfile;
         _activeProfile = found;
-        _ = _controller.ConnectAsync(_activeProfile);
+        await _controller.ConnectAsync(_activeProfile);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile);
         return MapProfileDto(_activeProfile);
+    }
+
+    private async Task<ControllerState> SwitchControllerModeAsync(string modeStr)
+    {
+        bool wantGts = string.Equals(modeStr, "GtsHardware", StringComparison.OrdinalIgnoreCase);
+        if (wantGts)
+        {
+            string? dllPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+            if (dllPath == null)
+                throw new InvalidOperationException("Ficheiro gts.dll não encontrado na pasta da aplicação nem na pasta TPS.");
+
+            var nativeApi = new NativeGtsApi(_activeProfile.SourceFolderPath);
+            if (!nativeApi.EnsureLoaded(out dllPath))
+                throw new InvalidOperationException("Falha ao carregar gts.dll (verifique se a versão é 64-bit x64).");
+
+            var nextCtrl = new GtsMotionController(nativeApi, _hardwareSafety, dllPath);
+            bool opened = await nextCtrl.ConnectAsync(_activeProfile);
+            if (!opened)
+            {
+                string err = nextCtrl.GetState().StatusMessage;
+                nextCtrl.Dispose();
+                throw new InvalidOperationException(err);
+            }
+
+            await SwapControllerAsync(nextCtrl);
+            return _controller.GetState();
+        }
+        else
+        {
+            var sim = new SimulatedMotionController();
+            await sim.ConnectAsync(_activeProfile);
+            await SwapControllerAsync(sim);
+            return _controller.GetState();
+        }
+    }
+
+    private async Task SwapControllerAsync(IMotionController next)
+    {
+        var old = _controller;
+        old.StateChanged -= OnControllerStateChanged;
+        await old.DisconnectAsync();
+        old.Dispose();
+
+        _controller = next;
+        _controller.StateChanged += OnControllerStateChanged;
+        OnControllerStateChanged(_controller.GetState());
+    }
+
+    private ControllerState ApplySafetyOptions(JsonElement p)
+    {
+        var next = new HardwareSafetyOptions
+        {
+            MonitorOnly = p.TryGetProperty("monitorOnly", out var mo) ? mo.GetBoolean() : _hardwareSafety.MonitorOnly,
+            SpeedLimitPercent = p.TryGetProperty("speedLimitPercent", out var sp) && sp.TryGetInt32(out int s) ? s : _hardwareSafety.SpeedLimitPercent,
+            EStopActiveLow = p.TryGetProperty("eStopActiveLow", out var es) ? es.GetBoolean() : _hardwareSafety.EStopActiveLow,
+            CollisionActiveLow = p.TryGetProperty("collisionActiveLow", out var co) ? co.GetBoolean() : _hardwareSafety.CollisionActiveLow,
+            OutputsActiveLow = p.TryGetProperty("outputsActiveLow", out var oa) ? oa.GetBoolean() : _hardwareSafety.OutputsActiveLow,
+            CardNumber = _hardwareSafety.CardNumber
+        }.Normalize();
+
+        _hardwareSafety = next;
+        _controller.UpdateSafetyOptions(next);
+        return _controller.GetState();
+    }
+
+    private object GetHardwareDiagnostics()
+    {
+        string? dllPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+        var st = _controller.GetState();
+        return new
+        {
+            gtsAvailable = dllPath != null,
+            gtsDllPath = dllPath,
+            cardConnected = st.Mode == ControllerMode.GtsHardware && st.RunState != MachineRunState.Disconnected,
+            mode = st.Mode,
+            safetyOptions = _hardwareSafety
+        };
     }
 
     private Task<object?> ImportTpsFolderOnUiAsync()
     {
         var tcs = new TaskCompletionSource<object?>();
-        _ownerForm.BeginInvoke(() =>
+        _ownerForm.BeginInvoke(async () =>
         {
             try
             {
@@ -195,7 +277,7 @@ public sealed class BridgeDispatcher : IDisposable
                     var loaded = TpsParametersParser.LoadFromDirectory(dlg.SelectedPath);
                     _profiles.Add(loaded);
                     _activeProfile = loaded;
-                    _ = _controller.ConnectAsync(_activeProfile);
+                    await _controller.ConnectAsync(_activeProfile);
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile);
                     tcs.SetResult(new
                     {
