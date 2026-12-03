@@ -1,0 +1,581 @@
+import React, { useState } from 'react';
+import {
+  Layers,
+  Gamepad2,
+  Sliders,
+  Eye,
+  EyeOff,
+  ArrowUp,
+  ArrowDown,
+  Home,
+  Crosshair,
+  Ruler,
+  Wind,
+  Disc,
+  ChevronsLeftRight,
+  FolderOpen,
+} from 'lucide-react';
+import type {
+  ControllerState,
+  CutOperationType,
+  CutPlan,
+  MachineProfile,
+  VectorDocument,
+  VectorLayer,
+} from '../types/cnc';
+
+interface RightPanelProps {
+  profile: MachineProfile;
+  document: VectorDocument;
+  plan: CutPlan;
+  state: ControllerState;
+  onUpdateLayer: (layer: VectorLayer) => void;
+  onReorderLayer: (layerId: string, dir: -1 | 1) => void;
+  onApplyMaterial: (materialName: string) => void;
+  onHomeAll: () => void;
+  onJog: (axis: string, deltaMm: number) => void;
+  onSetOrigin: () => void;
+  onMeasureHeight: () => void;
+  onToggleVacuumMaster: (enabled: boolean) => void;
+  onToggleVacuumZone: (zoneIndex: number, enabled: boolean) => void;
+  onToggleSpindle: (enabled: boolean, rpm: number) => void;
+  onFeedConveyor: (distanceMm: number) => void;
+  onImportTpsFolder: () => void;
+}
+
+const OP_LABELS: { value: CutOperationType; label: string }[] = [
+  { value: 'OscillatingKnife', label: 'Faca Oscilante' },
+  { value: 'CreasingWheel', label: 'Vinco' },
+  { value: 'KissCut', label: 'Kiss-Cut' },
+  { value: 'Router', label: 'Fresa / Router' },
+  { value: 'Pen', label: 'Caneta' },
+  { value: 'Ignore', label: 'Ignorar' },
+];
+
+export const RightPanel: React.FC<RightPanelProps> = ({
+  profile,
+  document,
+  plan,
+  state,
+  onUpdateLayer,
+  onReorderLayer,
+  onApplyMaterial,
+  onHomeAll,
+  onJog,
+  onSetOrigin,
+  onMeasureHeight,
+  onToggleVacuumMaster,
+  onToggleVacuumZone,
+  onToggleSpindle,
+  onFeedConveyor,
+  onImportTpsFolder,
+}) => {
+  const [tab, setTab] = useState<'job' | 'manual' | 'tuning'>('job');
+  const [jogStep, setJogStep] = useState(10);
+  const [conveyorStep, setConveyorStep] = useState(200);
+  const [spindleRpm, setSpindleRpm] = useState(24000);
+  const [selectedMaterial, setSelectedMaterial] = useState(profile.materials[0]?.name || '');
+
+  const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
+
+  return (
+    <aside className="w-[380px] bg-[#111827] border-l border-[#263248] flex flex-col shrink-0">
+      {/* 3 Clear Single-Click Tabs */}
+      <div className="grid grid-cols-3 border-b border-[#263248] bg-[#0e1420]">
+        <button
+          onClick={() => setTab('job')}
+          className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition ${
+            tab === 'job'
+              ? 'border-cyan-400 text-cyan-300 bg-[#141d2e]'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Layers size={14} />
+          <span>Trabalho & Camadas</span>
+        </button>
+        <button
+          onClick={() => setTab('manual')}
+          className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition ${
+            tab === 'manual'
+              ? 'border-amber-400 text-amber-300 bg-[#141d2e]'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Gamepad2 size={14} />
+          <span>Controlo Manual</span>
+        </button>
+        <button
+          onClick={() => setTab('tuning')}
+          className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition ${
+            tab === 'tuning'
+              ? 'border-emerald-400 text-emerald-300 bg-[#141d2e]'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Sliders size={14} />
+          <span>Afinação & I/O</span>
+        </button>
+      </div>
+
+      {/* Tab Contents */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {tab === 'job' && (
+          <>
+            {/* Material Preset */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Material Rápido
+                </span>
+                <span className="text-[11px] text-cyan-400 font-mono">{document.fileName}</span>
+              </div>
+              <div className="flex gap-2">
+                <select
+                  aria-label="Material rápido"
+                  value={selectedMaterial}
+                  onChange={(e) => setSelectedMaterial(e.target.value)}
+                  className="flex-1 bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-xs text-slate-100"
+                >
+                  {profile.materials.map((m) => (
+                    <option key={m.name} value={m.name}>
+                      {m.name} ({m.thicknessMm} mm · {m.cuttingSpeedMmPerSec} mm/s)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => selectedMaterial && onApplyMaterial(selectedMaterial)}
+                  className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-3 py-1.5 rounded transition"
+                >
+                  Aplicar
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Layers List */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1">
+                Camadas & Ferramentas ({sortedLayers.length})
+              </div>
+              {sortedLayers.map((layer, idx) => (
+                <div
+                  key={layer.id}
+                  className={`bg-[#1a2234] border rounded-lg p-2.5 space-y-2 ${
+                    layer.visible ? 'border-[#2d3b55]' : 'border-[#1e2638] opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0 border border-white/20"
+                        style={{ backgroundColor: layer.colorHex }}
+                      />
+                      <span className="text-xs font-semibold text-slate-100 truncate">{layer.name}</span>
+                      <span className="text-[10px] text-slate-400">({layer.paths.length})</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => onReorderLayer(layer.id, -1)}
+                        disabled={idx === 0}
+                        className="p-1 text-slate-400 hover:text-white disabled:opacity-25"
+                        title="Subir ordem"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        onClick={() => onReorderLayer(layer.id, 1)}
+                        disabled={idx === sortedLayers.length - 1}
+                        className="p-1 text-slate-400 hover:text-white disabled:opacity-25"
+                        title="Descer ordem"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        onClick={() => onUpdateLayer({ ...layer, visible: !layer.visible })}
+                        className="p-1 text-slate-400 hover:text-white"
+                        title="Mostrar / Ocultar"
+                      >
+                        {layer.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Inline Operation & Parameters */}
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <select
+                      aria-label={`Operação ${layer.name}`}
+                      value={layer.operation}
+                      onChange={(e) =>
+                        onUpdateLayer({ ...layer, operation: e.target.value as CutOperationType })
+                      }
+                      className="col-span-2 bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-xs text-slate-100"
+                    >
+                      {OP_LABELS.map((op) => (
+                        <option key={op.value} value={op.value}>
+                          {op.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <label className="text-slate-400">
+                      Velocidade (mm/s)
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={layer.speedMmPerSec}
+                        onChange={(e) =>
+                          onUpdateLayer({ ...layer, speedMmPerSec: Number(e.target.value) })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+                    <label className="text-slate-400">
+                      Profundidade (mm)
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0.1}
+                        max={50}
+                        value={layer.depthMm}
+                        onChange={(e) =>
+                          onUpdateLayer({ ...layer, depthMm: Number(e.target.value) })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+                    <label className="text-slate-400">
+                      Passagens
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={layer.passes}
+                        onChange={(e) =>
+                          onUpdateLayer({ ...layer, passes: Math.max(1, Number(e.target.value)) })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+                    <label className="text-slate-400">
+                      Overcut (mm)
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0}
+                        max={10}
+                        value={layer.overcutMm}
+                        onChange={(e) =>
+                          onUpdateLayer({ ...layer, overcutMm: Number(e.target.value) })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Job Summary & Progress */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Resumo do Trabalho
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="bg-[#0b0f17] rounded p-1.5">
+                  <div className="text-[10px] text-slate-400">Corte</div>
+                  <div className="text-xs font-bold text-cyan-400">{plan.totalCutLengthMm.toFixed(0)} mm</div>
+                </div>
+                <div className="bg-[#0b0f17] rounded p-1.5">
+                  <div className="text-[10px] text-slate-400">Rápido</div>
+                  <div className="text-xs font-bold text-amber-400">{plan.totalRapidLengthMm.toFixed(0)} mm</div>
+                </div>
+                <div className="bg-[#0b0f17] rounded p-1.5">
+                  <div className="text-[10px] text-slate-400">Tempo est.</div>
+                  <div className="text-xs font-bold text-emerald-400">{plan.estimatedDurationSec.toFixed(1)} s</div>
+                </div>
+              </div>
+              <div className="w-full h-2 bg-[#0b0f17] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-cyan-500 transition-all duration-100"
+                  style={{ width: `${Math.round(state.jobProgress * 100)}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-slate-300 flex justify-between">
+                <span>{state.statusMessage}</span>
+                <span>{Math.round(state.jobProgress * 100)}%</span>
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === 'manual' && (
+          <>
+            {/* Live DRO */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 grid grid-cols-4 gap-2 font-mono text-center">
+              {[
+                { label: 'X', val: state.x.toFixed(1) },
+                { label: 'Y', val: state.y.toFixed(1) },
+                { label: 'Z', val: state.z.toFixed(1) },
+                { label: 'A°', val: state.angleDeg.toFixed(0) },
+              ].map((ax) => (
+                <div key={ax.label} className="bg-[#0b0f17] rounded p-2 border border-[#263248]">
+                  <div className="text-[10px] text-slate-400">{ax.label}</div>
+                  <div className="text-sm font-bold text-cyan-300">{ax.val}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Jog Pad */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">Movimento Manual (Jog)</span>
+                <div className="flex gap-1">
+                  {[0.1, 1, 10, 50].map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setJogStep(s)}
+                      className={`px-2 py-0.5 text-[11px] rounded ${
+                        jogStep === s
+                          ? 'bg-cyan-600 text-white font-semibold'
+                          : 'bg-[#0b0f17] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-xs font-semibold">
+                <div />
+                <button onClick={() => onJog('Y', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                  Y +
+                </button>
+                <div />
+                <button onClick={() => onJog('Z', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded text-amber-300">
+                  Z +
+                </button>
+
+                <button onClick={() => onJog('X', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                  X -
+                </button>
+                <button onClick={onHomeAll} className="bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 py-2 rounded flex items-center justify-center" title="Home">
+                  <Home size={14} />
+                </button>
+                <button onClick={() => onJog('X', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                  X +
+                </button>
+                <button onClick={() => onJog('Z', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded text-amber-300">
+                  Z -
+                </button>
+
+                <div />
+                <button onClick={() => onJog('Y', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                  Y -
+                </button>
+                <div />
+                <div />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  onClick={onSetOrigin}
+                  className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-2 rounded"
+                >
+                  <Crosshair size={13} className="text-cyan-400" />
+                  <span>Definir Origem</span>
+                </button>
+                <button
+                  onClick={onMeasureHeight}
+                  className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-2 rounded"
+                >
+                  <Ruler size={13} className="text-amber-400" />
+                  <span>Medir Altura (AKI)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Conveyor / Tapete */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  <ChevronsLeftRight size={14} className="text-cyan-400" />
+                  <span>Tapete / Conveyor</span>
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">{state.conveyorPosMm.toFixed(0)} mm</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  value={conveyorStep}
+                  onChange={(e) => setConveyorStep(Number(e.target.value))}
+                  className="w-24 bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-xs text-slate-100"
+                />
+                <button
+                  onClick={() => onFeedConveyor(-Math.abs(conveyorStep))}
+                  className="flex-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-1.5 rounded"
+                >
+                  Recuar
+                </button>
+                <button
+                  onClick={() => onFeedConveyor(Math.abs(conveyorStep))}
+                  className="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold py-1.5 rounded"
+                >
+                  Avançar
+                </button>
+              </div>
+            </div>
+
+            {/* Vacuum & Spindle */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                  <Wind size={14} className="text-emerald-400" />
+                  <span>Vácuo & Zonas</span>
+                </span>
+                <button
+                  onClick={() => onToggleVacuumMaster(!state.io.vacuumMasterOn)}
+                  className={`px-3 py-1 rounded text-xs font-semibold ${
+                    state.io.vacuumMasterOn ? 'bg-emerald-600 text-white' : 'bg-[#0b0f17] text-slate-300 border border-[#2d3b55]'
+                  }`}
+                >
+                  {state.io.vacuumMasterOn ? 'Bomba ON' : 'Bomba OFF'}
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {state.io.vacuumZonesOn.map((on, i) => (
+                  <button
+                    key={i}
+                    onClick={() => onToggleVacuumZone(i, !on)}
+                    className={`py-1.5 rounded text-[11px] font-semibold border ${
+                      on
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                        : 'bg-[#0b0f17] border-[#263248] text-slate-400'
+                    }`}
+                  >
+                    Zona {i + 1}
+                  </button>
+                ))}
+              </div>
+
+              {profile.features.router && (
+                <div className="pt-2 border-t border-[#263248] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <Disc size={14} className="text-amber-400" />
+                      <span>Fresa / Router ({spindleRpm} RPM)</span>
+                    </span>
+                    <button
+                      onClick={() => onToggleSpindle(!state.io.spindleOn, spindleRpm)}
+                      className={`px-3 py-1 rounded text-xs font-semibold ${
+                        state.io.spindleOn ? 'bg-amber-600 text-white' : 'bg-[#0b0f17] text-slate-300 border border-[#2d3b55]'
+                      }`}
+                    >
+                      {state.io.spindleOn ? 'Fresa ON' : 'Fresa OFF'}
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min={6000}
+                    max={60000}
+                    step={1000}
+                    value={spindleRpm}
+                    onChange={(e) => setSpindleRpm(Number(e.target.value))}
+                    className="w-full accent-amber-400"
+                  />
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {tab === 'tuning' && (
+          <>
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-200">Perfil Hardware TPS</span>
+                <button
+                  onClick={onImportTpsFolder}
+                  className="flex items-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] px-2 py-1 rounded text-[11px]"
+                >
+                  <FolderOpen size={12} className="text-amber-400" />
+                  <span>Importar Pasta</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300">
+                <div>Mesa: <span className="text-white font-mono">{profile.tableWidthMm}×{profile.tableHeightMm} mm</span></div>
+                <div>Modo: <span className="text-white font-mono">{profile.cutterMode}</span></div>
+                <div>Origem: <span className="text-white font-mono">{profile.originPosition}</span></div>
+                <div>Sensor AKI: <span className="text-white font-mono">{profile.autoToolHeightX}, {profile.autoToolHeightY}</span></div>
+              </div>
+            </div>
+
+            {/* Live Digital I/O LEDs */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2">
+              <div className="text-xs font-semibold text-slate-200">Estado I/O Digital (GTS / GA1-400)</div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                {[
+                  { label: `E-Stop (DI ${profile.ports.stopPort})`, active: state.io.eStopActive, danger: true },
+                  { label: `Anticolisão (DI ${profile.ports.collisionAvoidancePort})`, active: state.io.collisionTriggered, danger: true },
+                  { label: `Bomba Vácuo (DO ${profile.ports.vacuumPumpPort})`, active: state.io.vacuumMasterOn },
+                  { label: `Fresa (DO ${profile.ports.spindlePort})`, active: state.io.spindleOn },
+                  { label: `Ferramenta Baixa`, active: state.io.penDown },
+                  { label: `Tapete Activo`, active: state.io.conveyorMoving },
+                ].map((led) => (
+                  <div key={led.label} className="flex items-center gap-2 bg-[#0b0f17] px-2 py-1.5 rounded border border-[#263248]">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        led.active
+                          ? led.danger
+                            ? 'bg-red-500 shadow-[0_0_8px_#ef4444]'
+                            : 'bg-emerald-400 shadow-[0_0_8px_#10b981]'
+                          : 'bg-slate-600'
+                      }`}
+                    />
+                    <span className="text-slate-300 truncate">{led.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Axes Table */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2">
+              <div className="text-xs font-semibold text-slate-200">Eixos (EightAxis.ini)</div>
+              <table className="w-full text-[11px] font-mono text-left">
+                <thead className="text-slate-400 border-b border-[#263248]">
+                  <tr>
+                    <th className="py-1">Eixo</th>
+                    <th>Pulsos/mm</th>
+                    <th>Max</th>
+                    <th>Home</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#263248]/60 text-slate-200">
+                  {profile.axes.slice(0, 6).map((ax) => (
+                    <tr key={ax.index}>
+                      <td className="py-1">{ax.name}</td>
+                      <td>{ax.pulseStep.toFixed(2)}</td>
+                      <td>{ax.maxTravel.toFixed(0)}</td>
+                      <td>{ax.homingSpeed.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Cutter Head Offsets */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-1.5 text-[11px]">
+              <div className="text-xs font-semibold text-slate-200">Offsets das Cabeças</div>
+              {profile.cutters.map((c) => (
+                <div key={c.index} className="flex justify-between bg-[#0b0f17] px-2 py-1 rounded font-mono text-slate-300">
+                  <span>Cabeça {c.index + 1} (T{c.currentTool})</span>
+                  <span>ΔX {c.offsetToLightX.toFixed(2)} · ΔY {c.offsetToLightY.toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};

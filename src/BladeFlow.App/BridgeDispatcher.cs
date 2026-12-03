@@ -1,0 +1,421 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using BladeFlow.Core.Config;
+using BladeFlow.Core.Importers;
+using BladeFlow.Core.Models;
+using BladeFlow.Core.Motion;
+using BladeFlow.Core.Planning;
+
+namespace BladeFlow.App;
+
+public sealed class BridgeDispatcher : IDisposable
+{
+    public static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly Form _ownerForm;
+    private readonly Action<string> _emitEventJson;
+    private readonly List<MachineProfile> _profiles = new();
+    private MachineProfile _activeProfile;
+    private VectorDocument _document;
+    private CutPlan _plan;
+    private IMotionController _controller;
+
+    public BridgeDispatcher(Form ownerForm, Action<string> emitEventJson)
+    {
+        _ownerForm = ownerForm;
+        _emitEventJson = emitEventJson;
+
+        LoadDefaultProfiles();
+        _activeProfile = _profiles[0];
+        _document = LoadInitialDocument();
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+
+        _controller = new SimulatedMotionController();
+        _controller.StateChanged += OnControllerStateChanged;
+        _ = _controller.ConnectAsync(_activeProfile);
+    }
+
+    private void LoadDefaultProfiles()
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string? samplesRoot = LocateSamplesRoot(baseDir);
+
+        if (samplesRoot != null)
+        {
+            string x9Dir = Path.Combine(samplesRoot, "TPSParameters_X9");
+            string s2Dir = Path.Combine(samplesRoot, "TPSParameters_S2");
+            if (Directory.Exists(x9Dir))
+                _profiles.Add(TpsParametersParser.LoadFromDirectory(x9Dir, "TPS X9 2516 (2500×1600)"));
+            if (Directory.Exists(s2Dir))
+                _profiles.Add(TpsParametersParser.LoadFromDirectory(s2Dir, "TPS S2 (900×620)"));
+        }
+
+        if (_profiles.Count == 0)
+        {
+            _profiles.Add(new MachineProfile
+            {
+                Id = "x9-default",
+                Name = "TPS X9 2516 (2500×1600)",
+                ModelType = MachineModelType.X9_2516,
+                TableWidthMm = 2500,
+                TableHeightMm = 1600,
+                CutterMode = CutterMode.TripleHead
+            });
+        }
+    }
+
+    private VectorDocument LoadInitialDocument()
+    {
+        string? samplesRoot = LocateSamplesRoot(AppContext.BaseDirectory);
+        if (samplesRoot != null)
+        {
+            string demo = Path.Combine(samplesRoot, "demo_packaging.dxf");
+            if (File.Exists(demo))
+                return FileImporterRegistry.ImportFile(demo);
+        }
+        return new VectorDocument { FileName = "vazio.dxf", Format = "DXF" };
+    }
+
+    private static string? LocateSamplesRoot(string startDir)
+    {
+        string local = Path.Combine(startDir, "samples");
+        if (Directory.Exists(local)) return local;
+
+        var dir = new DirectoryInfo(startDir);
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "samples");
+            if (Directory.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+        return null;
+    }
+
+    private void OnControllerStateChanged(ControllerState state)
+    {
+        var payload = JsonSerializer.Serialize(new { eventName = "telemetry", @event = "telemetry", data = state }, JsonOptions);
+        _emitEventJson(payload);
+    }
+
+    public async Task<string> HandleMessageAsync(string rawJson)
+    {
+        string id = "";
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+            string method = root.GetProperty("method").GetString() ?? "";
+            var p = root.TryGetProperty("params", out var pEl) ? pEl : default;
+
+            object? result = method switch
+            {
+                "app.init" => BuildInitPayload(),
+                "profile.list" => _profiles.Select(MapProfileDto).ToList(),
+                "profile.select" => SelectProfile(GetStr(p, "profileId")),
+                "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
+                "file.openDialog" => await OpenFileOnUiAsync(),
+                "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
+                "layer.update" => UpdateLayer(p.GetProperty("layer")),
+                "layer.reorder" => ReorderLayer(GetStr(p, "layerId"), GetInt(p, "direction")),
+                "material.apply" => ApplyMaterial(GetStr(p, "materialName")),
+                "document.transform" => TransformDocument(p),
+                "plan.generate" => RebuildPlan(),
+                "motion.connect" => await _controller.ConnectAsync(_activeProfile),
+                "motion.home" => await _controller.HomeAllAsync(),
+                "motion.jog" => await _controller.JogAsync(GetStr(p, "axis"), GetDouble(p, "deltaMm"), 30.0),
+                "motion.setOrigin" => await SetOriginAsync(),
+                "motion.measureHeight" => await _controller.MeasureToolHeightAsync(),
+                "motion.vacuum" => SetVacuum(p),
+                "motion.spindle" => SetSpindle(p),
+                "motion.conveyor" => await _controller.FeedConveyorAsync(GetDouble(p, "distanceMm"), 40.0),
+                "motion.startJob" => StartJob(),
+                "motion.pause" => CallVoid(() => _controller.Pause()),
+                "motion.resume" => CallVoid(() => _controller.Resume()),
+                "motion.stop" => await StopJobAsync(),
+                "motion.estop" => CallVoid(() => _controller.EmergencyStop()),
+                "motion.reset" => _controller.ResetAlarm(),
+                "ccd.detectMarks" => DetectMarksStub(),
+                _ => throw new InvalidOperationException($"Unknown bridge method: {method}")
+            };
+
+            return JsonSerializer.Serialize(new { id, ok = true, data = result }, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            return JsonSerializer.Serialize(new { id, ok = false, error = ex.Message }, JsonOptions);
+        }
+    }
+
+    private object BuildInitPayload() => new
+    {
+        profiles = _profiles.Select(MapProfileDto).ToList(),
+        activeProfileId = _activeProfile.Id,
+        document = _document,
+        plan = _plan,
+        state = _controller.GetState(),
+        gtsAvailable = GtsNativeBridge.IsGtsDllAvailable()
+    };
+
+    private object SelectProfile(string profileId)
+    {
+        var found = _profiles.FirstOrDefault(x => x.Id == profileId) ?? _activeProfile;
+        _activeProfile = found;
+        _ = _controller.ConnectAsync(_activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return MapProfileDto(_activeProfile);
+    }
+
+    private Task<object?> ImportTpsFolderOnUiAsync()
+    {
+        var tcs = new TaskCompletionSource<object?>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new FolderBrowserDialog
+                {
+                    Description = "Seleccionar pasta TPSParameters da máquina (contém EightAxis.ini)",
+                    UseDescriptionForTitle = true
+                };
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
+                {
+                    var loaded = TpsParametersParser.LoadFromDirectory(dlg.SelectedPath);
+                    _profiles.Add(loaded);
+                    _activeProfile = loaded;
+                    _ = _controller.ConnectAsync(_activeProfile);
+                    _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+                    tcs.SetResult(new
+                    {
+                        profiles = _profiles.Select(MapProfileDto).ToList(),
+                        activeProfile = MapProfileDto(_activeProfile)
+                    });
+                }
+                else
+                {
+                    tcs.SetResult(null);
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private Task<object?> OpenFileOnUiAsync()
+    {
+        var tcs = new TaskCompletionSource<object?>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = "Importar Ficheiro de Corte",
+                    Filter = "Ficheiros Vectoriais & CNC|*.dxf;*.plt;*.hpgl;*.svg;*.pdf;*.ai;*.gcode;*.nc;*.tap|Todos|*.*"
+                };
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
+                {
+                    _document = FileImporterRegistry.ImportFile(dlg.FileName);
+                    _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+                    tcs.SetResult(new { document = _document, plan = _plan });
+                }
+                else
+                {
+                    tcs.SetResult(null);
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private object ImportFromBase64(string fileName, string contentBase64)
+    {
+        byte[] bytes = Convert.FromBase64String(contentBase64);
+        using var ms = new MemoryStream(bytes);
+        _document = FileImporterRegistry.ImportStream(ms, fileName);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return new { document = _document, plan = _plan };
+    }
+
+    private object UpdateLayer(JsonElement layerEl)
+    {
+        var updated = JsonSerializer.Deserialize<VectorLayer>(layerEl.GetRawText(), JsonOptions);
+        if (updated != null)
+        {
+            int idx = _document.Layers.FindIndex(l => l.Id == updated.Id);
+            if (idx >= 0) _document.Layers[idx] = updated;
+        }
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return new { document = _document, plan = _plan };
+    }
+
+    private object ReorderLayer(string layerId, int direction)
+    {
+        var sorted = _document.Layers.OrderBy(l => l.Order).ToList();
+        int idx = sorted.FindIndex(l => l.Id == layerId);
+        int target = idx + direction;
+        if (idx >= 0 && target >= 0 && target < sorted.Count)
+        {
+            (sorted[idx], sorted[target]) = (sorted[target], sorted[idx]);
+            for (int i = 0; i < sorted.Count; i++) sorted[i].Order = i;
+            _document.Layers = sorted;
+        }
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return new { document = _document, plan = _plan };
+    }
+
+    private object ApplyMaterial(string materialName)
+    {
+        var mat = _activeProfile.Materials.FirstOrDefault(m => m.Name == materialName);
+        if (mat != null)
+        {
+            foreach (var layer in _document.Layers.Where(l => l.Operation != CutOperationType.Ignore))
+            {
+                layer.SpeedMmPerSec = Math.Max(1.0, mat.CuttingSpeedMmPerSec);
+                layer.DepthMm = Math.Max(0.2, mat.ThicknessMm);
+            }
+        }
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return new { document = _document, plan = _plan };
+    }
+
+    private object TransformDocument(JsonElement p)
+    {
+        string action = GetStr(p, "action");
+        switch (action)
+        {
+            case "alignOrigin": _document.AlignToOrigin(); break;
+            case "rotate90": _document.Rotate90Clockwise(); break;
+            case "mirrorH": _document.Mirror(true, false); break;
+            case "mirrorV": _document.Mirror(false, true); break;
+            case "array":
+                _document.CreateArray(
+                    Math.Max(1, GetInt(p, "cols", 2)),
+                    Math.Max(1, GetInt(p, "rows", 2)),
+                    GetDouble(p, "gapX", 10),
+                    GetDouble(p, "gapY", 10));
+                break;
+        }
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return new { document = _document, plan = _plan };
+    }
+
+    private CutPlan RebuildPlan()
+    {
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        return _plan;
+    }
+
+    private async Task<bool> SetOriginAsync()
+    {
+        await _controller.SetWorkOriginHereAsync();
+        return true;
+    }
+
+    private bool SetVacuum(JsonElement p)
+    {
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("zoneIndex", out var zEl))
+            _controller.SetVacuumZone(zEl.GetInt32(), GetBool(p, "enabled"));
+        else
+            _controller.SetVacuumMaster(GetBool(p, "enabled"));
+        return true;
+    }
+
+    private bool SetSpindle(JsonElement p)
+    {
+        _controller.SetSpindle(GetBool(p, "enabled"), GetInt(p, "rpm", 24000));
+        return true;
+    }
+
+    private bool StartJob()
+    {
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, CancellationToken.None));
+        return true;
+    }
+
+    private async Task<bool> StopJobAsync()
+    {
+        await _controller.StopAsync();
+        return true;
+    }
+
+    private List<RegistrationMark> DetectMarksStub()
+    {
+        foreach (var m in _document.RegistrationMarks) m.Detected = true;
+        return _document.RegistrationMarks;
+    }
+
+    private static bool CallVoid(Action fn)
+    {
+        fn();
+        return true;
+    }
+
+    private static object MapProfileDto(MachineProfile p) => new
+    {
+        p.Id,
+        p.Name,
+        p.ModelType,
+        p.TableWidthMm,
+        p.TableHeightMm,
+        p.OriginPosition,
+        p.CutterMode,
+        p.AutoToolHeightX,
+        p.AutoToolHeightY,
+        p.LargeAngleDeg,
+        p.Features,
+        p.Axes,
+        p.Cutters,
+        p.Ports,
+        p.Materials,
+        p.Camera,
+        heightMapSummary = p.HeightMap == null
+            ? null
+            : new
+            {
+                p.HeightMap.Enabled,
+                p.HeightMap.CountX,
+                p.HeightMap.CountY,
+                p.HeightMap.SizeX,
+                p.HeightMap.SizeY
+            }
+    };
+
+    private static string GetStr(JsonElement p, string name)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) ? v.GetString() ?? "" : "";
+
+    private static int GetInt(JsonElement p, string name, int fallback = 0)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.TryGetInt32(out int i) ? i : fallback;
+
+    private static double GetDouble(JsonElement p, string name, double fallback = 0.0)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.TryGetDouble(out double d) ? d : fallback;
+
+    private static bool GetBool(JsonElement p, string name)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    public void Dispose()
+    {
+        _controller.StateChanged -= OnControllerStateChanged;
+        _controller.Dispose();
+    }
+}

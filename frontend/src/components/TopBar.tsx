@@ -1,0 +1,187 @@
+import React from 'react';
+import {
+  Cpu,
+  FolderOpen,
+  FileUp,
+  Play,
+  Pause,
+  Square,
+  OctagonAlert,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
+import type { ControllerState, MachineProfile } from '../types/cnc';
+
+interface TopBarProps {
+  profiles: MachineProfile[];
+  activeProfile: MachineProfile;
+  state: ControllerState;
+  gtsAvailable: boolean;
+  onSelectProfile: (id: string) => void;
+  onImportTpsFolder: () => void;
+  onImportFile: () => void;
+  onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
+  onStartJob: (simulateOnly: boolean) => void;
+  onPauseResume: () => void;
+  onStop: () => void;
+  onEStop: () => void;
+  onResetAlarm: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  profiles,
+  activeProfile,
+  state,
+  gtsAvailable,
+  onSelectProfile,
+  onImportTpsFolder,
+  onImportFile,
+  onModeChange,
+  onStartJob,
+  onPauseResume,
+  onStop,
+  onEStop,
+  onResetAlarm,
+}) => {
+  const isRunning = state.runState === 'Running';
+  const isPaused = state.runState === 'Paused';
+  const isEStop = state.runState === 'EmergencyStop' || state.io.eStopActive;
+
+  return (
+    <header className="h-14 bg-[#111827] border-b border-[#263248] px-3 flex items-center justify-between gap-3 shrink-0">
+      {/* Brand + Machine Profile */}
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 pr-3 border-r border-[#263248]">
+          <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
+            <Cpu size={18} />
+          </div>
+          <div>
+            <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
+              BladeFlow <span className="text-cyan-400">CNC</span>
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.1.0</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label="Perfil da máquina"
+            value={activeProfile.id}
+            onChange={(e) => onSelectProfile(e.target.value)}
+            className="bg-[#1a2234] border border-[#2d3b55] text-slate-100 text-xs rounded-md px-2.5 py-1.5 focus:outline-none focus:border-cyan-400"
+          >
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={onImportTpsFolder}
+            title="Importar pasta TPSParameters da máquina"
+            className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2.5 py-1.5 rounded-md transition"
+          >
+            <FolderOpen size={14} className="text-amber-400" />
+            <span>Importar TPSParameters</span>
+          </button>
+        </div>
+
+        {/* Mode Selector */}
+        <div className="flex items-center bg-[#0b0f17] rounded-md p-0.5 border border-[#263248]">
+          <button
+            onClick={() => onModeChange('Simulation')}
+            className={`px-2.5 py-1 text-xs rounded transition ${
+              state.mode === 'Simulation'
+                ? 'bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Simulação
+          </button>
+          <button
+            onClick={() => onModeChange('GtsHardware')}
+            title={
+              gtsAvailable
+                ? 'Ligar à placa Googoltech GTS-PCIe'
+                : 'gts.dll não detectada neste PC (disponível na máquina CNC)'
+            }
+            className={`px-2.5 py-1 text-xs rounded transition flex items-center gap-1 ${
+              state.mode === 'GtsHardware'
+                ? 'bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ShieldCheck size={12} />
+            <span>Máquina Real (GTS)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Job & Safety Controls */}
+      <div className="flex items-center gap-2">
+        <button
+          onClick={onImportFile}
+          className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-3 py-1.5 rounded-md transition"
+        >
+          <FileUp size={14} className="text-cyan-400" />
+          <span>Importar Ficheiro</span>
+        </button>
+
+        <button
+          onClick={() => onStartJob(true)}
+          disabled={isRunning || isEStop}
+          className="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition"
+        >
+          <Play size={14} />
+          <span>Simular</span>
+        </button>
+
+        <button
+          onClick={() => onStartJob(false)}
+          disabled={isRunning || isEStop}
+          className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition"
+        >
+          <Play size={14} />
+          <span>Cortar</span>
+        </button>
+
+        {(isRunning || isPaused) && (
+          <>
+            <button
+              onClick={onPauseResume}
+              className="flex items-center gap-1 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
+            >
+              <Pause size={14} />
+              <span>{isPaused ? 'Retomar' : 'Pausar'}</span>
+            </button>
+            <button
+              onClick={onStop}
+              className="flex items-center gap-1 bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
+            >
+              <Square size={14} />
+              <span>Parar</span>
+            </button>
+          </>
+        )}
+
+        {isEStop ? (
+          <button
+            onClick={onResetAlarm}
+            className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold px-3 py-1.5 rounded-md transition animate-pulse"
+          >
+            <RotateCcw size={14} />
+            <span>Limpar Alarme</span>
+          </button>
+        ) : (
+          <button
+            onClick={onEStop}
+            className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-3.5 py-1.5 rounded-md shadow-lg shadow-red-950/50 border border-red-400/50 transition"
+          >
+            <OctagonAlert size={15} />
+            <span>PARAGEM (E-STOP)</span>
+          </button>
+        )}
+      </div>
+    </header>
+  );
+};

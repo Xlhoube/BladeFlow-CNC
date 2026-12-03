@@ -1,0 +1,446 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using BladeFlow.Core.Models;
+
+namespace BladeFlow.Core.Motion;
+
+/// <summary>
+/// Real-time virtual CNC motion controller enforcing machine profile soft limits,
+/// E-Stop safety interlocks, vacuum zones, conveyor feed, and animated cut-plan execution.
+/// </summary>
+public sealed class SimulatedMotionController : IMotionController
+{
+    private readonly object _gate = new();
+    private readonly ControllerState _state = new()
+    {
+        Mode = ControllerMode.Simulation,
+        RunState = MachineRunState.Disconnected,
+        StatusMessage = "Simulador pronto"
+    };
+
+    private MachineProfile _profile = new();
+    private CancellationTokenSource? _jobCts;
+    private volatile bool _paused;
+    private readonly bool[] _extraOutputs = new bool[32];
+
+    public ControllerMode Mode => ControllerMode.Simulation;
+    public event Action<ControllerState>? StateChanged;
+
+    public ControllerState GetState()
+    {
+        lock (_gate)
+        {
+            return new ControllerState
+            {
+                Mode = _state.Mode,
+                RunState = _state.RunState,
+                IsHomed = _state.IsHomed,
+                X = _state.X,
+                Y = _state.Y,
+                Z = _state.Z,
+                AngleDeg = _state.AngleDeg,
+                ConveyorPosMm = _state.ConveyorPosMm,
+                WorkOriginX = _state.WorkOriginX,
+                WorkOriginY = _state.WorkOriginY,
+                ActiveSegmentIndex = _state.ActiveSegmentIndex,
+                TotalSegments = _state.TotalSegments,
+                JobProgress = _state.JobProgress,
+                StatusMessage = _state.StatusMessage,
+                Io = new DigitalIoSnapshot
+                {
+                    EStopActive = _state.Io.EStopActive,
+                    CollisionTriggered = _state.Io.CollisionTriggered,
+                    VacuumMasterOn = _state.Io.VacuumMasterOn,
+                    VacuumZonesOn = (bool[])_state.Io.VacuumZonesOn.Clone(),
+                    SpindleOn = _state.Io.SpindleOn,
+                    SpindleRpm = _state.Io.SpindleRpm,
+                    ConveyorMoving = _state.Io.ConveyorMoving,
+                    PenDown = _state.Io.PenDown
+                }
+            };
+        }
+    }
+
+    public Task<bool> ConnectAsync(MachineProfile profile)
+    {
+        lock (_gate)
+        {
+            _profile = profile;
+            _state.RunState = MachineRunState.Idle;
+            _state.Io.EStopActive = false;
+            _state.StatusMessage = $"Simulador ligado ({profile.Name})";
+        }
+        Notify();
+        return Task.FromResult(true);
+    }
+
+    public Task DisconnectAsync()
+    {
+        _jobCts?.Cancel();
+        lock (_gate)
+        {
+            _state.RunState = MachineRunState.Disconnected;
+            _state.IsHomed = false;
+            _state.Io.VacuumMasterOn = false;
+            _state.Io.SpindleOn = false;
+            _state.StatusMessage = "Simulador desligado";
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public async Task<bool> HomeAllAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            if (_state.RunState == MachineRunState.EmergencyStop || _state.RunState == MachineRunState.Disconnected)
+                return false;
+            _state.RunState = MachineRunState.Homing;
+            _state.StatusMessage = "A executar Homing aos eixos...";
+        }
+        Notify();
+
+        await Task.Delay(120, ct);
+
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive) return false;
+            _state.X = 0;
+            _state.Y = 0;
+            _state.Z = 10.0;
+            _state.AngleDeg = 0;
+            _state.IsHomed = true;
+            _state.RunState = MachineRunState.Idle;
+            _state.StatusMessage = "Homing concluído (Origem máquina 0, 0)";
+        }
+        Notify();
+        return true;
+    }
+
+    public Task<bool> JogAsync(string axis, double deltaMm, double speedMmPerSec, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected or MachineRunState.Running)
+                return Task.FromResult(false);
+
+            double maxX = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+            double maxY = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+
+            switch (axis.ToUpperInvariant())
+            {
+                case "X":
+                    _state.X = Math.Clamp(_state.X + deltaMm, 0.0, maxX);
+                    break;
+                case "Y":
+                    _state.Y = Math.Clamp(_state.Y + deltaMm, 0.0, maxY);
+                    break;
+                case "Z":
+                    _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 60.0);
+                    break;
+                case "A":
+                    _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0;
+                    break;
+            }
+            _state.StatusMessage = $"Jog {axis.ToUpperInvariant()} → X:{_state.X:0.0} Y:{_state.Y:0.0} Z:{_state.Z:0.0}";
+        }
+        Notify();
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> MoveToAsync(double x, double y, double z, double speedMmPerSec, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected)
+                return Task.FromResult(false);
+
+            double maxX = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+            double maxY = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+            _state.X = Math.Clamp(x, 0.0, maxX);
+            _state.Y = Math.Clamp(y, 0.0, maxY);
+            _state.Z = Math.Clamp(z, -50.0, 60.0);
+        }
+        Notify();
+        return Task.FromResult(true);
+    }
+
+    public Task SetWorkOriginHereAsync()
+    {
+        lock (_gate)
+        {
+            _state.WorkOriginX = _state.X;
+            _state.WorkOriginY = _state.Y;
+            _state.StatusMessage = $"Origem de trabalho definida em ({_state.WorkOriginX:0.0}, {_state.WorkOriginY:0.0})";
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public async Task<bool> MeasureToolHeightAsync()
+    {
+        lock (_gate)
+        {
+            if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected)
+                return false;
+            _state.StatusMessage = $"AKI: a medir altura da ferramenta em ({_profile.AutoToolHeightX:0.0}, {_profile.AutoToolHeightY:0.0})...";
+        }
+        Notify();
+        await Task.Delay(120);
+        lock (_gate)
+        {
+            _state.Z = 10.0;
+            _state.StatusMessage = "Altura da ferramenta calibrada (AKI OK)";
+        }
+        Notify();
+        return true;
+    }
+
+    public Task StopAsync()
+    {
+        _paused = false;
+        _jobCts?.Cancel();
+        lock (_gate)
+        {
+            if (_state.RunState != MachineRunState.EmergencyStop && _state.RunState != MachineRunState.Disconnected)
+                _state.RunState = MachineRunState.Idle;
+            _state.Io.SpindleOn = false;
+            _state.Io.PenDown = false;
+            _state.Io.ConveyorMoving = false;
+            _state.StatusMessage = "Movimento parado";
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public void EmergencyStop()
+    {
+        _paused = false;
+        _jobCts?.Cancel();
+        lock (_gate)
+        {
+            _state.RunState = MachineRunState.EmergencyStop;
+            _state.Io.EStopActive = true;
+            _state.Io.SpindleOn = false;
+            _state.Io.SpindleRpm = 0;
+            _state.Io.VacuumMasterOn = false;
+            _state.Io.ConveyorMoving = false;
+            _state.Io.PenDown = false;
+            _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
+        }
+        Notify();
+    }
+
+    public bool ResetAlarm()
+    {
+        lock (_gate)
+        {
+            _state.Io.EStopActive = false;
+            _state.Io.CollisionTriggered = false;
+            if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Alarm)
+            {
+                _state.RunState = MachineRunState.Idle;
+                _state.StatusMessage = "Alarme limpo — máquina pronta";
+            }
+        }
+        Notify();
+        return true;
+    }
+
+    public void SetVacuumMaster(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive) return;
+            _state.Io.VacuumMasterOn = enabled;
+            if (enabled && !_state.Io.VacuumZonesOn.Any(z => z))
+                _state.Io.VacuumZonesOn[0] = true;
+            _state.StatusMessage = enabled ? "Bomba de vácuo ligada" : "Bomba de vácuo desligada";
+        }
+        Notify();
+    }
+
+    public void SetVacuumZone(int zoneIndex, bool enabled)
+    {
+        lock (_gate)
+        {
+            if (zoneIndex < 0 || zoneIndex >= _state.Io.VacuumZonesOn.Length) return;
+            _state.Io.VacuumZonesOn[zoneIndex] = enabled;
+            _state.StatusMessage = $"Zona de vácuo {zoneIndex + 1}: {(enabled ? "ON" : "OFF")}";
+        }
+        Notify();
+    }
+
+    public void SetSpindle(bool enabled, int rpm)
+    {
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive && enabled) return;
+            _state.Io.SpindleOn = enabled;
+            _state.Io.SpindleRpm = enabled ? Math.Clamp(rpm, 3000, 60000) : 0;
+            _state.StatusMessage = enabled ? $"Fresa ligada a {_state.Io.SpindleRpm} RPM" : "Fresa desligada";
+        }
+        Notify();
+    }
+
+    public async Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected)
+                return false;
+            _state.Io.ConveyorMoving = true;
+            _state.StatusMessage = $"Tapete: a deslocar {distanceMm:+0.0;-0.0} mm...";
+        }
+        Notify();
+
+        await Task.Delay(80, ct);
+
+        lock (_gate)
+        {
+            _state.ConveyorPosMm += distanceMm;
+            _state.Io.ConveyorMoving = false;
+            _state.StatusMessage = $"Tapete concluído (posição acumulada: {_state.ConveyorPosMm:0.0} mm)";
+        }
+        Notify();
+        return true;
+    }
+
+    public async Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default)
+    {
+        if (plan.Segments.Count == 0) return false;
+
+        _jobCts?.Cancel();
+        _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var linkedCt = _jobCts.Token;
+        _paused = false;
+
+        lock (_gate)
+        {
+            if (_state.RunState == MachineRunState.EmergencyStop || _state.RunState == MachineRunState.Disconnected)
+                return false;
+            _state.RunState = MachineRunState.Running;
+            _state.ActiveSegmentIndex = 0;
+            _state.TotalSegments = plan.Segments.Count;
+            _state.JobProgress = 0.0;
+            _state.StatusMessage = "A executar trabalho em simulação...";
+        }
+        Notify();
+
+        try
+        {
+            for (int i = 0; i < plan.Segments.Count; i++)
+            {
+                linkedCt.ThrowIfCancellationRequested();
+                while (_paused)
+                {
+                    linkedCt.ThrowIfCancellationRequested();
+                    await Task.Delay(40, linkedCt);
+                }
+
+                var seg = plan.Segments[i];
+                double dist = Math.Sqrt((seg.X2 - seg.X1) * (seg.X2 - seg.X1) + (seg.Y2 - seg.Y1) * (seg.Y2 - seg.Y1));
+                double speed = Math.Max(20.0, seg.SpeedMmPerSec);
+                int steps = seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.Rapid
+                    ? Math.Clamp((int)Math.Ceiling(dist / 35.0), 1, 10)
+                    : 1;
+
+                for (int s = 1; s <= steps; s++)
+                {
+                    linkedCt.ThrowIfCancellationRequested();
+                    while (_paused)
+                    {
+                        linkedCt.ThrowIfCancellationRequested();
+                        await Task.Delay(40, linkedCt);
+                    }
+
+                    double t = (double)s / steps;
+                    lock (_gate)
+                    {
+                        if (_state.Io.EStopActive) return false;
+                        _state.X = seg.X1 + (seg.X2 - seg.X1) * t;
+                        _state.Y = seg.Y1 + (seg.Y2 - seg.Y1) * t;
+                        _state.Z = seg.Z;
+                        _state.AngleDeg = seg.TangentialAngleDeg;
+                        _state.ActiveSegmentIndex = i;
+                        _state.JobProgress = (double)(i + t) / plan.Segments.Count;
+                        _state.Io.PenDown = seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.ToolDown;
+                        if (seg.Type == MotionSegmentType.SpindleOn) { _state.Io.SpindleOn = true; _state.Io.SpindleRpm = 24000; }
+                        else if (seg.Type == MotionSegmentType.SpindleOff) { _state.Io.SpindleOn = false; _state.Io.SpindleRpm = 0; }
+                    }
+                    Notify();
+                    if (steps > 1)
+                        await Task.Delay(Math.Clamp((int)(dist / speed / steps * 150), 8, 25), linkedCt);
+                }
+            }
+
+            lock (_gate)
+            {
+                _state.RunState = MachineRunState.Idle;
+                _state.JobProgress = 1.0;
+                _state.Z = 10.0;
+                _state.Io.PenDown = false;
+                _state.Io.SpindleOn = false;
+                _state.StatusMessage = "Simulação concluída com sucesso";
+            }
+            Notify();
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            lock (_gate)
+            {
+                if (_state.RunState != MachineRunState.EmergencyStop)
+                    _state.RunState = MachineRunState.Idle;
+                _state.Io.PenDown = false;
+                _state.Io.SpindleOn = false;
+            }
+            Notify();
+            return false;
+        }
+    }
+
+    public void Pause()
+    {
+        lock (_gate)
+        {
+            if (_state.RunState == MachineRunState.Running)
+            {
+                _paused = true;
+                _state.RunState = MachineRunState.Paused;
+                _state.StatusMessage = "Trabalho em pausa";
+            }
+        }
+        Notify();
+    }
+
+    public void Resume()
+    {
+        lock (_gate)
+        {
+            if (_state.RunState == MachineRunState.Paused)
+            {
+                _paused = false;
+                _state.RunState = MachineRunState.Running;
+                _state.StatusMessage = "A retomar trabalho...";
+            }
+        }
+        Notify();
+    }
+
+    public void SetDigitalOutput(int bit, bool value)
+    {
+        if (bit >= 0 && bit < _extraOutputs.Length)
+            _extraOutputs[bit] = value;
+    }
+
+    private void Notify() => StateChanged?.Invoke(GetState());
+
+    public void Dispose()
+    {
+        _jobCts?.Cancel();
+        _jobCts?.Dispose();
+    }
+}

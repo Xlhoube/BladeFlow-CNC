@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>BladeFlow.App</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\BladeFlow.Core\BladeFlow.Core.csproj" />
+  </ItemGroup>
+  <Target Name="CopyFrontendAssets" AfterTargets="Build">
+    <ItemGroup>
+      <FrontendDist Include="..\..\frontend\dist\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FrontendDist)" DestinationFiles="@(FrontendDist->'$(OutDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\frontend\dist\index.html')" />
+    <ItemGroup>
+      <SampleFiles Include="..\..\samples\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SampleFiles)" DestinationFiles="@(SampleFiles->'$(OutDir)samples\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\samples')" />
+  </Target>
+</Project>

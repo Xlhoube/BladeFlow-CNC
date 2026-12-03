@@ -1,0 +1,9 @@
+.env*
+bin/
+obj/
+node_modules/
+frontend/dist/
+src/BladeFlow.App/wwwroot/
+.vs/
+*.user
+*.suo

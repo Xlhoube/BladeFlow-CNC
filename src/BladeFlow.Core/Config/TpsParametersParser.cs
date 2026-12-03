@@ -1,0 +1,357 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using BladeFlow.Core.Models;
+
+namespace BladeFlow.Core.Config;
+
+/// <summary>
+/// Parses native TPS Studio configuration folders (EightAxis.ini, MaterialInfo.lib,
+/// ToolInfo.lib, CameraPara.ini, HeightMap.ini) into a clean MachineProfile.
+/// </summary>
+public static class TpsParametersParser
+{
+    public static MachineProfile LoadFromDirectory(string folderPath, string? profileName = null)
+    {
+        if (!Directory.Exists(folderPath))
+            throw new DirectoryNotFoundException($"TPSParameters directory not found: {folderPath}");
+
+        var eightAxisPath = Path.Combine(folderPath, "EightAxis.ini");
+        if (!File.Exists(eightAxisPath))
+            throw new FileNotFoundException($"Required TPS config file missing: {eightAxisPath}");
+
+        var sections = ParseIniSections(eightAxisPath);
+        var userData = sections.GetValueOrDefault("UserData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var axisValue = sections.GetValueOrDefault("AxisValue") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var cutterData = sections.GetValueOrDefault("CutterData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var portData = sections.GetValueOrDefault("PortData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        double tableW = GetDouble(userData, "m_dTableSizeX", 900.0);
+        double tableH = GetDouble(userData, "m_dTableSizeY", 620.0);
+
+        bool isX9 = tableW >= 1500 || (GetInt(userData, "m_bNewCard4Router") == 1 && tableW >= 1200);
+        var modelType = isX9 ? MachineModelType.X9_2516 : MachineModelType.S2;
+
+        var cutterMode = DetermineCutterMode(userData, isX9);
+        var originPos = GetInt(userData, "m_bOriginPosition", 1) switch
+        {
+            0 => "LeftBottom",
+            1 => "RightBottom",
+            2 => "LeftTop",
+            3 => "RightTop",
+            _ => "RightBottom"
+        };
+
+        var profile = new MachineProfile
+        {
+            Id = Guid.NewGuid().ToString("N")[..8],
+            Name = profileName ?? (isX9 ? $"TPS X9 ({tableW:0}×{tableH:0})" : $"TPS S2 ({tableW:0}×{tableH:0})"),
+            ModelType = modelType,
+            TableWidthMm = tableW,
+            TableHeightMm = tableH,
+            OriginPosition = originPos,
+            CutterMode = cutterMode,
+            AutoToolHeightX = GetDouble(userData, "m_dAutoDuidaoPtX", 10.0),
+            AutoToolHeightY = GetDouble(userData, "m_dAutoDuidaoPtY", -40.0),
+            LargeAngleDeg = GetDouble(userData, "m_dLargeAngle", 15.0),
+            PublicAcc = GetDouble(userData, "m_dPublicAcc", 2.0),
+            TableOriginX = GetDouble(userData, "m_dTableOriginX", 0.0),
+            TableOriginY = GetDouble(userData, "m_dTableOriginY", 0.0),
+            SourceFolderPath = folderPath,
+            Features = new MachineFeatures
+            {
+                AirDivision = GetInt(portData, "m_iFrontAreaNum", 0) > 0 || GetInt(portData, "Port0m_iArea_nPort", 0) > 0,
+                Router = GetInt(userData, "m_bNewCard4Router", 0) == 1 || GetInt(portData, "m_iSpindlePort", 0) > 0,
+                TapeFunction = GetInt(userData, "m_bTapeFun", 0) == 1,
+                GcodeFunction = true,
+                CameraEnabled = true
+            }
+        };
+
+        // Parse axes 0..7
+        string[] axisNames = { "X1", "Y", "Z", "A (Rot)", "X2", "Z2", "A2", "Conveyor" };
+        for (int i = 0; i < 8; i++)
+        {
+            string p = $"Axis{i}";
+            profile.Axes.Add(new AxisConfig
+            {
+                Index = i,
+                Name = axisNames[i],
+                PulseStep = GetDouble(axisValue, $"{p}m_dPulseStep", 0.0),
+                EncodePulseStep = GetDouble(axisValue, $"{p}m_dPulseEncodeStep", 0.0),
+                Backlash = GetDouble(axisValue, $"{p}m_dAxisBackLash", 0.0),
+                HomeOffset = GetDouble(axisValue, $"{p}m_dHomeOffset", 0.0),
+                MaxTravel = GetDouble(axisValue, $"{p}m_dAxisMaxTravel", 0.0),
+                MinTravel = GetDouble(axisValue, $"{p}m_dAxisMinTrave", 0.0),
+                HomingSpeed = GetDouble(axisValue, $"{p}m_dHomingSpeed", 1.0),
+                MachiningSpeed = GetDouble(axisValue, $"{p}m_dMachiningSpeed", 10.0),
+                DirFlag = GetInt(axisValue, $"{p}m_iDirFlag", 1),
+                HomeDir = GetInt(axisValue, $"{p}m_iHomeDir", 1),
+                ManualAcc = GetDouble(axisValue, $"{p}m_dManualAcc", 1.0),
+                ManualDec = GetDouble(axisValue, $"{p}m_dManualDec", 0.8)
+            });
+        }
+
+        // Parse cutters 0..4
+        for (int i = 0; i < 5; i++)
+        {
+            string p = $"Cutter{i}";
+            if (!cutterData.ContainsKey($"{p}m_iCurrentTool") && i > 0) continue;
+            profile.Cutters.Add(new CutterHeadConfig
+            {
+                Index = i,
+                CurrentTool = GetInt(cutterData, $"{p}m_iCurrentTool", 0),
+                CurrentToolIndex = GetInt(cutterData, $"{p}m_iCurrentToolIndex", 0),
+                OffsetToLightX = GetDouble(cutterData, $"{p}m_dDisToLightX", 0.0),
+                OffsetToLightY = GetDouble(cutterData, $"{p}m_dDisToLightY", 0.0),
+                CuttingSpeed = GetDouble(cutterData, $"{p}m_dCuttingSpeedX", 20.0),
+                MaximalDepth = GetDouble(cutterData, $"{p}m_MaximalCutterDepthX", 10.0),
+                DepthAdd = GetDouble(cutterData, $"{p}m_CutterDepthAdd", 0.0),
+                EccentricX = GetDouble(cutterData, $"{p}m_deccentricDis_XX", 0.0),
+                EccentricY = GetDouble(cutterData, $"{p}m_deccentricDis_YX", 0.0),
+                InclinedAngle = GetDouble(cutterData, $"{p}m_dClinedAngle", 0.0),
+                Sequence = GetInt(cutterData, $"{p}m_iCutterSequence", i + 1),
+                Active = GetInt(cutterData, $"{p}m_bActive", i == 0 ? 1 : 0) == 1
+            });
+        }
+
+        // Parse Ports
+        var ports = new PortMapping
+        {
+            StopPort = GetInt(portData, "m_iStopPort", 0),
+            PausePort = GetInt(portData, "m_iPausePort", -1),
+            CollisionAvoidancePort = GetInt(portData, "m_iCollisionAvoidancePort", 0),
+            VacuumPumpPort = GetInt(portData, "m_iFanPort", 1),
+            DualVacuumPumpPort = GetInt(portData, "m_iDualFanPort", 0),
+            SpindlePort = GetInt(portData, "m_iSpindlePort", 0),
+            PenPort = GetInt(portData, "m_iPenPort", 0),
+            TapeCutPort = GetInt(portData, "m_comboTapeCutPort", 0),
+            AutoHeightPort = GetInt(portData, "m_iHeightPort", 0),
+            VCutPort = GetInt(portData, "m_iVCutPort", 0)
+        };
+        for (int z = 0; z < 16; z++)
+        {
+            int pNum = GetInt(portData, $"Port{z}m_iArea_nPort", 0);
+            if (pNum > 0) ports.VacuumZonePorts.Add(pNum);
+        }
+        profile.Ports = ports;
+
+        // Parse optional companion files
+        var matPath = Path.Combine(folderPath, "MaterialInfo.lib");
+        if (File.Exists(matPath))
+            profile.Materials = ParseMaterials(matPath);
+
+        var toolPath = Path.Combine(folderPath, "ToolInfo.lib");
+        if (File.Exists(toolPath))
+            profile.Tools = ParseTools(toolPath);
+
+        var camPath = Path.Combine(folderPath, "CameraPara.ini");
+        if (File.Exists(camPath))
+            profile.Camera = ParseCamera(camPath);
+
+        var hmPath = Path.Combine(folderPath, "HeightMap.ini");
+        if (File.Exists(hmPath))
+            profile.HeightMap = ParseHeightMap(hmPath);
+
+        return profile;
+    }
+
+    private static CutterMode DetermineCutterMode(Dictionary<string, string> userData, bool isX9)
+    {
+        if (GetInt(userData, "m_bTrueS24060") == 1 || GetInt(userData, "m_bS24060") == 1)
+            return CutterMode.S2_4060;
+        if (GetInt(userData, "m_bS61660") == 1)
+            return CutterMode.S6_1660;
+        int cutterNum = GetInt(userData, "m_iCutterNumber", isX9 ? 2 : 1);
+        return cutterNum switch
+        {
+            0 => CutterMode.SingleHead,
+            1 => CutterMode.DualHead,
+            2 => CutterMode.TripleHead,
+            _ => isX9 ? CutterMode.TripleHead : CutterMode.DualHead
+        };
+    }
+
+    private static List<MaterialPreset> ParseMaterials(string path)
+    {
+        var list = new List<MaterialPreset>();
+        MaterialPreset? cur = null;
+
+        foreach (var raw in File.ReadLines(path, Encoding.UTF8))
+        {
+            var line = raw.Trim();
+            if (line == "MATERIALINFOBEGIN")
+            {
+                cur = new MaterialPreset();
+            }
+            else if (line == "MATERIALINFOEND" && cur != null)
+            {
+                if (!string.IsNullOrWhiteSpace(cur.Name))
+                    list.Add(cur);
+                cur = null;
+            }
+            else if (cur != null)
+            {
+                int idx = line.IndexOf(':');
+                if (idx <= 0) continue;
+                var key = line[..idx].Trim();
+                var val = line[(idx + 1)..].Trim();
+                switch (key)
+                {
+                    case "Name": cur.Name = val; break;
+                    case "m_dMaterialThick": cur.ThicknessMm = SanitizeDouble(val, 1.0); break;
+                    case "m_dCuttingSpeed": cur.CuttingSpeedMmPerSec = SanitizeDouble(val, 20.0); break;
+                    case "m_dToolIndex": cur.ToolIndex = SanitizeInt(val, 0); break;
+                    case "m_CutterDepthAdd": cur.DepthAddMm = SanitizeDouble(val, 0.0); break;
+                    case "m_dTotalDepth_general": cur.TotalDepthMm = SanitizeDouble(val, 0.0); break;
+                    case "m_dStepDepth_general": cur.StepDepthMm = SanitizeDouble(val, 0.0); break;
+                }
+            }
+        }
+        return list;
+    }
+
+    private static List<ToolInfoRecord> ParseTools(string path)
+    {
+        var list = new List<ToolInfoRecord>();
+        ToolInfoRecord? cur = null;
+
+        foreach (var raw in File.ReadLines(path, Encoding.UTF8))
+        {
+            var line = raw.Trim();
+            if (line == "TOOLINFOBEGIN") cur = new ToolInfoRecord();
+            else if (line == "TOOLINFOEND" && cur != null)
+            {
+                list.Add(cur);
+                cur = null;
+            }
+            else if (cur != null)
+            {
+                int idx = line.IndexOf(':');
+                if (idx <= 0) continue;
+                var key = line[..idx].Trim();
+                var val = line[(idx + 1)..].Trim();
+                switch (key)
+                {
+                    case "Name": cur.Name = val; break;
+                    case "m_dToolIndex": cur.ToolIndex = SanitizeInt(val, 0); break;
+                    case "m_dToolHeight": cur.HeightMm = SanitizeDouble(val, 0.0); break;
+                    case "m_dToolRadius": cur.RadiusMm = SanitizeDouble(val, 3.175); break;
+                    case "m_deccentricDis_X": cur.EccentricX = SanitizeDouble(val, 0.0); break;
+                    case "m_deccentricDis_Y": cur.EccentricY = SanitizeDouble(val, 0.0); break;
+                    case "m_dClinedAngle": cur.InclinedAngle = SanitizeDouble(val, 0.0); break;
+                }
+            }
+        }
+        return list;
+    }
+
+    private static CameraConfig ParseCamera(string path)
+    {
+        var sec = ParseIniSections(path).GetValueOrDefault("CameraData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        return new CameraConfig
+        {
+            RadiusPt0 = GetDouble(sec, "m_dradiusForLocaitionPt_0", 47.0),
+            Threshold0 = GetInt(sec, "m_iThreadsholdValue_0", 80),
+            Exposure = GetDouble(sec, "m_dExposureEdit", 17800.0),
+            Gain = GetDouble(sec, "m_dGainEdit", 5.0),
+            FrameRate = GetDouble(sec, "m_dFrameRateEdit", 60.0),
+            FirstPointX = GetDouble(sec, "m_dFirstPt_X", 0.0),
+            FirstPointY = GetDouble(sec, "m_dFirstPt_Y", 0.0),
+            ScaleA = GetDouble(sec, "m_a", 0.0),
+            ScaleB = GetDouble(sec, "m_b", 0.0)
+        };
+    }
+
+    private static HeightMapGrid ParseHeightMap(string path)
+    {
+        var sec = ParseIniSections(path).GetValueOrDefault("HeightMapData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int cx = Math.Clamp(GetInt(sec, "m_ixCount", 0), 0, 500);
+        int cy = Math.Clamp(GetInt(sec, "m_iyCount", 0), 0, 500);
+        var grid = new HeightMapGrid
+        {
+            StartX = GetDouble(sec, "m_StartXPos", 0.0),
+            StartY = GetDouble(sec, "m_StartYPos", 0.0),
+            CountX = cx,
+            CountY = cy,
+            SizeX = GetDouble(sec, "m_dSizeX", 0.0),
+            SizeY = GetDouble(sec, "m_dSizeY", 0.0),
+            Enabled = GetInt(sec, "m_bStartHeightMap", 0) == 1,
+            ZValues = cx > 0 && cy > 0 ? new double[cx, cy] : new double[0, 0]
+        };
+
+        for (int ix = 0; ix < cx; ix++)
+        {
+            for (int iy = 0; iy < cy; iy++)
+            {
+                grid.ZValues[ix, iy] = GetDouble(sec, $"Point_{ix}_{iy}_m_dzCoordinates", 0.0);
+            }
+        }
+        return grid;
+    }
+
+    private static Dictionary<string, Dictionary<string, string>> ParseIniSections(string path)
+    {
+        var result = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string>? current = null;
+
+        foreach (var raw in File.ReadLines(path, Encoding.UTF8))
+        {
+            var line = raw.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith(';') || line.StartsWith('#'))
+                continue;
+
+            if (line.StartsWith('[') && line.EndsWith(']'))
+            {
+                var name = line[1..^1].Trim();
+                if (!result.TryGetValue(name, out current))
+                {
+                    current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    result[name] = current;
+                }
+                continue;
+            }
+
+            if (current == null) continue;
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = line[..eq].Trim();
+            var val = line[(eq + 1)..].Trim();
+            current[key] = val;
+        }
+        return result;
+    }
+
+    private static double GetDouble(Dictionary<string, string> dict, string key, double fallback)
+        => dict.TryGetValue(key, out var raw) ? SanitizeDouble(raw, fallback) : fallback;
+
+    private static int GetInt(Dictionary<string, string> dict, string key, int fallback = 0)
+        => dict.TryGetValue(key, out var raw) ? SanitizeInt(raw, fallback) : fallback;
+
+    public static double SanitizeDouble(string raw, double fallback = 0.0)
+    {
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+            return fallback;
+        // Guard against MSVC uninitialized debug float/double sentinels (-6.277e+66, -9.25e+61, etc.)
+        if (double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 1e12)
+            return fallback;
+        return v;
+    }
+
+    public static int SanitizeInt(string raw, int fallback = 0)
+    {
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+        {
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv) && Math.Abs(dv) < 1e9)
+                v = (int)Math.Round(dv);
+            else
+                return fallback;
+        }
+        // Guard against MSVC uninitialized debug int sentinels (-842150451 / 0xCDCDCDCD, -858993460 / 0xCCCCCCCC)
+        if (v < -1000000)
+            return fallback;
+        return v;
+    }
+}

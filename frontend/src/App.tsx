@@ -1,0 +1,255 @@
+import React, { useEffect, useState } from 'react';
+import { bridge, SAMPLE_PACKAGING_DOC } from './bridge/nativeBridge';
+import { TopBar } from './components/TopBar';
+import { LeftToolbar } from './components/LeftToolbar';
+import { BedCanvas } from './components/BedCanvas';
+import { CameraPip } from './components/CameraPip';
+import { RightPanel } from './components/RightPanel';
+import type {
+  ControllerState,
+  CutPlan,
+  MachineProfile,
+  VectorDocument,
+  VectorLayer,
+} from './types/cnc';
+
+export const App: React.FC = () => {
+  const [profiles, setProfiles] = useState<MachineProfile[]>([]);
+  const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
+  const [doc, setDoc] = useState<VectorDocument>(SAMPLE_PACKAGING_DOC);
+  const [plan, setPlan] = useState<CutPlan>({
+    segments: [],
+    totalCutLengthMm: 0,
+    totalRapidLengthMm: 0,
+    estimatedDurationSec: 0,
+    segmentCount: 0,
+  });
+  const [state, setState] = useState<ControllerState | null>(null);
+  const [gtsAvailable, setGtsAvailable] = useState(false);
+
+  const [showToolpath, setShowToolpath] = useState(true);
+  const [showVacuumZones, setShowVacuumZones] = useState(true);
+  const [showCameraPip, setShowCameraPip] = useState(false);
+  const [fitSignal, setFitSignal] = useState(0);
+
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    (async () => {
+      const init = await bridge.invoke<{
+        profiles: MachineProfile[];
+        activeProfileId: string;
+        document: VectorDocument;
+        plan: CutPlan;
+        state: ControllerState;
+        gtsAvailable: boolean;
+      }>('app.init');
+
+      setProfiles(init.profiles);
+      setActiveProfile(
+        init.profiles.find((p) => p.id === init.activeProfileId) || init.profiles[0]
+      );
+      setDoc(init.document);
+      setPlan(init.plan);
+      setState(init.state);
+      setGtsAvailable(init.gtsAvailable);
+
+      unsub = bridge.subscribeTelemetry((st) => setState(st));
+    })();
+    return () => unsub?.();
+  }, []);
+
+  if (!activeProfile || !state) {
+    return (
+      <div className="h-screen w-screen bg-[#0b0f17] text-slate-300 flex items-center justify-center text-sm">
+        A carregar estúdio BladeFlow CNC...
+      </div>
+    );
+  }
+
+  const handleSelectProfile = async (id: string) => {
+    const prof = await bridge.invoke<MachineProfile>('profile.select', { profileId: id });
+    if (prof) setActiveProfile(prof);
+  };
+
+  const handleImportTpsFolder = async () => {
+    if (!bridge.isHosted()) {
+      alert('Na aplicação desktop (.exe), abre a pasta TPSParameters da máquina.');
+      return;
+    }
+    const res = await bridge.invoke<{ profiles: MachineProfile[]; activeProfile: MachineProfile }>('profile.importFolder');
+    if (res?.activeProfile) {
+      setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile);
+    }
+  };
+
+  const handleImportFile = async () => {
+    if (bridge.isHosted()) {
+      const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan } | null>('file.openDialog');
+      if (res?.document) {
+        setDoc(res.document);
+        setPlan(res.plan);
+      }
+      return;
+    }
+    const input = window.document.createElement('input');
+    input.type = 'file';
+    input.accept = '.dxf,.plt,.hpgl,.svg,.pdf,.ai,.gcode,.nc,.tap';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      let bin = '';
+      new Uint8Array(buf).forEach((b) => (bin += String.fromCharCode(b)));
+      const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('file.importContent', {
+        fileName: file.name,
+        contentBase64: btoa(bin),
+      });
+      setDoc(res.document);
+      setPlan(res.plan);
+    };
+    input.click();
+  };
+
+  const handleFileDropped = async (fileName: string, contentBase64: string) => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('file.importContent', {
+      fileName,
+      contentBase64,
+    });
+    if (res?.document) {
+      setDoc(res.document);
+      setPlan(res.plan);
+    }
+  };
+
+  const handleUpdateLayer = async (layer: VectorLayer) => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('layer.update', { layer });
+    setDoc(res.document);
+    setPlan(res.plan);
+  };
+
+  const handleReorderLayer = async (layerId: string, direction: -1 | 1) => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('layer.reorder', {
+      layerId,
+      direction,
+    });
+    setDoc(res.document);
+    setPlan(res.plan);
+  };
+
+  const handleApplyMaterial = async (materialName: string) => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('material.apply', {
+      materialName,
+    });
+    setDoc(res.document);
+    setPlan(res.plan);
+  };
+
+  const handleTransform = async (action: string, params: Record<string, unknown> = {}) => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('document.transform', {
+      action,
+      ...params,
+    });
+    setDoc(res.document);
+    setPlan(res.plan);
+  };
+
+  const handleModeChange = async (mode: 'Simulation' | 'GtsHardware') => {
+    if (mode === 'GtsHardware' && !gtsAvailable) {
+      alert('A ligação directa à placa Googoltech (gts.dll) é activada na Fase 2 no PC da máquina CNC.');
+      return;
+    }
+    await bridge.invoke('motion.connect', { mode });
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#0b0f17] text-slate-100 overflow-hidden">
+      <TopBar
+        profiles={profiles}
+        activeProfile={activeProfile}
+        state={state}
+        gtsAvailable={gtsAvailable}
+        onSelectProfile={handleSelectProfile}
+        onImportTpsFolder={handleImportTpsFolder}
+        onImportFile={handleImportFile}
+        onModeChange={handleModeChange}
+        onStartJob={(simulateOnly) => bridge.invoke('motion.startJob', { simulateOnly })}
+        onPauseResume={() =>
+          bridge.invoke(state.runState === 'Paused' ? 'motion.resume' : 'motion.pause')
+        }
+        onStop={() => bridge.invoke('motion.stop')}
+        onEStop={() => bridge.invoke('motion.estop')}
+        onResetAlarm={() => bridge.invoke('motion.reset')}
+      />
+
+      <div className="flex-1 flex min-h-0 relative">
+        <LeftToolbar
+          showToolpath={showToolpath}
+          showVacuumZones={showVacuumZones}
+          showCameraPip={showCameraPip}
+          onToggleToolpath={() => setShowToolpath((v) => !v)}
+          onToggleVacuumZones={() => setShowVacuumZones((v) => !v)}
+          onToggleCameraPip={() => setShowCameraPip((v) => !v)}
+          onTransform={handleTransform}
+          onFitView={() => setFitSignal((n) => n + 1)}
+        />
+
+        <div className="flex-1 relative flex min-w-0">
+          <BedCanvas
+            profile={activeProfile}
+            document={doc}
+            plan={plan}
+            state={state}
+            showToolpath={showToolpath}
+            showVacuumZones={showVacuumZones}
+            fitSignal={fitSignal}
+            onToggleVacuumZone={(z) =>
+              bridge.invoke('motion.vacuum', {
+                zoneIndex: z,
+                enabled: !state.io.vacuumZonesOn[z],
+              })
+            }
+            onFileDropped={handleFileDropped}
+          />
+
+          {showCameraPip && (
+            <CameraPip
+              camera={activeProfile.camera}
+              marks={doc.registrationMarks}
+              headX={state.x}
+              headY={state.y}
+              onDetectMarks={async () => {
+                const marks = await bridge.invoke<VectorDocument['registrationMarks']>('ccd.detectMarks');
+                if (marks) setDoc((prev) => ({ ...prev, registrationMarks: marks }));
+              }}
+              onClose={() => setShowCameraPip(false)}
+            />
+          )}
+        </div>
+
+        <RightPanel
+          profile={activeProfile}
+          document={doc}
+          plan={plan}
+          state={state}
+          onUpdateLayer={handleUpdateLayer}
+          onReorderLayer={handleReorderLayer}
+          onApplyMaterial={handleApplyMaterial}
+          onHomeAll={() => bridge.invoke('motion.home')}
+          onJog={(axis, deltaMm) => bridge.invoke('motion.jog', { axis, deltaMm })}
+          onSetOrigin={() => bridge.invoke('motion.setOrigin')}
+          onMeasureHeight={() => bridge.invoke('motion.measureHeight')}
+          onToggleVacuumMaster={(enabled) => bridge.invoke('motion.vacuum', { enabled })}
+          onToggleVacuumZone={(zoneIndex, enabled) =>
+            bridge.invoke('motion.vacuum', { zoneIndex, enabled })
+          }
+          onToggleSpindle={(enabled, rpm) => bridge.invoke('motion.spindle', { enabled, rpm })}
+          onFeedConveyor={(distanceMm) => bridge.invoke('motion.conveyor', { distanceMm })}
+          onImportTpsFolder={handleImportTpsFolder}
+        />
+      </div>
+    </div>
+  );
+};
+
+export default App;

@@ -1,0 +1,175 @@
+export type CutOperationType =
+  | 'OscillatingKnife'
+  | 'CreasingWheel'
+  | 'KissCut'
+  | 'Router'
+  | 'Pen'
+  | 'Ignore';
+
+export interface AxisConfig {
+  index: number;
+  name: string;
+  pulseStep: number;
+  maxTravel: number;
+  minTravel: number;
+  homingSpeed: number;
+  machiningSpeed: number;
+  manualAcc: number;
+  manualDec: number;
+}
+
+export interface CutterHeadConfig {
+  index: number;
+  currentTool: number;
+  offsetToLightX: number;
+  offsetToLightY: number;
+  cuttingSpeed: number;
+  maximalDepth: number;
+  sequence: number;
+  active: boolean;
+}
+
+export interface MaterialPreset {
+  name: string;
+  thicknessMm: number;
+  cuttingSpeedMmPerSec: number;
+  toolIndex: number;
+  depthAddMm: number;
+}
+
+export interface CameraConfig {
+  radiusPt0: number;
+  threshold0: number;
+  exposure: number;
+  gain: number;
+  frameRate: number;
+}
+
+export interface MachineProfile {
+  id: string;
+  name: string;
+  modelType: 'X9_2516' | 'S2' | 'Custom';
+  tableWidthMm: number;
+  tableHeightMm: number;
+  originPosition: string;
+  cutterMode: string;
+  autoToolHeightX: number;
+  autoToolHeightY: number;
+  largeAngleDeg: number;
+  features: {
+    airDivision: boolean;
+    router: boolean;
+    tapeFunction: boolean;
+    gcodeFunction: boolean;
+    cameraEnabled: boolean;
+  };
+  axes: AxisConfig[];
+  cutters: CutterHeadConfig[];
+  ports: {
+    stopPort: number;
+    collisionAvoidancePort: number;
+    vacuumPumpPort: number;
+    spindlePort: number;
+    penPort: number;
+    tapeCutPort: number;
+    vacuumZonePorts: number[];
+  };
+  materials: MaterialPreset[];
+  camera: CameraConfig;
+  heightMapSummary?: {
+    enabled: boolean;
+    countX: number;
+    countY: number;
+    sizeX: number;
+    sizeY: number;
+  };
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface VectorPath {
+  points: Point2D[];
+  isClosed: boolean;
+}
+
+export interface VectorLayer {
+  id: string;
+  name: string;
+  colorHex: string;
+  operation: CutOperationType;
+  headIndex: number;
+  speedMmPerSec: number;
+  depthMm: number;
+  passes: number;
+  overcutMm: number;
+  visible: boolean;
+  order: number;
+  paths: VectorPath[];
+}
+
+export interface RegistrationMark {
+  id: string;
+  x: number;
+  y: number;
+  radiusMm: number;
+  detected: boolean;
+}
+
+export interface VectorDocument {
+  fileName: string;
+  format: string;
+  layers: VectorLayer[];
+  registrationMarks: RegistrationMark[];
+}
+
+export interface MotionSegment {
+  type: 'Rapid' | 'Cut' | 'ToolDown' | 'ToolUp' | 'SpindleOn' | 'SpindleOff' | 'ConveyorFeed';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  z: number;
+  tangentialAngleDeg: number;
+  speedMmPerSec: number;
+  layerId: string;
+  operation: CutOperationType;
+  passIndex: number;
+}
+
+export interface CutPlan {
+  segments: MotionSegment[];
+  totalCutLengthMm: number;
+  totalRapidLengthMm: number;
+  estimatedDurationSec: number;
+  segmentCount: number;
+}
+
+export interface ControllerState {
+  mode: 'Simulation' | 'GtsHardware';
+  runState: 'Disconnected' | 'Idle' | 'Homing' | 'Running' | 'Paused' | 'EmergencyStop' | 'Alarm';
+  isHomed: boolean;
+  x: number;
+  y: number;
+  z: number;
+  angleDeg: number;
+  conveyorPosMm: number;
+  workOriginX: number;
+  workOriginY: number;
+  activeSegmentIndex: number;
+  totalSegments: number;
+  jobProgress: number;
+  statusMessage: string;
+  io: {
+    eStopActive: boolean;
+    collisionTriggered: boolean;
+    vacuumMasterOn: boolean;
+    vacuumZonesOn: boolean[];
+    spindleOn: boolean;
+    spindleRpm: number;
+    conveyorMoving: boolean;
+    penDown: boolean;
+  };
+}
