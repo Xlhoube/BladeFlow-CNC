@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.7.0'
+    [string]$Version = '0.7.2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,9 +50,10 @@ Copy-Item -Path (Join-Path $root 'installer\Instalar_BladeFlow.bat') -Destinatio
 Copy-Item -Path (Join-Path $root 'docs\GUIA_INSTALACAO_VALIDACAO.md') -Destination $publishStage -Force
 
 Write-Host '==> Step E: Mirroring package to release\ and building ZIP...' -ForegroundColor Cyan
-if (Test-Path $releaseDir) { Remove-Item $releaseDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-Copy-Item -Path (Join-Path $publishStage '*') -Destination $releaseDir -Recurse -Force
+& robocopy $publishStage $releaseDir /MIR /R:3 /W:1 /NP /NFL /NDL | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "robocopy mirror failed with exit code $LASTEXITCODE" }
+$global:LASTEXITCODE = 0
 
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path (Join-Path $publishStage '*') -DestinationPath $zipPath -CompressionLevel Optimal

@@ -3,11 +3,18 @@
 ## Project Identity
 - **Name:** BladeFlow CNC
 - **Goal:** Standalone offline Windows desktop CNC studio (C# .NET 8 + native WebView2 React/Tailwind) to control **TPS X9 2516** and **TPS S2** flatbed cutters via **Googoltech GTS-PCIe** (`gts.dll` + `GA1-400-ACC2-R`), replacing TPS Studio with a single-screen intuitive workflow.
-- **Version:** v0.7.0
+- **Version:** v0.7.2
 - **Start Date:** 2026-12-03
 - **Last Session:** 2026-12-04
 - **Deploy Environment:** Windows 10/11 standalone 64-bit desktop executable (`BladeFlow.App.exe`) · Repo GitHub: `https://github.com/Xlhoube/BladeFlow-CNC`
 - **Risk Level:** High (Industrial CNC motion hardware — monitor-only default, speed cap, Dry-Run `Corte no Ar` & 20 Hz safety watchdog active)
+
+## Versioning Policy (User Rule)
+- **Format:** `MAJOR.MINOR.PATCH`
+- **PATCH (+1):** Increment on every feature, fix, or functional change (e.g., `0.7.0` -> `0.7.1` -> `0.7.2` ...).
+- **MINOR (+1):** Increment when sending/publishing a milestone release to GitHub (keeping `PATCH`, e.g., `0.7.5` -> `0.8.5`).
+- **MAJOR (0 -> 1):** Set to `1` when moving to the final release (keeping `MINOR.PATCH`, e.g., `0.8.5` -> `1.8.5`).
+- **Automation:** Always bump version using `powershell -ExecutionPolicy Bypass -File scripts\Set-Version.ps1 -Version X.Y.Z` so `.csproj`, `BridgeDispatcher.cs`, `App.tsx`, `nativeBridge.ts`, `BladeFlow.iss`, `Install-BladeFlow.ps1`, `package.ps1`, and `MEMORY.md` stay in sync.
 
 ## Hardware & SDK Stack
 - **Machines:** TPS X9 2516 (2500×1600 mm, Triple Head, Router, Air Division, Tape Conveyor) & TPS S2 (900×620 mm / 400×600 mm, Auto-feed & CCD).
@@ -46,3 +53,4 @@
 - [2026-12-04] | 3 Tool Icons & Laser Area Preview | Added `LaserPort` (`m_i5VoltPort` parsing: X9=5, S2=13, CZ=4), `CutterOverridesByProfile` persistence, `SetLaser` & `RunLaserFramePreviewAsync` on `IMotionController` / `SimulatedMotionController` / `GtsMotionController`, `tool.update` + `motion.laser` + `motion.laserPreview` RPCs, 3 clickable tool icons (`T1`/`T2`/`T3`) in `LeftToolbar.tsx` with right-click `ToolParamsModal.tsx`, `Preview Laser` button in `TopBar.tsx`, glowing red laser frame & spot in `BedCanvas.tsx`, and `4` new unit tests (`52/52` passing). | Publish `v0.7.0` Release when requested by user. | Tracing the active job bounding box with Z raised (`10 mm`), spindle OFF, and laser DO (`m_i5VoltPort`) ON lets operators align material safely before cutting.
 - [2026-12-04] | Right-Click Vacuum Paint on BedCanvas | Switched `BedCanvas.tsx` to right-click toggle and right-click-drag ("paint/sweep") activation/deactivation of the 2x2 vacuum zones using explicit `onSetVacuumZone(zoneIndex, enabled)` in `App.tsx`, moved canvas panning to left/middle mouse drag, added `window` `mouseup`/`blur` gesture cleanup, live paint-mode HUD pill, and bottom-left control hint (`tsc && vite build` OK, `52/52` tests passing, Release + `BladeFlow_CNC_v0.7.0_win-x64.zip` rebuilt). | Publish `v0.7.0` Release when requested; optionally align visual `OriginPosition` and 4-corner selector in `MachineLibraryModal`. | Using an explicit `enabled` boolean locked on the first zone touched prevents rapid dragging from toggling already-updated zones due to 50ms telemetry state.
 - [2026-12-04] | 4-Corner Visual Origin Orientation & Selector | Implemented `NormalizeOriginPosition` in `TpsMachineCatalog.cs`, `OriginOverridesByProfile` & `CustomMachinePresetRecord.OriginPosition` in `AppSettingsStore.cs`, `profile.setOrigin` RPC (`S3M` admin-gated) in `BridgeDispatcher.cs`, real 4-corner coordinate transforms + `X+`/`Y+` axis arrows + fixed physical vacuum quadrants in `BedCanvas.tsx`, interactive 4-corner selector in `MachineLibraryModal.tsx`, and 2 new unit tests (`54/54` passing, `tsc && vite build` OK, `release\BladeFlow_v0.7.0\` and `BladeFlow_CNC_v0.7.0_win-x64.zip` `71.21 MB` updated). | Publish `v0.7.0` Release when requested by user. | Anchoring `BedCanvas` screen offsets to the bed top-left `(u, v)` keeps physical 2x2 vacuum zone quadrants invariant across all 4 origin corners while reflecting `X+`/`Y+`, vectors, toolpath arrows, laser frame, and live blade angle accurately.
+- [2026-12-04] | Versioning Policy & Bump to v0.7.2 | Recorded user's custom `MAJOR.MINOR.PATCH` rule in `MEMORY.md`, created `scripts/Set-Version.ps1` to synchronize version across 8 project files, hardened `package.ps1` (`robocopy /MIR`), and bumped version to `v0.7.2` (`0.7.1` right-click vacuum paint + `0.7.2` 4-corner visual origin). | Increment `MINOR` (`0.8.x`) when user publishes next GitHub milestone/release, and `1.8.5` for final release. | Centralizing version replacement in `scripts/Set-Version.ps1` prevents version drift across .NET `.csproj`, C# bridge, React frontend, Inno Setup, and packaging scripts.
