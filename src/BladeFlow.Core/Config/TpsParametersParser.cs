@@ -31,13 +31,20 @@ public static class TpsParametersParser
         double tableW = GetDouble(userData, "m_dTableSizeX", 900.0);
         double tableH = GetDouble(userData, "m_dTableSizeY", 620.0);
 
-        string folderLeaf = Path.GetFileName(folderPath.TrimEnd('\\', '/')) ?? string.Empty;
-        bool isCz = folderLeaf.Contains("_CZ", StringComparison.OrdinalIgnoreCase)
-                    || folderLeaf.Contains("CZ-", StringComparison.OrdinalIgnoreCase)
-                    || (GetInt(userData, "m_bNewCard4Router") == 1
+        string normPath = folderPath.TrimEnd('\\', '/');
+        double maxDim = Math.Max(tableW, tableH);
+        bool pathHintCz = normPath.Contains("_CZ", StringComparison.OrdinalIgnoreCase)
+                          || normPath.Contains("CZ-", StringComparison.OrdinalIgnoreCase)
+                          || normPath.Contains("\\CZ\\", StringComparison.OrdinalIgnoreCase);
+        bool pathHintX9 = normPath.Contains("X9", StringComparison.OrdinalIgnoreCase);
+        bool pathHintS2 = normPath.Contains("S2", StringComparison.OrdinalIgnoreCase);
+
+        bool isCz = pathHintCz
+                    || (!pathHintX9 && !pathHintS2
+                        && GetInt(userData, "m_bNewCard4Router") == 1
                         && GetInt(userData, "m_bRouterSpeedSetting") == 1
                         && GetInt(userData, "m_bOriginPosition", 1) == 0);
-        bool isX9 = !isCz && (tableW >= 1500 || (GetInt(userData, "m_bNewCard4Router") == 1 && tableW >= 1200));
+        bool isX9 = !isCz && (pathHintX9 || (!pathHintS2 && maxDim >= 1200.0));
         var modelType = isCz ? MachineModelType.CZ : (isX9 ? MachineModelType.X9_2516 : MachineModelType.S2);
         string modelFamily = TpsMachineCatalog.InferFamily(modelType);
 

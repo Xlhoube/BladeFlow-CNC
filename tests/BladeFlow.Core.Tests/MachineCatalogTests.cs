@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using BladeFlow.Core.Config;
 using BladeFlow.Core.Models;
+using BladeFlow.Core.Motion;
 using Xunit;
 
 namespace BladeFlow.Core.Tests;
@@ -174,5 +175,50 @@ public class MachineCatalogTests
         Assert.True(cz.Features.Router);
         Assert.NotEmpty(cz.Materials);
         Assert.NotEmpty(cz.Tools);
+    }
+
+    [Fact]
+    public void TpsParametersParserClassifiesRotatedX91612Correctly()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "BladeFlowX91612_" + Guid.NewGuid().ToString("N"));
+        string tpsDir = Path.Combine(tempRoot, "X9-1612", "TPSParameters");
+        try
+        {
+            Directory.CreateDirectory(tpsDir);
+            File.WriteAllText(
+                Path.Combine(tpsDir, "EightAxis.ini"),
+                "[UserData]\nm_dTableSizeX=1200\nm_dTableSizeY=1600\nm_bNewCard4Router=0\n");
+
+            var profile = TpsParametersParser.LoadFromDirectory(tpsDir);
+            Assert.Equal(MachineModelType.X9_2516, profile.ModelType);
+            Assert.Equal("X9", profile.ModelFamily);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GtsNativeBridgeFindsDllInParentFolderEvenWithTrailingSlash()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "BladeFlowGtsLookup_" + Guid.NewGuid().ToString("N"));
+        string machineDir = Path.Combine(tempRoot, "Machine");
+        string tpsDir = Path.Combine(machineDir, "TPSParameters");
+        string dllFile = Path.Combine(machineDir, "gts.dll");
+        try
+        {
+            Directory.CreateDirectory(tpsDir);
+            File.WriteAllBytes(dllFile, new byte[] { 0x4D, 0x5A });
+
+            string? found = GtsNativeBridge.FindGtsDllPath(tpsDir + Path.DirectorySeparatorChar);
+            Assert.Equal(dllFile, found);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }

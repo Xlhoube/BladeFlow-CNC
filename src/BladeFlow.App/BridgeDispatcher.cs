@@ -359,10 +359,13 @@ public sealed class BridgeDispatcher : IDisposable
         state = _controller.GetState(),
         jobOptions = _jobOptions,
         spindleConfig = _spindleController.Config,
-        gtsAvailable = GtsNativeBridge.IsGtsDllAvailable(_activeProfile.SourceFolderPath),
+        gtsAvailable = FindGtsDllForCurrentProfile() != null,
         mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
         commissioning = BuildCommissioningSnapshot()
     };
+
+    private string? FindGtsDllForCurrentProfile()
+        => GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath, _settings.ImportedTpsFolders);
 
     private bool IsProfileProductionReady(string profileId)
     {
@@ -506,7 +509,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private CommissioningSnapshot BuildCommissioningSnapshot()
     {
-        string? gtsPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+        string? gtsPath = FindGtsDllForCurrentProfile();
         string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
         _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
         return CommissioningService.Evaluate(
@@ -652,7 +655,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private Task<object> ExportDiagnosticsOnUiAsync()
     {
-        string? gtsPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+        string? gtsPath = FindGtsDllForCurrentProfile();
         string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
         _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
 
@@ -854,7 +857,7 @@ public sealed class BridgeDispatcher : IDisposable
         bool wantGts = string.Equals(modeStr, "GtsHardware", StringComparison.OrdinalIgnoreCase);
         if (wantGts)
         {
-            string? dllPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+            string? dllPath = FindGtsDllForCurrentProfile();
             if (dllPath == null)
                 throw new InvalidOperationException("Ficheiro gts.dll não encontrado na pasta da aplicação nem na pasta TPS.");
 
@@ -953,7 +956,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private object GetHardwareDiagnostics()
     {
-        string? dllPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+        string? dllPath = FindGtsDllForCurrentProfile();
         var st = _controller.GetState();
         return new
         {
@@ -974,15 +977,18 @@ public sealed class BridgeDispatcher : IDisposable
         {
             try
             {
-                using var dlg = new FolderBrowserDialog
+                using var dlg = new OpenFileDialog
                 {
-                    Description = "Seleccionar pasta TPSParameters da máquina (contém EightAxis.ini)",
-                    UseDescriptionForTitle = true
+                    Title = "Seleccionar EightAxis.ini dentro da pasta TPSParameters da máquina",
+                    Filter = "Configuração TPS (EightAxis.ini)|EightAxis.ini|Ficheiros INI (*.ini)|*.ini",
+                    FileName = "EightAxis.ini",
+                    CheckFileExists = true
                 };
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
                 {
-                    var loaded = TpsParametersParser.LoadFromDirectory(dlg.SelectedPath);
-                    loaded.Id = BuildStableFolderId(dlg.SelectedPath);
+                    string selectedDir = Path.GetDirectoryName(dlg.FileName) ?? string.Empty;
+                    var loaded = TpsParametersParser.LoadFromDirectory(selectedDir);
+                    loaded.Id = BuildStableFolderId(selectedDir);
                     loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
                     int idx = _profiles.FindIndex(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
                     if (idx >= 0)
@@ -990,11 +996,11 @@ public sealed class BridgeDispatcher : IDisposable
                     else
                         _profiles.Add(loaded);
                     _activeProfile = loaded;
-                    if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f, dlg.SelectedPath, StringComparison.OrdinalIgnoreCase)))
-                        _settings.ImportedTpsFolders.Add(dlg.SelectedPath);
+                    if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f, selectedDir, StringComparison.OrdinalIgnoreCase)))
+                        _settings.ImportedTpsFolders.Add(selectedDir);
                     _settings.ActiveProfileId = _activeProfile.Id;
                     SaveSettings();
-                    AppendLog($"Pasta TPS importada: {dlg.SelectedPath} ({loaded.Name}).");
+                    AppendLog($"Pasta TPS importada: {selectedDir} ({loaded.Name}).");
                     await _controller.ConnectAsync(_activeProfile);
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -99,23 +100,31 @@ public static class GtsNativeBridge
         public int OriginPos8;
     }
 
-    public static string? FindGtsDllPath(string? profileSourceFolder = null)
+    public static string? FindGtsDllPath(
+        string? profileSourceFolder = null,
+        IEnumerable<string>? additionalTpsFolders = null)
     {
         if (!OperatingSystem.IsWindows()) return null;
 
         string local = Path.Combine(AppContext.BaseDirectory, DllName);
         if (File.Exists(local)) return local;
 
-        if (!string.IsNullOrWhiteSpace(profileSourceFolder))
+        string? hit = ProbeTpsFolderAndParent(profileSourceFolder);
+        if (hit != null) return hit;
+
+        if (additionalTpsFolders != null)
         {
-            var parent = Directory.GetParent(profileSourceFolder);
-            if (parent != null)
+            foreach (string folder in additionalTpsFolders)
             {
-                string besideTps = Path.Combine(parent.FullName, DllName);
-                if (File.Exists(besideTps)) return besideTps;
+                hit = ProbeTpsFolderAndParent(folder);
+                if (hit != null) return hit;
             }
-            string inFolder = Path.Combine(profileSourceFolder, DllName);
-            if (File.Exists(inFolder)) return inFolder;
+        }
+
+        foreach (string stdDir in new[] { @"C:\TPS", @"C:\TPSStudio", @"C:\TPSCuttingStudio", @"D:\TPS" })
+        {
+            string candidate = Path.Combine(stdDir, DllName);
+            if (File.Exists(candidate)) return candidate;
         }
 
         if (NativeLibrary.TryLoad(DllName, out nint handle))
@@ -127,8 +136,39 @@ public static class GtsNativeBridge
         return null;
     }
 
-    public static bool IsGtsDllAvailable(string? profileSourceFolder = null)
-        => FindGtsDllPath(profileSourceFolder) != null;
+    private static string? ProbeTpsFolderAndParent(string? folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return null;
+
+        string clean = folderPath.Trim().TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(clean))
+            return null;
+
+        try
+        {
+            var parent = Directory.GetParent(clean);
+            if (parent != null)
+            {
+                string besideTps = Path.Combine(parent.FullName, DllName);
+                if (File.Exists(besideTps)) return besideTps;
+            }
+
+            string inFolder = Path.Combine(clean, DllName);
+            if (File.Exists(inFolder)) return inFolder;
+        }
+        catch
+        {
+            // Ignore malformed path strings
+        }
+
+        return null;
+    }
+
+    public static bool IsGtsDllAvailable(
+        string? profileSourceFolder = null,
+        IEnumerable<string>? additionalTpsFolders = null)
+        => FindGtsDllPath(profileSourceFolder, additionalTpsFolders) != null;
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_SetCardNo(short cardNo);
