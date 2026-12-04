@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.4";
+    public const string AppVersion = "0.7.5";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {

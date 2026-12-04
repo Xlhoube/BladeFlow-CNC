@@ -10,11 +10,21 @@ import {
   Route,
   Wind,
   Camera,
-  Scissors,
-  Disc,
-  Cog,
 } from 'lucide-react';
 import type { CutterHeadConfig } from '../types/cnc';
+
+const DEFAULT_TOOL_COLORS = ['#22d3ee', '#f59e0b', '#10b981'];
+
+function getContrastText(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#f8fafc';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#f8fafc';
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luma > 145 ? '#090d14' : '#f8fafc';
+}
 
 interface LeftToolbarProps {
   cutters: CutterHeadConfig[];
@@ -54,26 +64,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   const btnBase =
     'w-9 h-9 rounded-lg flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#1f293d] transition relative';
 
-  const toolSlots = [
-    {
-      index: 0,
-      label: 'T1',
-      Icon: Scissors,
-      activeStyle: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60',
-    },
-    {
-      index: 1,
-      label: 'T2',
-      Icon: Disc,
-      activeStyle: 'bg-amber-500/20 text-amber-300 border-amber-400/60',
-    },
-    {
-      index: 2,
-      label: 'T3',
-      Icon: Cog,
-      activeStyle: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60',
-    },
-  ];
+  const toolSlots = [0, 1, 2];
 
   const getToolLabel = (code: number) => {
     switch (code) {
@@ -95,12 +86,17 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
   return (
     <aside className="w-12 bg-[#111827] border-r border-[#263248] py-2 flex flex-col items-center gap-1.5 shrink-0 relative z-20">
-      {/* 3 Tool Head Icons (Left-click select, Right-click parameters) */}
-      {toolSlots.map(({ index, label, Icon, activeStyle }) => {
+      {/* 3 Tool Head Badges (Left-click select, Right-click parameters) */}
+      {toolSlots.map((index) => {
+        const label = `T${index + 1}`;
         const cutter = cutters.find((c) => c.index === index);
         const isSelected = activeToolHead === index;
         const isEnabled = cutter ? cutter.active : index === 0;
         const toolName = cutter ? getToolLabel(cutter.currentTool) : 'N/D';
+        const toolColor =
+          cutter?.colorHex && /^#[0-9a-fA-F]{6}$/.test(cutter.colorHex)
+            ? cutter.colorHex
+            : DEFAULT_TOOL_COLORS[index];
         return (
           <button
             key={label}
@@ -110,17 +106,31 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
               e.preventDefault();
               onOpenToolParams(index);
             }}
-            title={`${label}: ${toolName} · Clique esq.: seleccionar | Botão direito: abrir parâmetros`}
-            className={`${btnBase} border ${
+            title={`${label}: ${toolName} (${toolColor}) · Clique esq.: seleccionar | Botão direito: abrir parâmetros`}
+            style={
               isSelected
-                ? activeStyle
-                : 'border-transparent text-slate-400 hover:text-slate-100'
-            } ${!isEnabled ? 'opacity-45' : ''}`}
+                ? {
+                    backgroundColor: toolColor,
+                    color: getContrastText(toolColor),
+                    borderColor: '#f8fafc',
+                    boxShadow: '0 0 0 1px rgba(248, 250, 252, 0.45)',
+                  }
+                : {
+                    backgroundColor: '#161f30',
+                    borderColor: toolColor,
+                  }
+            }
+            className={`w-9 h-9 rounded-lg flex flex-col items-center justify-center font-bold text-xs tracking-tight transition relative border-2 ${
+              !isEnabled ? 'opacity-40' : ''
+            }`}
           >
-            <Icon size={16} />
-            <span className="absolute bottom-0.5 right-0.5 text-[8px] font-bold leading-none opacity-90">
-              {label}
-            </span>
+            <span className={isSelected ? '' : 'text-slate-100 leading-none'}>{label}</span>
+            {!isSelected && (
+              <span
+                className="w-5 h-1 rounded-full mt-1 border border-white/20"
+                style={{ backgroundColor: toolColor }}
+              />
+            )}
           </button>
         );
       })}

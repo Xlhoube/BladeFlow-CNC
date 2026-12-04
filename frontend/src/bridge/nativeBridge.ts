@@ -671,7 +671,7 @@ class NativeBridge {
     switch (method) {
       case 'app.init':
         return {
-          appVersion: '0.7.4',
+          appVersion: '0.7.5',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
