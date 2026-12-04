@@ -31,10 +31,17 @@ public static class TpsParametersParser
         double tableW = GetDouble(userData, "m_dTableSizeX", 900.0);
         double tableH = GetDouble(userData, "m_dTableSizeY", 620.0);
 
-        bool isX9 = tableW >= 1500 || (GetInt(userData, "m_bNewCard4Router") == 1 && tableW >= 1200);
-        var modelType = isX9 ? MachineModelType.X9_2516 : MachineModelType.S2;
+        string folderLeaf = Path.GetFileName(folderPath.TrimEnd('\\', '/')) ?? string.Empty;
+        bool isCz = folderLeaf.Contains("_CZ", StringComparison.OrdinalIgnoreCase)
+                    || folderLeaf.Contains("CZ-", StringComparison.OrdinalIgnoreCase)
+                    || (GetInt(userData, "m_bNewCard4Router") == 1
+                        && GetInt(userData, "m_bRouterSpeedSetting") == 1
+                        && GetInt(userData, "m_bOriginPosition", 1) == 0);
+        bool isX9 = !isCz && (tableW >= 1500 || (GetInt(userData, "m_bNewCard4Router") == 1 && tableW >= 1200));
+        var modelType = isCz ? MachineModelType.CZ : (isX9 ? MachineModelType.X9_2516 : MachineModelType.S2);
+        string modelFamily = TpsMachineCatalog.InferFamily(modelType);
 
-        var cutterMode = DetermineCutterMode(userData, isX9);
+        var cutterMode = DetermineCutterMode(userData, isX9 || isCz);
         var originPos = GetInt(userData, "m_bOriginPosition", 1) switch
         {
             0 => "LeftBottom",
@@ -47,8 +54,9 @@ public static class TpsParametersParser
         var profile = new MachineProfile
         {
             Id = Guid.NewGuid().ToString("N")[..8],
-            Name = profileName ?? (isX9 ? $"TPS X9 ({tableW:0}×{tableH:0})" : $"TPS S2 ({tableW:0}×{tableH:0})"),
+            Name = profileName ?? $"TPS {modelFamily} ({tableW:0}×{tableH:0})",
             ModelType = modelType,
+            ModelFamily = modelFamily,
             TableWidthMm = tableW,
             TableHeightMm = tableH,
             OriginPosition = originPos,

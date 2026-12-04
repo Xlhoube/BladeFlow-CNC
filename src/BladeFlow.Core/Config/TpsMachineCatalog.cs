@@ -83,11 +83,11 @@ public static class TpsMachineCatalog
         _ => "X9"
     };
 
-    public static List<MachineProfile> BuildBuiltInProfiles(string? samplesRoot = null)
+    public static List<MachineProfile> BuildBuiltInProfiles(string? samplesRoot = null, string? parameterLibraryRoot = null)
     {
-        var x9Template = LoadBaseTemplate("X9", samplesRoot);
-        var s2Template = LoadBaseTemplate("S2", samplesRoot);
-        var czTemplate = BuildCzBaseTemplate(x9Template);
+        var x9Template = LoadBaseTemplate("X9", samplesRoot, parameterLibraryRoot);
+        var s2Template = LoadBaseTemplate("S2", samplesRoot, parameterLibraryRoot);
+        var czTemplate = LoadBaseTemplate("CZ", samplesRoot, parameterLibraryRoot);
 
         var profiles = new List<MachineProfile>();
         foreach (var fam in Families)
@@ -122,18 +122,14 @@ public static class TpsMachineCatalog
         double widthMm,
         double heightMm,
         string? customName = null,
-        string? samplesRoot = null)
+        string? samplesRoot = null,
+        string? parameterLibraryRoot = null)
     {
         string normFam = NormalizeFamilyCode(familyCode);
         double w = Math.Round(Math.Clamp(widthMm, MinTableSizeMm, MaxTableSizeMm), 1);
         double h = Math.Round(Math.Clamp(heightMm, MinTableSizeMm, MaxTableSizeMm), 1);
 
-        var baseTpl = normFam switch
-        {
-            "S2" => LoadBaseTemplate("S2", samplesRoot),
-            "CZ" => BuildCzBaseTemplate(LoadBaseTemplate("X9", samplesRoot)),
-            _ => LoadBaseTemplate("X9", samplesRoot)
-        };
+        var baseTpl = LoadBaseTemplate(normFam, samplesRoot, parameterLibraryRoot);
 
         var modelType = normFam switch
         {
@@ -216,27 +212,76 @@ public static class TpsMachineCatalog
         return "X9";
     }
 
-    private static MachineProfile LoadBaseTemplate(string familyCode, string? samplesRoot)
+    private static MachineProfile LoadBaseTemplate(string familyCode, string? samplesRoot, string? parameterLibraryRoot)
     {
-        if (!string.IsNullOrWhiteSpace(samplesRoot))
+        string? effectiveParamLib = parameterLibraryRoot;
+        if (string.IsNullOrWhiteSpace(effectiveParamLib) && !string.IsNullOrWhiteSpace(samplesRoot))
         {
-            string sub = familyCode == "S2" ? "TPSParameters_S2" : "TPSParameters_X9";
-            string dir = Path.Combine(samplesRoot, sub);
+            string? parent = Directory.GetParent(samplesRoot.TrimEnd('\\', '/'))?.FullName;
+            if (!string.IsNullOrWhiteSpace(parent))
+            {
+                string sibling = Path.Combine(parent, "Parameter Library");
+                if (Directory.Exists(sibling))
+                    effectiveParamLib = sibling;
+            }
+        }
+
+        string sub = familyCode switch
+        {
+            "S2" => "TPSParameters_S2",
+            "CZ" => "TPSParameters_CZ",
+            _ => "TPSParameters_X9"
+        };
+
+        var candidateDirs = new List<string>();
+        if (!string.IsNullOrWhiteSpace(effectiveParamLib))
+            candidateDirs.Add(Path.Combine(effectiveParamLib, sub));
+        if (!string.IsNullOrWhiteSpace(samplesRoot) && familyCode != "CZ")
+            candidateDirs.Add(Path.Combine(samplesRoot, sub));
+
+        foreach (string dir in candidateDirs)
+        {
             if (Directory.Exists(dir) && File.Exists(Path.Combine(dir, "EightAxis.ini")))
             {
                 try
                 {
-                    return TpsParametersParser.LoadFromDirectory(dir);
+                    var loaded = TpsParametersParser.LoadFromDirectory(dir);
+                    if (familyCode == "CZ")
+                    {
+                        loaded.ModelType = MachineModelType.CZ;
+                        loaded.ModelFamily = "CZ";
+                        loaded.Features.Router = true;
+                        loaded.Features.CameraEnabled = true;
+                        loaded.Features.GcodeFunction = true;
+                        if (loaded.Materials.Count == 0)
+                            loaded.Materials = GetDefaultCzMaterials();
+                    }
+                    return loaded;
                 }
                 catch
                 {
-                    // Fall back to deterministic in-memory defaults below.
+                    // Fall back to next candidate or deterministic defaults below.
                 }
             }
         }
 
-        return familyCode == "S2" ? BuildDefaultS2Template() : BuildDefaultX9Template();
+        return familyCode switch
+        {
+            "S2" => BuildDefaultS2Template(),
+            "CZ" => BuildCzBaseTemplate(LoadBaseTemplate("X9", samplesRoot, parameterLibraryRoot)),
+            _ => BuildDefaultX9Template()
+        };
     }
+
+    private static List<MaterialPreset> GetDefaultCzMaterials() => new()
+    {
+        new() { Name = "Acrílico_5mm", ThicknessMm = 5.0, CuttingSpeedMmPerSec = 18, ToolIndex = 2, DepthAddMm = 0.3 },
+        new() { Name = "Dibond_ACM_3mm", ThicknessMm = 3.0, CuttingSpeedMmPerSec = 22, ToolIndex = 2, DepthAddMm = 0.2 },
+        new() { Name = "MDF_12mm", ThicknessMm = 12.0, CuttingSpeedMmPerSec = 14, ToolIndex = 2, DepthAddMm = 0.4 },
+        new() { Name = "PVC_Expandido_10mm", ThicknessMm = 10.0, CuttingSpeedMmPerSec = 24, ToolIndex = 1, DepthAddMm = 0.3 },
+        new() { Name = "EVA_Espuma_20mm", ThicknessMm = 20.0, CuttingSpeedMmPerSec = 28, ToolIndex = 1, DepthAddMm = 0.5 },
+        new() { Name = "Canelado_3mm", ThicknessMm = 3.0, CuttingSpeedMmPerSec = 35, ToolIndex = 0, DepthAddMm = 0.2 }
+    };
 
     private static MachineProfile BuildDefaultX9Template() => new()
     {
@@ -370,15 +415,7 @@ public static class TpsMachineCatalog
         if (cz.Ports.VacuumZonePorts.Count < 6)
             cz.Ports.VacuumZonePorts = new List<int> { 6, 7, 8, 9, 10, 11 };
 
-        cz.Materials = new List<MaterialPreset>
-        {
-            new() { Name = "Acrílico_5mm", ThicknessMm = 5.0, CuttingSpeedMmPerSec = 18, ToolIndex = 2, DepthAddMm = 0.3 },
-            new() { Name = "Dibond_ACM_3mm", ThicknessMm = 3.0, CuttingSpeedMmPerSec = 22, ToolIndex = 2, DepthAddMm = 0.2 },
-            new() { Name = "MDF_12mm", ThicknessMm = 12.0, CuttingSpeedMmPerSec = 14, ToolIndex = 2, DepthAddMm = 0.4 },
-            new() { Name = "PVC_Expandido_10mm", ThicknessMm = 10.0, CuttingSpeedMmPerSec = 24, ToolIndex = 1, DepthAddMm = 0.3 },
-            new() { Name = "EVA_Espuma_20mm", ThicknessMm = 20.0, CuttingSpeedMmPerSec = 28, ToolIndex = 1, DepthAddMm = 0.5 },
-            new() { Name = "Canelado_3mm", ThicknessMm = 3.0, CuttingSpeedMmPerSec = 35, ToolIndex = 0, DepthAddMm = 0.2 }
-        };
+        cz.Materials = GetDefaultCzMaterials();
         return cz;
     }
 

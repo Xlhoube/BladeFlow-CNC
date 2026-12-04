@@ -34,6 +34,10 @@
       <SampleFiles Include="..\..\samples\**\*.*" />
     </ItemGroup>
     <Copy SourceFiles="@(SampleFiles)" DestinationFiles="@(SampleFiles->'$(OutDir)samples\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\samples')" />
+    <ItemGroup>
+      <ParameterLibraryFiles Include="..\..\Parameter Library\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ParameterLibraryFiles)" DestinationFiles="@(ParameterLibraryFiles->'$(OutDir)Parameter Library\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\Parameter Library')" />
   </Target>
   <Target Name="CopyFrontendAssetsOnPublish" AfterTargets="Publish">
     <ItemGroup>
@@ -44,5 +48,9 @@
       <PublishSampleFiles Include="..\..\samples\**\*.*" />
     </ItemGroup>
     <Copy SourceFiles="@(PublishSampleFiles)" DestinationFiles="@(PublishSampleFiles->'$(PublishDir)samples\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\samples')" />
+    <ItemGroup>
+      <PublishParameterLibraryFiles Include="..\..\Parameter Library\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PublishParameterLibraryFiles)" DestinationFiles="@(PublishParameterLibraryFiles->'$(PublishDir)Parameter Library\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\Parameter Library')" />
   </Target>
 </Project>

@@ -168,6 +168,7 @@ public sealed class BridgeDispatcher : IDisposable
     {
         string baseDir = AppContext.BaseDirectory;
         string? samplesRoot = LocateSamplesRoot(baseDir);
+        string? paramLibRoot = LocateParameterLibraryRoot(baseDir);
 
         var detectedDirs = TpsMachineCatalog.AutoDetectTpsFolders(new[]
         {
@@ -197,7 +198,7 @@ public sealed class BridgeDispatcher : IDisposable
             }
         }
 
-        foreach (var preset in TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot))
+        foreach (var preset in TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot, paramLibRoot))
         {
             if (!_profiles.Any(p => string.Equals(p.Id, preset.Id, StringComparison.OrdinalIgnoreCase)))
                 _profiles.Add(preset);
@@ -212,7 +213,8 @@ public sealed class BridgeDispatcher : IDisposable
                     custom.TableWidthMm,
                     custom.TableHeightMm,
                     custom.Name,
-                    samplesRoot);
+                    samplesRoot,
+                    paramLibRoot);
                 if (!string.IsNullOrWhiteSpace(custom.Id))
                     built.Id = custom.Id;
 
@@ -227,7 +229,7 @@ public sealed class BridgeDispatcher : IDisposable
 
         if (_profiles.Count == 0)
         {
-            _profiles.Add(TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "TPS X9-2516 (2500×1600)", samplesRoot));
+            _profiles.Add(TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "TPS X9-2516 (2500×1600)", samplesRoot, paramLibRoot));
         }
     }
 
@@ -244,14 +246,20 @@ public sealed class BridgeDispatcher : IDisposable
     }
 
     private static string? LocateSamplesRoot(string startDir)
+        => LocateFolderUpwards(startDir, "samples");
+
+    private static string? LocateParameterLibraryRoot(string startDir)
+        => LocateFolderUpwards(startDir, "Parameter Library");
+
+    private static string? LocateFolderUpwards(string startDir, string folderName)
     {
-        string local = Path.Combine(startDir, "samples");
+        string local = Path.Combine(startDir, folderName);
         if (Directory.Exists(local)) return local;
 
         var dir = new DirectoryInfo(startDir);
         while (dir != null)
         {
-            string candidate = Path.Combine(dir.FullName, "samples");
+            string candidate = Path.Combine(dir.FullName, folderName);
             if (Directory.Exists(candidate)) return candidate;
             dir = dir.Parent;
         }
@@ -452,12 +460,14 @@ public sealed class BridgeDispatcher : IDisposable
         string customName = GetStr(p, "name");
 
         string? samplesRoot = LocateSamplesRoot(AppContext.BaseDirectory);
+        string? paramLibRoot = LocateParameterLibraryRoot(AppContext.BaseDirectory);
         var profile = TpsMachineCatalog.CreateCustomSizeProfile(
             familyCode,
             widthMm,
             heightMm,
             string.IsNullOrWhiteSpace(customName) ? null : customName,
-            samplesRoot);
+            samplesRoot,
+            paramLibRoot);
 
         int existingIdx = _profiles.FindIndex(x => string.Equals(x.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
         if (existingIdx >= 0)

@@ -135,4 +135,44 @@ public class MachineCatalogTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void BuildBuiltInProfilesLoadsAuthenticFactoryParametersFromParameterLibrary()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? paramLibRoot = null;
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Parameter Library");
+            if (Directory.Exists(candidate))
+            {
+                paramLibRoot = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(paramLibRoot);
+
+        var profiles = TpsMachineCatalog.BuildBuiltInProfiles(null, paramLibRoot);
+        var x9 = profiles.Single(p => p.Id == "x9-2516");
+        Assert.InRange(x9.AutoToolHeightX, 30.2, 30.5);
+        Assert.InRange(x9.AutoToolHeightY, -56.4, -56.2);
+        Assert.NotEmpty(x9.Materials);
+        Assert.NotEmpty(x9.Axes);
+
+        var s2 = profiles.Single(p => p.Id == "s2-9062");
+        Assert.InRange(s2.AutoToolHeightX, 9.9, 10.1);
+        Assert.InRange(s2.AutoToolHeightY, -42.1, -41.9);
+        Assert.NotEmpty(s2.Materials);
+
+        var cz = profiles.Single(p => p.Id == "cz-2513");
+        Assert.Equal(MachineModelType.CZ, cz.ModelType);
+        Assert.Equal("LeftBottom", cz.OriginPosition);
+        Assert.InRange(cz.AutoToolHeightX, -125.1, -124.9);
+        Assert.Equal(165, cz.Axes.First(a => a.Index == 2).MaxTravel);
+        Assert.True(cz.Features.Router);
+        Assert.NotEmpty(cz.Materials);
+        Assert.NotEmpty(cz.Tools);
+    }
 }
