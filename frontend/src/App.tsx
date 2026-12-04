@@ -5,10 +5,14 @@ import { LeftToolbar } from './components/LeftToolbar';
 import { BedCanvas } from './components/BedCanvas';
 import { CameraPip } from './components/CameraPip';
 import { RightPanel } from './components/RightPanel';
+import { CommissioningModal } from './components/CommissioningModal';
 import type {
   AlignmentResultDto,
+  CommissioningSnapshotDto,
+  CommissioningStepStatus,
   ControllerState,
   CutPlan,
+  DiagnosticExportResultDto,
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
@@ -48,12 +52,21 @@ export const App: React.FC = () => {
   const [showToolpath, setShowToolpath] = useState(true);
   const [showVacuumZones, setShowVacuumZones] = useState(true);
   const [showCameraPip, setShowCameraPip] = useState(false);
+  const [showCommissioning, setShowCommissioning] = useState(false);
+  const [commissioning, setCommissioning] = useState<CommissioningSnapshotDto | null>(null);
+  const [diagExportResult, setDiagExportResult] = useState<DiagnosticExportResultDto | null>(null);
   const [fitSignal, setFitSignal] = useState(0);
+
+  const refreshCommissioning = async () => {
+    const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.get');
+    if (snap) setCommissioning(snap);
+  };
 
   useEffect(() => {
     let unsub: (() => void) | undefined;
     (async () => {
       const init = await bridge.invoke<{
+        appVersion?: string;
         profiles: MachineProfile[];
         activeProfileId: string;
         document: VectorDocument;
@@ -63,6 +76,7 @@ export const App: React.FC = () => {
         spindleConfig?: SpindleConfig;
         gtsAvailable: boolean;
         mvAvailable?: boolean;
+        commissioning?: CommissioningSnapshotDto;
       }>('app.init');
 
       setProfiles(init.profiles);
@@ -76,11 +90,18 @@ export const App: React.FC = () => {
       if (init.spindleConfig) setSpindleConfig(init.spindleConfig);
       setGtsAvailable(init.gtsAvailable);
       setMvAvailable(Boolean(init.mvAvailable));
+      if (init.commissioning) setCommissioning(init.commissioning);
 
       unsub = bridge.subscribeTelemetry((st) => setState(st));
     })();
     return () => unsub?.();
   }, []);
+
+  useEffect(() => {
+    if (showCommissioning) {
+      void refreshCommissioning();
+    }
+  }, [showCommissioning, activeProfile?.id, state?.mode, alignment]);
 
   if (!activeProfile || !state) {
     return (
@@ -92,7 +113,10 @@ export const App: React.FC = () => {
 
   const handleSelectProfile = async (id: string) => {
     const prof = await bridge.invoke<MachineProfile>('profile.select', { profileId: id });
-    if (prof) setActiveProfile(prof);
+    if (prof) {
+      setActiveProfile(prof);
+      await refreshCommissioning();
+    }
   };
 
   const handleImportTpsFolder = async () => {
@@ -104,6 +128,7 @@ export const App: React.FC = () => {
     if (res?.activeProfile) {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
+      await refreshCommissioning();
     }
   };
 
@@ -230,6 +255,29 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSetCommissioningStep = async (
+    stepId: string,
+    status: CommissioningStepStatus,
+    note: string
+  ) => {
+    const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.setStep', {
+      stepId,
+      status,
+      note,
+    });
+    if (snap) setCommissioning(snap);
+  };
+
+  const handleResetCommissioning = async () => {
+    const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.reset');
+    if (snap) setCommissioning(snap);
+  };
+
+  const handleExportDiagnostics = async () => {
+    const res = await bridge.invoke<DiagnosticExportResultDto>('diagnostics.export');
+    if (res) setDiagExportResult(res);
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0f17] text-slate-100 overflow-hidden">
       <TopBar
@@ -238,11 +286,17 @@ export const App: React.FC = () => {
         state={state}
         gtsAvailable={gtsAvailable}
         dryRun={jobOptions.dryRun}
+        commissioningCount={commissioning?.completedCount ?? 0}
+        commissioningTotal={commissioning?.totalCount ?? 8}
         onSelectProfile={handleSelectProfile}
         onImportTpsFolder={handleImportTpsFolder}
         onImportFile={handleImportFile}
         onModeChange={handleModeChange}
         onToggleDryRun={() => handleUpdateJobOptions({ dryRun: !jobOptions.dryRun })}
+        onOpenCommissioning={() => {
+          setDiagExportResult(null);
+          setShowCommissioning(true);
+        }}
         onStartJob={(simulateOnly) =>
           bridge.invoke('motion.startJob', {
             simulateOnly,
@@ -329,6 +383,18 @@ export const App: React.FC = () => {
           onSetOutputBit={(bit, enabled) => bridge.invoke('motion.setOutputBit', { bit, enabled })}
         />
       </div>
+
+      {showCommissioning && commissioning && (
+        <CommissioningModal
+          snapshot={commissioning}
+          exportResult={diagExportResult}
+          onSetStep={handleSetCommissioningStep}
+          onReset={handleResetCommissioning}
+          onRefresh={() => void refreshCommissioning()}
+          onExportDiagnostics={() => void handleExportDiagnostics()}
+          onClose={() => setShowCommissioning(false)}
+        />
+      )}
     </div>
   );
 };

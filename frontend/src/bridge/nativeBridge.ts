@@ -2,6 +2,9 @@ import type {
   AlignmentResultDto,
   CameraFrameDto,
   CameraParametersDto,
+  CommissioningSnapshotDto,
+  CommissioningStepDto,
+  CommissioningStepStatus,
   ControllerState,
   CutOperationType,
   CutPlan,
@@ -298,6 +301,8 @@ class NativeBridge {
     slaveAddress: 1,
     maxRpm: 60000,
   };
+  private mockCommissioningStatus: Record<string, Record<string, { status: CommissioningStepStatus; operatorNote: string; verifiedAtUtc: string | null }>> = {};
+  private mockAlignmentDone = false;
   private mockState: ControllerState = {
     mode: 'Simulation',
     runState: 'Idle',
@@ -430,10 +435,117 @@ class NativeBridge {
     };
   }
 
+  private buildMockCommissioning(): CommissioningSnapshotDto {
+    const profileId = this.mockActiveProfile.id;
+    const saved = this.mockCommissioningStatus[profileId] || {};
+    const defs: Array<{ id: string; order: number; title: string; description: string; safetyNote: string; autoOk: boolean; detail: string }> = [
+      {
+        id: 'env_dlls',
+        order: 1,
+        title: 'Ambiente 64-bit e DLLs (GTS & Hikvision)',
+        description: 'Confirmar que as bibliotecas nativas x64 gts.dll e MvCameraControl.dll estão acessíveis no PC da máquina.',
+        safetyNote: 'Sem ambas as bibliotecas x64 carregadas, apenas o modo de simulação pode ser usado.',
+        autoOk: false,
+        detail: 'Modo browser/simulador offline (gts.dll e MvCameraControl.dll testadas no PC da máquina).',
+      },
+      {
+        id: 'gts_readonly',
+        order: 2,
+        title: 'Ligação à Placa GTS em Só Leitura',
+        description: 'Activar o modo Máquina Real com Só Leitura para ler posições e sinais sem energizar motores.',
+        safetyNote: 'Manter servos desligados até concluir a inspecção dos sinais digitais.',
+        autoOk: this.mockState.mode === 'GtsHardware' && this.mockState.monitorOnly,
+        detail: 'Ligue Máquina Real com Só Leitura activo.',
+      },
+      {
+        id: 'safety_inputs',
+        order: 3,
+        title: 'Teste Físico de E-Stop e Anticolisão',
+        description: 'Testar botão E-Stop e barra anticolisão na matriz DI 1..16.',
+        safetyNote: 'Nunca desactivar Só Leitura antes de confirmar o E-Stop físico.',
+        autoOk: false,
+        detail: 'Requer ligação à placa GTS real.',
+      },
+      {
+        id: 'io_outputs',
+        order: 4,
+        title: 'Verificação de Saídas I/O (Vácuo e Relés)',
+        description: 'Testar bomba de vácuo, zonas e relés confirmando a polaridade ACC2 Active-Low.',
+        safetyNote: 'Validar cada saída com a cabeça parada e livre de obstáculos.',
+        autoOk: this.mockState.monitorOnly || !this.mockState.servoEnabled,
+        detail: `Pronto para testar saídas com segurança (DO=0x${this.mockState.io.rawDoMask.toString(16).toUpperCase().padStart(4, '0')}).`,
+      },
+      {
+        id: 'servos_jog_10',
+        order: 5,
+        title: 'Activação de Servos e Jog Curto a 10%',
+        description: 'Desactivar Só Leitura a 10%, ligar servos e executar movimentos curtos em X, Y e Z.',
+        safetyNote: 'Manter uma mão próxima do E-Stop físico caso o sentido esteja invertido.',
+        autoOk: this.mockState.mode === 'GtsHardware' && !this.mockState.monitorOnly && this.mockState.servoEnabled && this.mockState.speedLimitPercent <= 10,
+        detail: 'Desactive Só Leitura, defina 10% de velocidade e ligue os servos.',
+      },
+      {
+        id: 'homing_aki',
+        order: 6,
+        title: 'Homing Seguro (Z Primeiro) e Sensor AKI',
+        description: 'Executar o Homing completo com subida prévia de Z e validar o sensor AKI.',
+        safetyNote: 'Confirmar previamente que os fins de curso respondem nas entradas correctas.',
+        autoOk: this.mockState.isHomed,
+        detail: this.mockState.isHomed ? `Referência Home concluída (AKI Z=${this.mockState.calibratedToolZ.toFixed(2)} mm).` : 'Execute o Homing completo.',
+      },
+      {
+        id: 'dry_run_air',
+        order: 7,
+        title: 'Execução de Teste em Corte no Ar',
+        description: 'Activar Corte no Ar (Z +10 mm e fresa desligada) e validar o percurso.',
+        safetyNote: 'Verificar visualmente a altura segura da lâmina acima do tapete.',
+        autoOk: this.mockState.dryRunActive || this.mockState.jobProgress >= 0.99,
+        detail: 'Active Corte no Ar e simule/execute um percurso de teste.',
+      },
+      {
+        id: 'ccd_alignment',
+        order: 8,
+        title: 'Câmara CCD Hikvision e Alinhamento de 4 Marcas',
+        description: 'Ligar câmara Hikvision MVS e validar o alinhamento afim de 4 marcas.',
+        safetyNote: 'Confirmar os desvios OffsetToLightX/Y entre a câmara e a ferramenta.',
+        autoOk: this.mockAlignmentDone,
+        detail: this.mockAlignmentDone ? 'Alinhamento com erro máx. 0.010 mm.' : 'Ainda sem leitura e alinhamento CCD nesta sessão.',
+      },
+    ];
+
+    const steps: CommissioningStepDto[] = defs.map((d) => {
+      const rec = saved[d.id];
+      return {
+        id: d.id,
+        order: d.order,
+        title: d.title,
+        description: d.description,
+        safetyNote: d.safetyNote,
+        status: rec?.status ?? 'Pending',
+        autoCheckPassed: d.autoOk,
+        autoCheckDetail: d.detail,
+        operatorNote: rec?.operatorNote ?? '',
+        verifiedAtUtc: rec?.verifiedAtUtc ?? null,
+      };
+    });
+
+    const completedCount = steps.filter((s) => s.status === 'Passed').length;
+    return {
+      profileId,
+      profileName: this.mockActiveProfile.name,
+      modelType: this.mockActiveProfile.modelType,
+      completedCount,
+      totalCount: steps.length,
+      readyForProduction: completedCount === steps.length,
+      steps,
+    };
+  }
+
   private async handleMock(method: string, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
       case 'app.init':
         return {
+          appVersion: '0.5.0',
           profiles: this.mockProfiles,
           activeProfileId: this.mockActiveProfile.id,
           document: this.mockDoc,
@@ -443,6 +555,7 @@ class NativeBridge {
           spindleConfig: this.mockSpindleConfig,
           gtsAvailable: false,
           mvAvailable: false,
+          commissioning: this.buildMockCommissioning(),
         };
       case 'profile.select': {
         const found = this.mockProfiles.find((p) => p.id === params.profileId);
@@ -527,6 +640,7 @@ class NativeBridge {
           l.paths.forEach((p) => (p.points = p.points.map((pt) => ({ x: pt.x + 1.8, y: pt.y - 1.2 }))))
         );
         this.mockDoc.registrationMarks = this.mockDoc.registrationMarks.map((m) => ({ ...m, detected: true }));
+        this.mockAlignmentDone = true;
         const alignment: AlignmentResultDto = {
           success: true,
           rotationDeg: 0.0,
@@ -542,8 +656,36 @@ class NativeBridge {
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc), alignment };
       }
       case 'ccd.resetAlignment':
+        this.mockAlignmentDone = false;
         this.mockDoc = JSON.parse(JSON.stringify(this.mockOrigDoc));
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc), alignment: null };
+      case 'commissioning.get':
+        return this.buildMockCommissioning();
+      case 'commissioning.setStep': {
+        const pid = this.mockActiveProfile.id;
+        const stepId = String(params.stepId || '');
+        const status = (String(params.status || 'Pending') as CommissioningStepStatus);
+        const note = String(params.note || '');
+        if (!this.mockCommissioningStatus[pid]) this.mockCommissioningStatus[pid] = {};
+        this.mockCommissioningStatus[pid][stepId] = {
+          status,
+          operatorNote: note,
+          verifiedAtUtc: status === 'Pending' ? null : new Date().toISOString(),
+        };
+        return this.buildMockCommissioning();
+      }
+      case 'commissioning.reset':
+        this.mockCommissioningStatus[this.mockActiveProfile.id] = {};
+        return this.buildMockCommissioning();
+      case 'diagnostics.export': {
+        const snap = this.buildMockCommissioning();
+        return {
+          saved: true,
+          path: `BladeFlow_Diagnostico_${snap.profileId}.md`,
+          jsonPath: `BladeFlow_Diagnostico_${snap.profileId}.json`,
+          summary: `Relatório simulado (${snap.completedCount}/${snap.totalCount} passos validados). Execute no .exe para gravar em disco.`,
+        };
+      }
       case 'spindle.configure':
         this.mockSpindleConfig = { ...this.mockSpindleConfig, ...(params as Partial<SpindleConfig>) };
         return this.mockSpindleConfig;

@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using BladeFlow.Core.Commissioning;
 using BladeFlow.Core.Config;
 using BladeFlow.Core.Importers;
 using BladeFlow.Core.Models;
@@ -19,6 +20,8 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
+    public const string AppVersion = "0.5.0";
+
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -29,6 +32,9 @@ public sealed class BridgeDispatcher : IDisposable
     private readonly Form _ownerForm;
     private readonly Action<string> _emitEventJson;
     private readonly List<MachineProfile> _profiles = new();
+    private readonly AppSettingsStore _settingsStore = new();
+    private AppSettings _settings = new();
+    private readonly List<string> _eventLog = new();
     private MachineProfile _activeProfile;
     private VectorDocument _originalDocument;
     private VectorDocument _document;
@@ -45,21 +51,93 @@ public sealed class BridgeDispatcher : IDisposable
         _ownerForm = ownerForm;
         _emitEventJson = emitEventJson;
 
+        _settings = _settingsStore.Load();
         LoadDefaultProfiles();
-        _activeProfile = _profiles[0];
+        LoadSavedTpsFolders();
+
+        _activeProfile = _profiles.FirstOrDefault(p => string.Equals(p.Id, _settings.ActiveProfileId, StringComparison.OrdinalIgnoreCase))
+                         ?? _profiles[0];
+
+        _hardwareSafety = new HardwareSafetyOptions
+        {
+            MonitorOnly = true, // Safety invariant: always start in MonitorOnly
+            SpeedLimitPercent = _settings.PreferredSpeedLimitPercent,
+            EStopActiveLow = _settings.EStopActiveLow,
+            CollisionActiveLow = _settings.CollisionActiveLow,
+            OutputsActiveLow = _settings.OutputsActiveLow
+        }.Normalize();
+
+        _spindleController.Configure(_settings.Spindle);
+
         _document = LoadInitialDocument();
         _originalDocument = CloneDoc(_document);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
 
         _controller = new SimulatedMotionController();
         _controller.StateChanged += OnControllerStateChanged;
+        _controller.UpdateSafetyOptions(_hardwareSafety);
         _ = _controller.ConnectAsync(_activeProfile);
         _ = ConnectDefaultCameraAsync();
+        AppendLog($"Aplicação iniciada v{AppVersion} com perfil '{_activeProfile.Name}' (Só Leitura activo).");
+    }
+
+    private void LoadSavedTpsFolders()
+    {
+        foreach (string folder in _settings.ImportedTpsFolders)
+        {
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                continue;
+
+            try
+            {
+                if (_profiles.Any(p => string.Equals(p.SourceFolderPath, folder, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                var loaded = TpsParametersParser.LoadFromDirectory(folder);
+                if (!_profiles.Any(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase)))
+                    _profiles.Add(loaded);
+            }
+            catch
+            {
+                // Ignore invalid or inaccessible user TPS folders at startup
+            }
+        }
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Falha ao gravar definições: {ex.Message}");
+        }
+    }
+
+    private void AppendLog(string message)
+    {
+        string entry = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+        lock (_eventLog)
+        {
+            _eventLog.Add(entry);
+            while (_eventLog.Count > 100)
+                _eventLog.RemoveAt(0);
+        }
+    }
+
+    private List<string> GetRecentLogsSnapshot()
+    {
+        lock (_eventLog)
+        {
+            return _eventLog.ToList();
+        }
     }
 
     private async Task ConnectDefaultCameraAsync()
     {
-        var camParams = BuildCameraParamsFromProfile(_activeProfile);
+        var camParams = _settings.Camera ?? BuildCameraParamsFromProfile(_activeProfile);
         await _camera.ConnectAsync(camParams);
         if (_camera is SimulatedCameraService simCam)
             simCam.SetNominalMarks(_document.RegistrationMarks);
@@ -178,7 +256,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.pause" => CallVoid(() => _controller.Pause()),
                 "motion.resume" => CallVoid(() => _controller.Resume()),
                 "motion.stop" => await StopJobAsync(),
-                "motion.estop" => CallVoid(() => _controller.EmergencyStop()),
+                "motion.estop" => HandleEStop(),
                 "motion.reset" => _controller.ResetAlarm(),
                 "ccd.connect" => await SwitchCameraModeAsync(GetBool(p, "hardware")),
                 "ccd.setParams" => UpdateCameraParams(p),
@@ -187,6 +265,10 @@ public sealed class BridgeDispatcher : IDisposable
                 "ccd.scanAndAlign" => await ScanAndAlignAsync(),
                 "ccd.resetAlignment" => ResetAlignment(),
                 "ccd.detectMarks" => _document.RegistrationMarks,
+                "commissioning.get" => BuildCommissioningSnapshot(),
+                "commissioning.setStep" => UpdateCommissioningStep(p),
+                "commissioning.reset" => ResetCommissioning(),
+                "diagnostics.export" => await ExportDiagnosticsOnUiAsync(),
                 _ => throw new InvalidOperationException($"Unknown bridge method: {method}")
             };
 
@@ -200,6 +282,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private object BuildInitPayload() => new
     {
+        appVersion = AppVersion,
         profiles = _profiles.Select(MapProfileDto).ToList(),
         activeProfileId = _activeProfile.Id,
         document = _document,
@@ -208,17 +291,144 @@ public sealed class BridgeDispatcher : IDisposable
         jobOptions = _jobOptions,
         spindleConfig = _spindleController.Config,
         gtsAvailable = GtsNativeBridge.IsGtsDllAvailable(_activeProfile.SourceFolderPath),
-        mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath)
+        mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
+        commissioning = BuildCommissioningSnapshot()
     };
 
     private async Task<object> SelectProfileAsync(string profileId)
     {
         var found = _profiles.FirstOrDefault(x => x.Id == profileId) ?? _activeProfile;
         _activeProfile = found;
+        _settings.ActiveProfileId = _activeProfile.Id;
+        SaveSettings();
         await _controller.ConnectAsync(_activeProfile);
-        _camera.UpdateParameters(BuildCameraParamsFromProfile(_activeProfile));
+        _camera.UpdateParameters(_settings.Camera ?? BuildCameraParamsFromProfile(_activeProfile));
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Perfil alterado para '{_activeProfile.Name}'.");
         return MapProfileDto(_activeProfile);
+    }
+
+    private ProfileCommissioningRecord GetOrCreateCommissioningRecord(string profileId)
+    {
+        if (!_settings.CommissioningByProfile.TryGetValue(profileId, out var rec))
+        {
+            rec = new ProfileCommissioningRecord { ProfileId = profileId };
+            _settings.CommissioningByProfile[profileId] = rec;
+        }
+        return rec;
+    }
+
+    private CommissioningSnapshot BuildCommissioningSnapshot()
+    {
+        string? gtsPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+        string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
+        _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
+        return CommissioningService.Evaluate(
+            _activeProfile,
+            _controller.GetState(),
+            gtsPath != null,
+            gtsPath,
+            mvPath != null,
+            mvPath,
+            _lastAlignment,
+            saved);
+    }
+
+    private CommissioningSnapshot UpdateCommissioningStep(JsonElement p)
+    {
+        string stepId = GetStr(p, "stepId");
+        string statusStr = GetStr(p, "status");
+        string note = GetStr(p, "note");
+        if (!Enum.TryParse<CommissioningStepStatus>(statusStr, ignoreCase: true, out var status))
+            status = CommissioningStepStatus.Pending;
+
+        var rec = GetOrCreateCommissioningRecord(_activeProfile.Id);
+        CommissioningService.SetStepStatus(rec, stepId, status, note);
+        SaveSettings();
+        AppendLog($"Validação [{_activeProfile.Id}] passo '{stepId}' -> {status}.");
+        return BuildCommissioningSnapshot();
+    }
+
+    private CommissioningSnapshot ResetCommissioning()
+    {
+        var rec = GetOrCreateCommissioningRecord(_activeProfile.Id);
+        CommissioningService.ResetProfile(rec);
+        SaveSettings();
+        AppendLog($"Checklist de validação reposta para '{_activeProfile.Id}'.");
+        return BuildCommissioningSnapshot();
+    }
+
+    private Task<object> ExportDiagnosticsOnUiAsync()
+    {
+        string? gtsPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
+        string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
+        _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
+
+        var report = CommissioningService.BuildDiagnosticReport(
+            AppVersion,
+            _activeProfile,
+            _controller.GetState(),
+            _hardwareSafety,
+            _spindleController.Config,
+            gtsPath != null,
+            gtsPath,
+            mvPath != null,
+            mvPath,
+            _lastAlignment,
+            saved,
+            GetRecentLogsSnapshot());
+
+        string markdown = CommissioningService.FormatDiagnosticMarkdown(report);
+        string json = JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonOptions) { WriteIndented = true });
+        string safeId = string.Concat(_activeProfile.Id.Select(ch => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_'));
+        string defaultName = $"BladeFlow_Diagnostico_{safeId}_{DateTime.Now:yyyyMMdd_HHmm}.md";
+
+        var tcs = new TaskCompletionSource<object>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new SaveFileDialog
+                {
+                    Title = "Guardar Relatório de Diagnóstico",
+                    Filter = "Relatório Markdown (*.md)|*.md|Todos os ficheiros (*.*)|*.*",
+                    FileName = defaultName,
+                    DefaultExt = "md"
+                };
+
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    string mdPath = dlg.FileName;
+                    string jsonPath = Path.ChangeExtension(mdPath, ".json");
+                    File.WriteAllText(mdPath, markdown);
+                    File.WriteAllText(jsonPath, json);
+                    AppendLog($"Diagnóstico exportado para '{mdPath}'.");
+                    tcs.SetResult(new
+                    {
+                        saved = true,
+                        path = mdPath,
+                        jsonPath,
+                        summary = $"Relatório exportado ({report.Commissioning.CompletedCount}/{report.Commissioning.TotalCount} passos validados)."
+                    });
+                }
+                else
+                {
+                    tcs.SetResult(new
+                    {
+                        saved = false,
+                        path = (string?)null,
+                        jsonPath = (string?)null,
+                        summary = "Exportação cancelada pelo utilizador."
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+
+        return tcs.Task;
     }
 
     private async Task<object> SwitchCameraModeAsync(bool hardware)
@@ -243,6 +453,7 @@ public sealed class BridgeDispatcher : IDisposable
             await SwapCameraAsync(sim);
         }
 
+        AppendLog($"Modo CCD alterado para {(hardware ? "Hikvision MVS" : "Simulador")}: {_camera.StatusMessage}");
         return new
         {
             isHardware = _camera.IsHardware,
@@ -273,6 +484,8 @@ public sealed class BridgeDispatcher : IDisposable
             ExpectedMarkRadiusMm = cur.ExpectedMarkRadiusMm
         };
         _camera.UpdateParameters(next);
+        _settings.Camera = _camera.Parameters;
+        SaveSettings();
         return _camera.Parameters;
     }
 
@@ -318,6 +531,7 @@ public sealed class BridgeDispatcher : IDisposable
             _camera);
 
         _lastAlignment = res;
+        AppendLog($"Alinhamento CCD: {res.Message}");
         if (res.Success)
         {
             _document = aligned;
@@ -366,6 +580,7 @@ public sealed class BridgeDispatcher : IDisposable
             }
 
             await SwapControllerAsync(nextCtrl);
+            AppendLog($"Ligado à placa GTS ({dllPath}) em Só Leitura={_hardwareSafety.MonitorOnly}, Limite={_hardwareSafety.SpeedLimitPercent}%.");
             return _controller.GetState();
         }
         else
@@ -373,6 +588,7 @@ public sealed class BridgeDispatcher : IDisposable
             var sim = new SimulatedMotionController();
             await sim.ConnectAsync(_activeProfile);
             await SwapControllerAsync(sim);
+            AppendLog("Controlador alterado para Simulação.");
             return _controller.GetState();
         }
     }
@@ -402,6 +618,12 @@ public sealed class BridgeDispatcher : IDisposable
         }.Normalize();
 
         _hardwareSafety = next;
+        _settings.EStopActiveLow = next.EStopActiveLow;
+        _settings.CollisionActiveLow = next.CollisionActiveLow;
+        _settings.OutputsActiveLow = next.OutputsActiveLow;
+        _settings.PreferredSpeedLimitPercent = next.SpeedLimitPercent;
+        SaveSettings();
+        AppendLog($"Segurança actualizada: Só Leitura={next.MonitorOnly}, Vel={next.SpeedLimitPercent}%, EStopLow={next.EStopActiveLow}, SaídasLow={next.OutputsActiveLow}.");
         _controller.UpdateSafetyOptions(next);
         return _controller.GetState();
     }
@@ -417,6 +639,9 @@ public sealed class BridgeDispatcher : IDisposable
             MaxRpm = GetInt(p, "maxRpm", _spindleController.Config.MaxRpm)
         };
         _spindleController.Configure(cfg);
+        _settings.Spindle = _spindleController.Config;
+        SaveSettings();
+        AppendLog($"Fresa Modbus configurada: Activo={cfg.Enabled}, Porta={cfg.ComPort} @ {cfg.BaudRate} bps.");
         return _spindleController.Config;
     }
 
@@ -465,8 +690,14 @@ public sealed class BridgeDispatcher : IDisposable
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
                 {
                     var loaded = TpsParametersParser.LoadFromDirectory(dlg.SelectedPath);
-                    _profiles.Add(loaded);
+                    if (!_profiles.Any(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase)))
+                        _profiles.Add(loaded);
                     _activeProfile = loaded;
+                    if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f, dlg.SelectedPath, StringComparison.OrdinalIgnoreCase)))
+                        _settings.ImportedTpsFolders.Add(dlg.SelectedPath);
+                    _settings.ActiveProfileId = _activeProfile.Id;
+                    SaveSettings();
+                    AppendLog($"Pasta TPS importada: {dlg.SelectedPath} ({loaded.Name}).");
                     await _controller.ConnectAsync(_activeProfile);
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new
@@ -638,7 +869,15 @@ public sealed class BridgeDispatcher : IDisposable
 
         _jobOptions = opts;
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, opts.ApplyHeightMap);
+        AppendLog($"Trabalho iniciado: DryRun={opts.DryRun}, HeightMap={opts.ApplyHeightMap}, Rep={opts.RepeatCount}.");
         _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, opts, CancellationToken.None));
+        return true;
+    }
+
+    private bool HandleEStop()
+    {
+        _controller.EmergencyStop();
+        AppendLog("E-STOP accionado pelo operador.");
         return true;
     }
 

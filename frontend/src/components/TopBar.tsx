@@ -10,6 +10,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Wind,
+  ClipboardCheck,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
@@ -19,11 +20,14 @@ interface TopBarProps {
   state: ControllerState;
   gtsAvailable: boolean;
   dryRun: boolean;
+  commissioningCount: number;
+  commissioningTotal: number;
   onSelectProfile: (id: string) => void;
   onImportTpsFolder: () => void;
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
   onToggleDryRun: () => void;
+  onOpenCommissioning: () => void;
   onStartJob: (simulateOnly: boolean) => void;
   onPauseResume: () => void;
   onStop: () => void;
@@ -37,11 +41,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   state,
   gtsAvailable,
   dryRun,
+  commissioningCount,
+  commissioningTotal,
   onSelectProfile,
   onImportTpsFolder,
   onImportFile,
   onModeChange,
   onToggleDryRun,
+  onOpenCommissioning,
   onStartJob,
   onPauseResume,
   onStop,
@@ -78,7 +85,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.4.0</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.5.0</div>
           </div>
         </div>
 
@@ -148,6 +155,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <FileUp size={14} className="text-cyan-400" />
           <span>Importar</span>
+        </button>
+
+        <button
+          onClick={onOpenCommissioning}
+          title="Abrir Assistente de Validação Física Progressiva (8 passos)"
+          className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
+            commissioningTotal > 0 && commissioningCount === commissioningTotal
+              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+              : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
+          }`}
+        >
+          <ClipboardCheck size={13} className="text-emerald-400" />
+          <span>Validação ({commissioningCount}/{commissioningTotal || 8})</span>
         </button>
 
         <button

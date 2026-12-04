@@ -250,3 +250,35 @@ export interface ControllerState {
     axisStatusMasks: number[];
   };
 }
+
+export type CommissioningStepStatus = 'Pending' | 'Passed' | 'Failed' | 'Skipped';
+
+export interface CommissioningStepDto {
+  id: string;
+  order: number;
+  title: string;
+  description: string;
+  safetyNote: string;
+  status: CommissioningStepStatus;
+  autoCheckPassed: boolean;
+  autoCheckDetail: string;
+  operatorNote: string;
+  verifiedAtUtc?: string | null;
+}
+
+export interface CommissioningSnapshotDto {
+  profileId: string;
+  profileName: string;
+  modelType: 'X9_2516' | 'S2' | 'Custom';
+  completedCount: number;
+  totalCount: number;
+  readyForProduction: boolean;
+  steps: CommissioningStepDto[];
+}
+
+export interface DiagnosticExportResultDto {
+  saved: boolean;
+  path?: string | null;
+  jsonPath?: string | null;
+  summary: string;
+}

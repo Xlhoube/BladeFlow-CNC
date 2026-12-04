@@ -1,0 +1,99 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BladeFlow.Core.Commissioning;
+using BladeFlow.Core.Spindle;
+using BladeFlow.Core.Vision;
+
+namespace BladeFlow.Core.Config;
+
+public sealed class CommissioningStepRecord
+{
+    public CommissioningStepStatus Status { get; set; } = CommissioningStepStatus.Pending;
+    public string OperatorNote { get; set; } = string.Empty;
+    public DateTimeOffset? VerifiedAtUtc { get; set; }
+}
+
+public sealed class ProfileCommissioningRecord
+{
+    public string ProfileId { get; set; } = string.Empty;
+    public Dictionary<string, CommissioningStepRecord> Steps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class AppSettings
+{
+    public string? ActiveProfileId { get; set; }
+    public List<string> ImportedTpsFolders { get; set; } = new();
+    public bool EStopActiveLow { get; set; } = true;
+    public bool CollisionActiveLow { get; set; } = true;
+    public bool OutputsActiveLow { get; set; } = true;
+    public int PreferredSpeedLimitPercent { get; set; } = 10;
+    public SpindleConfig Spindle { get; set; } = new();
+    public CameraParameters? Camera { get; set; }
+    public Dictionary<string, ProfileCommissioningRecord> CommissioningByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// Persists user machine preferences and per-profile commissioning progress in LocalAppData JSON.
+/// </summary>
+public sealed class AppSettingsStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly string _filePath;
+
+    public AppSettingsStore(string? filePath = null)
+    {
+        _filePath = string.IsNullOrWhiteSpace(filePath)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "BladeFlowCNC",
+                "settings.json")
+            : filePath;
+    }
+
+    public string FilePath => _filePath;
+
+    public AppSettings Load()
+    {
+        try
+        {
+            if (!File.Exists(_filePath))
+                return new AppSettings();
+
+            string json = File.ReadAllText(_filePath);
+            var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
+            if (loaded == null)
+                return new AppSettings();
+
+            loaded.ImportedTpsFolders ??= new List<string>();
+            loaded.Spindle ??= new SpindleConfig();
+            loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);
+            return loaded;
+        }
+        catch
+        {
+            return new AppSettings();
+        }
+    }
+
+    public void Save(AppSettings settings)
+    {
+        string? dir = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        string json = JsonSerializer.Serialize(settings, JsonOptions);
+        string tmpPath = Path.Combine(dir ?? ".", $"{Path.GetFileName(_filePath)}.{Guid.NewGuid():N}.tmp");
+        File.WriteAllText(tmpPath, json);
+        File.Move(tmpPath, _filePath, overwrite: true);
+    }
+}

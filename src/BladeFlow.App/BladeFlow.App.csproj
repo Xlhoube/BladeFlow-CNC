@@ -7,6 +7,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>BladeFlow.App</AssemblyName>
+    <Version>0.5.0</Version>
+    <AssemblyVersion>0.5.0.0</AssemblyVersion>
+    <FileVersion>0.5.0.0</FileVersion>
+    <Product>BladeFlow CNC</Product>
+    <Company>BladeFlow CNC</Company>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
@@ -23,5 +28,15 @@
       <SampleFiles Include="..\..\samples\**\*.*" />
     </ItemGroup>
     <Copy SourceFiles="@(SampleFiles)" DestinationFiles="@(SampleFiles->'$(OutDir)samples\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\samples')" />
+  </Target>
+  <Target Name="CopyFrontendAssetsOnPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <PublishFrontendDist Include="..\..\frontend\dist\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PublishFrontendDist)" DestinationFiles="@(PublishFrontendDist->'$(PublishDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\frontend\dist\index.html')" />
+    <ItemGroup>
+      <PublishSampleFiles Include="..\..\samples\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PublishSampleFiles)" DestinationFiles="@(PublishSampleFiles->'$(PublishDir)samples\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\samples')" />
   </Target>
 </Project>
