@@ -30,7 +30,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.2');
+  const [appVersion, setAppVersion] = useState<string>('0.7.3');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -672,18 +672,11 @@ export const App: React.FC = () => {
       {editingToolIndex !== null && (
         <ToolParamsModal
           headIndex={editingToolIndex}
-          cutter={
-            activeProfile.cutters.find((c) => c.index === editingToolIndex) || {
-              index: editingToolIndex,
-              currentTool: editingToolIndex === 0 ? 0 : editingToolIndex === 1 ? 6 : 7,
-              offsetToLightX: 0,
-              offsetToLightY: 0,
-              cuttingSpeed: 25,
-              maximalDepth: 10,
-              sequence: editingToolIndex + 1,
-              active: true,
-            }
-          }
+          cutters={activeProfile.cutters}
+          onSelectHead={(idx) => {
+            setActiveToolHead(idx);
+            setEditingToolIndex(idx);
+          }}
           onSave={handleSaveToolParams}
           onClose={() => setEditingToolIndex(null)}
         />

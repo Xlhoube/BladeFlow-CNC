@@ -525,22 +525,7 @@ public static class TpsMachineCatalog
                 ManualAcc = a.ManualAcc,
                 ManualDec = a.ManualDec
             }).ToList(),
-            Cutters = src.Cutters.Select(c => new CutterHeadConfig
-            {
-                Index = c.Index,
-                CurrentTool = c.CurrentTool,
-                CurrentToolIndex = c.CurrentToolIndex,
-                OffsetToLightX = c.OffsetToLightX,
-                OffsetToLightY = c.OffsetToLightY,
-                CuttingSpeed = c.CuttingSpeed,
-                MaximalDepth = c.MaximalDepth,
-                DepthAdd = c.DepthAdd,
-                EccentricX = c.EccentricX,
-                EccentricY = c.EccentricY,
-                InclinedAngle = c.InclinedAngle,
-                Sequence = c.Sequence,
-                Active = c.Active
-            }).ToList(),
+            Cutters = src.Cutters.Select(c => c.Clone()).ToList(),
             Ports = new PortMapping
             {
                 StopPort = src.Ports.StopPort,

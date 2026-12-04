@@ -172,4 +172,126 @@ public class ToolAndLaserPreviewTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TpsParametersParserPopulatesFullToolDataFieldsFromRealX9()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? x9Dir = null;
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Parameter Library", "TPSParameters_X9");
+            if (Directory.Exists(candidate))
+            {
+                x9Dir = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(x9Dir);
+
+        var profile = TpsParametersParser.LoadFromDirectory(x9Dir!);
+        var c1 = profile.Cutters.Single(c => c.Index == 1);
+        Assert.Equal(0, c1.CurrentTool);
+        Assert.Equal(90.0, c1.AngleWithX);
+        Assert.Equal(8.0, c1.UpSpeed);
+        Assert.Equal(8.0, c1.DownSpeed);
+        Assert.Equal(8.0, c1.UpDownFastSpeed);
+        Assert.Equal(0.8, c1.CuttingAcc);
+        Assert.Equal(1.0, c1.ToolUpDownAcc);
+        Assert.Equal(10.0, c1.SafeHeight);
+        Assert.Equal(45.0, c1.XyAirSpeed);
+        Assert.Equal(200.0, c1.AAxisAirSpeed);
+        Assert.Equal(50.0, c1.WaitTimeAfterDownMs);
+        Assert.InRange(c1.AutoHeightComp, 3.95, 3.97);
+        Assert.True(c1.RotationEnabled);
+        Assert.InRange(c1.OffsetToLightX, -28.56, -28.54);
+        Assert.InRange(c1.OffsetToLightY, -179.0, -178.98);
+    }
+
+    [Fact]
+    public void AppSettingsStorePersistsExtendedCutterToolParameters()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowExtendedCutter_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings();
+            settings.CutterOverridesByProfile["x9-2516"] = new List<CutterHeadConfig>
+            {
+                new()
+                {
+                    Index = 1,
+                    CurrentTool = 8,
+                    ColorHex = "#00FF88",
+                    RotationEnabled = false,
+                    AngleWithX = -90,
+                    UpCompensation = 0.5,
+                    DownCompensation = -0.25,
+                    CuttingSpeed = 12,
+                    UpSpeed = 6,
+                    DownSpeed = 4,
+                    UpDownFastSpeed = 10,
+                    CuttingAcc = 1.2,
+                    ToolUpDownAcc = 1.5,
+                    MaximalDepth = 30,
+                    SafeHeight = 14,
+                    InclinedAngle = 45,
+                    XyAirSpeed = 35,
+                    AAxisAirSpeed = 120,
+                    PunchAtCenter = true,
+                    EccentricX = 0.75,
+                    EccentricY = -0.15,
+                    WaitTimeBeforeUpMs = 20,
+                    WaitTimeAfterUpMs = 40,
+                    WaitTimeBeforeDownMs = 60,
+                    WaitTimeAfterDownMs = 80,
+                    AutoHeightComp = 1.8,
+                    OffsetToLightX = 30.4,
+                    OffsetToLightY = 80.26,
+                    SecondaryOffsetX = 1.1,
+                    SecondaryOffsetY = -2.2,
+                    VCutRoundEnabled = true,
+                    VCutRoundDepth = 1.99898,
+                    Sequence = 2,
+                    Active = true
+                }
+            };
+
+            store.Save(settings);
+            var reloaded = store.Load();
+            var c = Assert.Single(reloaded.CutterOverridesByProfile["x9-2516"]);
+
+            Assert.Equal("#00FF88", c.ColorHex);
+            Assert.False(c.RotationEnabled);
+            Assert.Equal(-90, c.AngleWithX);
+            Assert.Equal(0.5, c.UpCompensation);
+            Assert.Equal(-0.25, c.DownCompensation);
+            Assert.Equal(6, c.UpSpeed);
+            Assert.Equal(4, c.DownSpeed);
+            Assert.Equal(10, c.UpDownFastSpeed);
+            Assert.Equal(1.2, c.CuttingAcc);
+            Assert.Equal(1.5, c.ToolUpDownAcc);
+            Assert.Equal(14, c.SafeHeight);
+            Assert.Equal(35, c.XyAirSpeed);
+            Assert.Equal(120, c.AAxisAirSpeed);
+            Assert.True(c.PunchAtCenter);
+            Assert.Equal(20, c.WaitTimeBeforeUpMs);
+            Assert.Equal(80, c.WaitTimeAfterDownMs);
+            Assert.Equal(1.8, c.AutoHeightComp);
+            Assert.Equal(1.1, c.SecondaryOffsetX);
+            Assert.Equal(-2.2, c.SecondaryOffsetY);
+            Assert.True(c.VCutRoundEnabled);
+            Assert.InRange(c.VCutRoundDepth, 1.998, 1.9995);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

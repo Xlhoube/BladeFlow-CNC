@@ -1,49 +1,155 @@
 import React, { useEffect, useState } from 'react';
-import { Save, Wrench, X } from 'lucide-react';
+import { Check, Save, Wrench, X } from 'lucide-react';
 import type { CutterHeadConfig } from '../types/cnc';
 
 interface ToolParamsModalProps {
   headIndex: number;
-  cutter: CutterHeadConfig;
+  cutters: CutterHeadConfig[];
+  onSelectHead: (headIndex: number) => void;
   onSave: (headIndex: number, updated: CutterHeadConfig) => Promise<void>;
   onClose: () => void;
 }
 
 const TOOL_TYPE_OPTIONS: { value: number; label: string }[] = [
-  { value: 0, label: '0 · Faca Oscilante (EOT)' },
-  { value: 2, label: '2 · Roda de Vinco' },
-  { value: 6, label: '6 · Kiss-Cut / Arrasto' },
-  { value: 7, label: '7 · Fresa / Router' },
-  { value: 13, label: '13 · V-Cut 45°' },
-  { value: 1, label: '1 · Caneta / Traço' },
+  { value: 0, label: 'Faca Oscilante (EOT)' },
+  { value: 1, label: 'Caneta / Traço (Pen)' },
+  { value: 2, label: 'Roda de Vinco (Creasing)' },
+  { value: 3, label: 'Marcador / Caneta 2' },
+  { value: 4, label: 'Meio Corte (Half Cut)' },
+  { value: 5, label: 'Furador (Punch)' },
+  { value: 6, label: 'Kiss-Cut / Arrasto' },
+  { value: 7, label: 'Fresa / Router' },
+  { value: 8, label: 'Cortador de Fita (Tape cutter)' },
+  { value: 9, label: 'Faca Pneumática (POT)' },
+  { value: 10, label: 'Faca Rotativa (DRT)' },
+  { value: 13, label: 'V-Cut 45°' },
 ];
+
+const HEAD_OPTIONS = [
+  { value: 0, label: '#1Cutter (T1)' },
+  { value: 1, label: '#2Cutter (T2)' },
+  { value: 2, label: '#3Cutter (T3)' },
+];
+
+function buildDefaultCutter(headIndex: number): CutterHeadConfig {
+  return {
+    index: headIndex,
+    currentTool: headIndex === 0 ? 0 : headIndex === 1 ? 6 : 7,
+    currentToolIndex: 0,
+    colorHex: '#22d3ee',
+    rotationEnabled: true,
+    angleWithX: 0,
+    upCompensation: 0,
+    downCompensation: 0,
+    cuttingSpeed: 20,
+    upSpeed: 8,
+    downSpeed: 8,
+    upDownFastSpeed: 8,
+    cuttingAcc: 0.8,
+    toolUpDownAcc: 1.0,
+    maximalDepth: 10,
+    safeHeight: 10,
+    inclinedAngle: 0,
+    xyAirSpeed: 30,
+    aAxisAirSpeed: 100,
+    punchAtCenter: false,
+    eccentricX: 0,
+    eccentricY: 0,
+    waitTimeBeforeUpMs: 0,
+    waitTimeAfterUpMs: 0,
+    waitTimeBeforeDownMs: 0,
+    waitTimeAfterDownMs: 0,
+    autoHeightComp: 0,
+    offsetToLightX: 0,
+    offsetToLightY: 0,
+    secondaryOffsetX: 0,
+    secondaryOffsetY: 0,
+    vCutRoundEnabled: false,
+    vCutRoundDepth: 0,
+    depthAdd: 0,
+    sequence: headIndex + 1,
+    active: true,
+  };
+}
+
+function hydrateForm(headIndex: number, cutters: CutterHeadConfig[]): CutterHeadConfig {
+  const found = cutters.find((c) => c.index === headIndex) || buildDefaultCutter(headIndex);
+  return {
+    ...buildDefaultCutter(headIndex),
+    ...found,
+  };
+}
+
+interface ParamFieldRowProps {
+  label: string;
+  unit?: string;
+  value: number;
+  step?: number;
+  min?: number;
+  max?: number;
+  disabled?: boolean;
+  onChange: (val: number) => void;
+}
+
+const ParamFieldRow: React.FC<ParamFieldRowProps> = ({
+  label,
+  unit,
+  value,
+  step = 0.01,
+  min,
+  max,
+  disabled,
+  onChange,
+}) => (
+  <div className="grid grid-cols-[1fr_92px_42px] items-center gap-2">
+    <span className="text-[11px] text-slate-300 text-right truncate" title={label}>
+      {label}
+    </span>
+    <input
+      type="number"
+      step={step}
+      min={min}
+      max={max}
+      disabled={disabled}
+      value={Number.isFinite(value) ? value : 0}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="w-full bg-[#0b0f17] border border-[#2d3b55] disabled:opacity-45 disabled:bg-[#141b29] rounded px-2 py-1 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+    />
+    <span className="text-[11px] text-slate-400 font-mono">{unit || ''}</span>
+  </div>
+);
 
 export const ToolParamsModal: React.FC<ToolParamsModalProps> = ({
   headIndex,
-  cutter,
+  cutters,
+  onSelectHead,
   onSave,
   onClose,
 }) => {
-  const [form, setForm] = useState<CutterHeadConfig>({
-    ...cutter,
-    depthAdd: cutter.depthAdd ?? 0,
-    eccentricX: cutter.eccentricX ?? 0,
-    eccentricY: cutter.eccentricY ?? 0,
-    inclinedAngle: cutter.inclinedAngle ?? 0,
-  });
+  const [form, setForm] = useState<CutterHeadConfig>(() => hydrateForm(headIndex, cutters));
   const [saving, setSaving] = useState(false);
+  const [appliedToast, setAppliedToast] = useState(false);
 
   useEffect(() => {
-    setForm({
-      ...cutter,
-      depthAdd: cutter.depthAdd ?? 0,
-      eccentricX: cutter.eccentricX ?? 0,
-      eccentricY: cutter.eccentricY ?? 0,
-      inclinedAngle: cutter.inclinedAngle ?? 0,
-    });
-  }, [headIndex, cutter]);
+    setForm(hydrateForm(headIndex, cutters));
+    setAppliedToast(false);
+  }, [headIndex, cutters]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const setNum = (key: keyof CutterHeadConfig, val: number) =>
+    setForm((prev) => ({ ...prev, [key]: Number.isFinite(val) ? val : 0 }));
+
+  const handleApplyOnly = async () => {
+    setSaving(true);
+    setAppliedToast(false);
+    try {
+      await onSave(headIndex, form);
+      setAppliedToast(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAndClose = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
@@ -57,20 +163,21 @@ export const ToolParamsModal: React.FC<ToolParamsModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-lg bg-[#111827] border border-[#2d3b55] rounded-xl shadow-2xl overflow-hidden"
+        onSubmit={handleSaveAndClose}
+        className="w-full max-w-3xl max-h-[92vh] bg-[#111827] border border-[#2d3b55] rounded-xl shadow-2xl flex flex-col overflow-hidden"
       >
-        <div className="px-5 py-4 bg-[#0e1420] border-b border-[#263248] flex items-center justify-between gap-3">
+        {/* Modal Header */}
+        <div className="px-5 py-3.5 bg-[#0e1420] border-b border-[#263248] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
               <Wrench size={16} />
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-100">
-                Parâmetros da Ferramenta T{headIndex + 1}
+                Parâmetros da Ferramenta — Cabeça T{headIndex + 1}
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Calibração da cabeça de corte, velocidade e desvios ao laser/CCD
+                Configuração completa TPS (cinemática, desvios, temporizações, altura e V-Cut)
               </p>
             </div>
           </div>
@@ -85,166 +192,363 @@ export const ToolParamsModal: React.FC<ToolParamsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
-          {/* Active & Tool Type */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                Tipo de Ferramenta
-              </label>
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Top Bar: Cutter, Tool, Color, Rotate, Active */}
+          <div className="bg-[#161f30] border border-[#263248] rounded-lg px-3.5 py-2.5 flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <span className="font-medium text-slate-400">Cabeça:</span>
+              <select
+                value={headIndex}
+                onChange={(e) => onSelectHead(Number(e.target.value))}
+                className="bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-xs text-slate-100 font-semibold focus:outline-none focus:border-cyan-400"
+              >
+                {HEAD_OPTIONS.map((h) => (
+                  <option key={h.value} value={h.value}>
+                    {h.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 flex-1 min-w-[180px]">
+              <span className="font-medium text-slate-400">Ferramenta:</span>
               <select
                 value={form.currentTool}
-                onChange={(e) => setForm({ ...form, currentTool: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
+                onChange={(e) => setNum('currentTool', Number(e.target.value))}
+                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
               >
                 {TOOL_TYPE_OPTIONS.map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label}
+                    {o.value} · {o.label}
                   </option>
                 ))}
                 {!TOOL_TYPE_OPTIONS.some((o) => o.value === form.currentTool) && (
                   <option value={form.currentTool}>Código {form.currentTool}</option>
                 )}
               </select>
-            </div>
+            </label>
 
-            <label className="flex items-center justify-between bg-[#161f30] border border-[#263248] rounded-md px-3 py-2 cursor-pointer">
-              <span className="text-xs font-semibold text-slate-200">Activa</span>
+            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Cor da ferramenta">
+              <input
+                type="color"
+                value={form.colorHex || '#22d3ee'}
+                onChange={(e) => setForm((prev) => ({ ...prev, colorHex: e.target.value }))}
+                className="w-9 h-6 rounded border border-[#2d3b55] bg-[#0b0f17] cursor-pointer p-0.5"
+              />
+            </label>
+
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
-                checked={form.active}
-                onChange={(e) => setForm({ ...form, active: e.target.checked })}
-                className="accent-cyan-500 w-4 h-4"
+                checked={Boolean(form.rotationEnabled ?? true)}
+                onChange={(e) => setForm((prev) => ({ ...prev, rotationEnabled: e.target.checked }))}
+                className="accent-cyan-500 w-3.5 h-3.5"
               />
+              <span>Rotação</span>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(form.active)}
+                onChange={(e) => setForm((prev) => ({ ...prev, active: e.target.checked }))}
+                className="accent-emerald-500 w-3.5 h-3.5"
+              />
+              <span>Activa</span>
             </label>
           </div>
 
-          {/* Speed & Depth */}
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Velocidade (mm/s)</label>
-              <input
-                type="number"
-                step="0.5"
-                min={1}
+          {/* 2-Column TPS Parameters Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2">
+            {/* Left Column */}
+            <div className="space-y-1.5">
+              <ParamFieldRow
+                label="Ângulo com X+"
+                unit="°"
+                step={0.1}
+                value={form.angleWithX ?? 0}
+                onChange={(v) => setNum('angleWithX', v)}
+              />
+              <ParamFieldRow
+                label="Comp. Subida (Up)"
+                unit="mm"
+                step={0.05}
+                value={form.upCompensation ?? 0}
+                onChange={(v) => setNum('upCompensation', v)}
+              />
+              <ParamFieldRow
+                label="Comp. Descida (Down)"
+                unit="mm"
+                step={0.05}
+                value={form.downCompensation ?? 0}
+                onChange={(v) => setNum('downCompensation', v)}
+              />
+              <ParamFieldRow
+                label="Vel. de Corte"
+                unit="m/min"
+                step={0.5}
+                min={0}
                 max={1500}
                 value={form.cuttingSpeed}
-                onChange={(e) => setForm({ ...form, cuttingSpeed: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+                onChange={(v) => setNum('cuttingSpeed', v)}
               />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Prof. Máxima (mm)</label>
-              <input
-                type="number"
-                step="0.1"
-                min={0.1}
+              <ParamFieldRow
+                label="Vel. Subida (Up)"
+                unit="m/min"
+                step={0.5}
+                min={0}
+                max={500}
+                value={form.upSpeed ?? 0}
+                onChange={(v) => setNum('upSpeed', v)}
+              />
+              <ParamFieldRow
+                label="Vel. Descida (Down)"
+                unit="m/min"
+                step={0.5}
+                min={0}
+                max={500}
+                value={form.downSpeed ?? 0}
+                onChange={(v) => setNum('downSpeed', v)}
+              />
+              <ParamFieldRow
+                label="Vel. Rápida Sub./Desc."
+                unit="m/min"
+                step={0.5}
+                min={0}
+                max={500}
+                value={form.upDownFastSpeed ?? 0}
+                onChange={(v) => setNum('upDownFastSpeed', v)}
+              />
+              <ParamFieldRow
+                label="Acel. de Corte"
+                unit="m/s²"
+                step={0.1}
+                min={0}
                 max={100}
+                value={form.cuttingAcc ?? 0}
+                onChange={(v) => setNum('cuttingAcc', v)}
+              />
+              <ParamFieldRow
+                label="Acel. Sub./Desc."
+                unit="m/s²"
+                step={0.1}
+                min={0}
+                max={100}
+                value={form.toolUpDownAcc ?? 0}
+                onChange={(v) => setNum('toolUpDownAcc', v)}
+              />
+              <ParamFieldRow
+                label="Altura Máxima"
+                unit="mm"
+                step={0.1}
+                min={0}
+                max={200}
                 value={form.maximalDepth}
-                onChange={(e) => setForm({ ...form, maximalDepth: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+                onChange={(v) => setNum('maximalDepth', v)}
               />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Comp. Prof. (mm)</label>
-              <input
-                type="number"
-                step="0.05"
-                min={-20}
-                max={20}
-                value={form.depthAdd ?? 0}
-                onChange={(e) => setForm({ ...form, depthAdd: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+              <ParamFieldRow
+                label="Altura Segura"
+                unit="mm"
+                step={0.5}
+                min={0}
+                max={200}
+                value={form.safeHeight ?? 0}
+                onChange={(v) => setNum('safeHeight', v)}
               />
-            </div>
-          </div>
-
-          {/* Offset to Light / Laser */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Desvio ao Laser X (mm)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.offsetToLightX}
-                onChange={(e) => setForm({ ...form, offsetToLightX: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Desvio ao Laser Y (mm)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.offsetToLightY}
-                onChange={(e) => setForm({ ...form, offsetToLightY: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-          </div>
-
-          {/* Eccentric & Angle & Sequence */}
-          <div className="grid grid-cols-4 gap-2.5">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Excentr. X</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.eccentricX ?? 0}
-                onChange={(e) => setForm({ ...form, eccentricX: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Excentr. Y</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.eccentricY ?? 0}
-                onChange={(e) => setForm({ ...form, eccentricY: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Ângulo (°)</label>
-              <input
-                type="number"
-                step="0.1"
+              <ParamFieldRow
+                label="Ângulo Inclinado"
+                unit="°"
+                step={0.1}
                 value={form.inclinedAngle ?? 0}
-                onChange={(e) => setForm({ ...form, inclinedAngle: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+                onChange={(v) => setNum('inclinedAngle', v)}
               />
+              <ParamFieldRow
+                label="Movimento XY"
+                unit="m/min"
+                step={1}
+                min={0}
+                max={500}
+                value={form.xyAirSpeed ?? 0}
+                onChange={(v) => setNum('xyAirSpeed', v)}
+              />
+              <ParamFieldRow
+                label="Movimento Eixo A"
+                unit="°/min"
+                step={1}
+                min={0}
+                max={5000}
+                value={form.aAxisAirSpeed ?? 0}
+                onChange={(v) => setNum('aAxisAirSpeed', v)}
+              />
+
+              <div className="grid grid-cols-[1fr_92px_42px] items-center gap-2 pt-1">
+                <label
+                  htmlFor="punch-at-center"
+                  className="text-[11px] text-slate-300 text-right cursor-pointer"
+                >
+                  Furar ao Centro (Punch)
+                </label>
+                <div className="flex items-center">
+                  <input
+                    id="punch-at-center"
+                    type="checkbox"
+                    checked={Boolean(form.punchAtCenter)}
+                    onChange={(e) => setForm((prev) => ({ ...prev, punchAtCenter: e.target.checked }))}
+                    className="accent-cyan-500 w-4 h-4 cursor-pointer"
+                  />
+                </div>
+                <span />
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Sequência</label>
-              <input
-                type="number"
-                min={1}
-                max={10}
-                value={form.sequence}
-                onChange={(e) => setForm({ ...form, sequence: Number(e.target.value) })}
-                className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+
+            {/* Right Column */}
+            <div className="space-y-1.5">
+              <ParamFieldRow
+                label="Desvio Ferramenta X"
+                unit="mm"
+                step={0.01}
+                value={form.eccentricX ?? 0}
+                onChange={(v) => setNum('eccentricX', v)}
               />
+              <ParamFieldRow
+                label="Desvio Ferramenta Y"
+                unit="mm"
+                step={0.01}
+                value={form.eccentricY ?? 0}
+                onChange={(v) => setNum('eccentricY', v)}
+              />
+              <ParamFieldRow
+                label="Espera Antes Subir"
+                unit="ms"
+                step={10}
+                min={0}
+                max={10000}
+                value={form.waitTimeBeforeUpMs ?? 0}
+                onChange={(v) => setNum('waitTimeBeforeUpMs', v)}
+              />
+              <ParamFieldRow
+                label="Espera Após Subir"
+                unit="ms"
+                step={10}
+                min={0}
+                max={10000}
+                value={form.waitTimeAfterUpMs ?? 0}
+                onChange={(v) => setNum('waitTimeAfterUpMs', v)}
+              />
+              <ParamFieldRow
+                label="Espera Antes Descer"
+                unit="ms"
+                step={10}
+                min={0}
+                max={10000}
+                value={form.waitTimeBeforeDownMs ?? 0}
+                onChange={(v) => setNum('waitTimeBeforeDownMs', v)}
+              />
+              <ParamFieldRow
+                label="Espera Após Descer"
+                unit="ms"
+                step={10}
+                min={0}
+                max={10000}
+                value={form.waitTimeAfterDownMs ?? 0}
+                onChange={(v) => setNum('waitTimeAfterDownMs', v)}
+              />
+              <ParamFieldRow
+                label="Altura Automática"
+                unit="mm"
+                step={0.05}
+                value={form.autoHeightComp ?? 0}
+                onChange={(v) => setNum('autoHeightComp', v)}
+              />
+              <ParamFieldRow
+                label="Desvio Cabeça X"
+                unit="mm"
+                step={0.01}
+                value={form.offsetToLightX}
+                onChange={(v) => setNum('offsetToLightX', v)}
+              />
+              <ParamFieldRow
+                label="Desvio Cabeça Y"
+                unit="mm"
+                step={0.01}
+                value={form.offsetToLightY}
+                onChange={(v) => setNum('offsetToLightY', v)}
+              />
+              <ParamFieldRow
+                label="Desvio 2# X"
+                unit="mm"
+                step={0.01}
+                value={form.secondaryOffsetX ?? 0}
+                onChange={(v) => setNum('secondaryOffsetX', v)}
+              />
+              <ParamFieldRow
+                label="Desvio 2# Y"
+                unit="mm"
+                step={0.01}
+                value={form.secondaryOffsetY ?? 0}
+                onChange={(v) => setNum('secondaryOffsetY', v)}
+              />
+
+              {/* VCut round depth row with enable checkbox */}
+              <div className="grid grid-cols-[1fr_92px_42px] items-center gap-2 pt-1">
+                <label className="flex items-center justify-end gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <span className="truncate">Prof. V-Cut Arredond.</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.vCutRoundEnabled)}
+                    onChange={(e) => setForm((prev) => ({ ...prev, vCutRoundEnabled: e.target.checked }))}
+                    className="accent-cyan-500 w-3.5 h-3.5 shrink-0"
+                  />
+                </label>
+                <input
+                  type="number"
+                  step={0.01}
+                  min={0}
+                  max={100}
+                  disabled={!form.vCutRoundEnabled}
+                  value={Number.isFinite(form.vCutRoundDepth) ? form.vCutRoundDepth : 0}
+                  onChange={(e) => setNum('vCutRoundDepth', Number(e.target.value))}
+                  className="w-full bg-[#0b0f17] border border-[#2d3b55] disabled:opacity-45 disabled:bg-[#141b29] rounded px-2 py-1 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+                />
+                <span className="text-[11px] text-slate-400 font-mono">mm</span>
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="px-5 py-3 bg-[#0e1420] border-t border-[#263248] flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs font-medium px-3.5 py-1.5 rounded-md transition"
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold px-4 py-1.5 rounded-md transition"
-          >
-            <Save size={13} />
-            <span>{saving ? 'A guardar...' : 'Guardar Parâmetros'}</span>
-          </button>
+        {/* Footer: Apply | Save | Cancel */}
+        <div className="px-5 py-3 bg-[#0e1420] border-t border-[#263248] flex items-center justify-between gap-3 shrink-0">
+          <div className="text-xs text-emerald-400 font-medium min-h-[16px]">
+            {appliedToast && 'Parâmetros aplicados com sucesso ✓'}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleApplyOnly()}
+              className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-cyan-500/40 text-cyan-200 text-xs font-semibold px-4 py-1.5 rounded-md transition disabled:opacity-50"
+            >
+              <Check size={13} />
+              <span>Aplicar</span>
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold px-4 py-1.5 rounded-md transition"
+            >
+              <Save size={13} />
+              <span>{saving ? 'A guardar...' : 'Guardar'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs font-medium px-4 py-1.5 rounded-md transition"
+            >
+              Cancelar
+            </button>
+          </div>
         </div>
       </form>
     </div>

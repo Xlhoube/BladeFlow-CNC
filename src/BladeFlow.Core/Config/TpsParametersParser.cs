@@ -26,6 +26,7 @@ public static class TpsParametersParser
         var userData = sections.GetValueOrDefault("UserData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var axisValue = sections.GetValueOrDefault("AxisValue") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var cutterData = sections.GetValueOrDefault("CutterData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var toolData = sections.GetValueOrDefault("ToolData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var portData = sections.GetValueOrDefault("PortData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         double tableW = GetDouble(userData, "m_dTableSizeX", 900.0);
@@ -109,24 +110,61 @@ public static class TpsParametersParser
             });
         }
 
-        // Parse cutters 0..4
+        // Parse cutters 0..4 enriched with [ToolData], SlaveCutter, and [UserData] settings
+        bool punchAtCenter = GetInt(userData, "m_bPunchAtcenter", 0) == 1;
+        bool vCutRoundEnabled = GetInt(userData, "m_bRoundCurves", 0) == 1;
+        double vCutRoundDepth = GetDouble(userData, "m_dVCutToolWidth", 0.0);
+
         for (int i = 0; i < 5; i++)
         {
             string p = $"Cutter{i}";
             if (!cutterData.ContainsKey($"{p}m_iCurrentTool") && i > 0) continue;
+            int toolCode = GetInt(cutterData, $"{p}m_iCurrentTool", 0);
+            string tp = $"Tool{toolCode}";
+            string sp = $"SlaveCutter{i}";
+            double depthAdd = GetDouble(cutterData, $"{p}m_CutterDepthAdd", 0.0);
+            string colorHex = cutterData.ContainsKey($"{p}m_clrDisplay")
+                ? ColorRefToHex(GetInt(cutterData, $"{p}m_clrDisplay", 0), "#22d3ee")
+                : toolData.ContainsKey($"{tp}m_color_assign")
+                    ? ColorRefToHex(GetInt(toolData, $"{tp}m_color_assign", 0), "#22d3ee")
+                    : "#22d3ee";
+
             profile.Cutters.Add(new CutterHeadConfig
             {
                 Index = i,
-                CurrentTool = GetInt(cutterData, $"{p}m_iCurrentTool", 0),
+                CurrentTool = toolCode,
                 CurrentToolIndex = GetInt(cutterData, $"{p}m_iCurrentToolIndex", 0),
-                OffsetToLightX = GetDouble(cutterData, $"{p}m_dDisToLightX", 0.0),
-                OffsetToLightY = GetDouble(cutterData, $"{p}m_dDisToLightY", 0.0),
+                ColorHex = colorHex,
+                RotationEnabled = GetInt(toolData, $"{tp}m_bRotationEnable", 1) == 1,
+                AngleWithX = GetDouble(toolData, $"{tp}m_dAngletoX", 0.0),
+                UpCompensation = GetDouble(toolData, $"{tp}m_dCutterUpCompensation", 0.0),
+                DownCompensation = GetDouble(toolData, $"{tp}m_dCutterDownCompensation", 0.0),
                 CuttingSpeed = GetDouble(cutterData, $"{p}m_dCuttingSpeedX", 20.0),
-                MaximalDepth = GetDouble(cutterData, $"{p}m_MaximalCutterDepthX", 10.0),
-                DepthAdd = GetDouble(cutterData, $"{p}m_CutterDepthAdd", 0.0),
+                UpSpeed = GetDouble(toolData, $"{tp}m_dCutterUpSpeed", 8.0),
+                DownSpeed = GetDouble(toolData, $"{tp}m_dCutterDownSpeed", 8.0),
+                UpDownFastSpeed = GetDouble(toolData, $"{tp}m_dCutterFastSpeed", 8.0),
+                CuttingAcc = GetDouble(toolData, $"{tp}m_dCUttingAcc", 0.8),
+                ToolUpDownAcc = GetDouble(toolData, $"{tp}m_dCUtterAcc", 1.0),
+                MaximalDepth = GetDouble(cutterData, $"{p}m_MaximalCutterDepthX", GetDouble(toolData, $"{tp}m_MaximalCutterDepth_base", 10.0)),
+                SafeHeight = GetDouble(toolData, $"{tp}m_dCutterUpHeight", 10.0),
+                InclinedAngle = GetDouble(cutterData, $"{p}m_dClinedAngle", 0.0),
+                XyAirSpeed = GetDouble(toolData, $"{tp}m_dAxisXYAirSpeed", 30.0),
+                AAxisAirSpeed = GetDouble(toolData, $"{tp}m_dAxisAAirSpeed", 100.0),
+                PunchAtCenter = punchAtCenter,
                 EccentricX = GetDouble(cutterData, $"{p}m_deccentricDis_XX", 0.0),
                 EccentricY = GetDouble(cutterData, $"{p}m_deccentricDis_YX", 0.0),
-                InclinedAngle = GetDouble(cutterData, $"{p}m_dClinedAngle", 0.0),
+                WaitTimeBeforeUpMs = GetDouble(toolData, $"{tp}m_dCutterUpWaitTimeBefore", 0.0),
+                WaitTimeAfterUpMs = GetDouble(toolData, $"{tp}m_dCutterUpWaitTimeAfter", 0.0),
+                WaitTimeBeforeDownMs = GetDouble(toolData, $"{tp}m_dCutterDownWaitTimeBefore", 0.0),
+                WaitTimeAfterDownMs = GetDouble(toolData, $"{tp}m_dCutterDownWaitTimeAfter", 0.0),
+                AutoHeightComp = GetDouble(toolData, $"{tp}m_dAutoDuidaoDepthCompensation", depthAdd),
+                OffsetToLightX = GetDouble(cutterData, $"{p}m_dDisToLightX", 0.0),
+                OffsetToLightY = GetDouble(cutterData, $"{p}m_dDisToLightY", 0.0),
+                SecondaryOffsetX = GetDouble(cutterData, $"{sp}m_dDisToLightX_X", 0.0),
+                SecondaryOffsetY = GetDouble(cutterData, $"{sp}m_dDisToLightY_X", 0.0),
+                VCutRoundEnabled = vCutRoundEnabled,
+                VCutRoundDepth = vCutRoundDepth,
+                DepthAdd = depthAdd,
                 Sequence = GetInt(cutterData, $"{p}m_iCutterSequence", i + 1),
                 Active = GetInt(cutterData, $"{p}m_bActive", i == 0 ? 1 : 0) == 1
             });
@@ -338,6 +376,15 @@ public static class TpsParametersParser
             current[key] = val;
         }
         return result;
+    }
+
+    private static string ColorRefToHex(int colorRef, string fallback = "#22d3ee")
+    {
+        if (colorRef < 0) return fallback;
+        int r = colorRef & 0xFF;
+        int g = (colorRef >> 8) & 0xFF;
+        int b = (colorRef >> 16) & 0xFF;
+        return $"#{r:X2}{g:X2}{b:X2}";
     }
 
     private static double GetDouble(Dictionary<string, string> dict, string key, double fallback)

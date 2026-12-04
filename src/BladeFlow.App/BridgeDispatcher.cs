@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.2";
+    public const string AppVersion = "0.7.3";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -1318,21 +1318,10 @@ public sealed class BridgeDispatcher : IDisposable
         {
             foreach (var ov in savedCutters)
             {
-                var target = profile.Cutters.FirstOrDefault(c => c.Index == ov.Index);
-                if (target != null)
+                int targetIdx = profile.Cutters.FindIndex(c => c.Index == ov.Index);
+                if (targetIdx >= 0)
                 {
-                    target.CurrentTool = ov.CurrentTool;
-                    target.CurrentToolIndex = ov.CurrentToolIndex;
-                    target.CuttingSpeed = ov.CuttingSpeed;
-                    target.MaximalDepth = ov.MaximalDepth;
-                    target.DepthAdd = ov.DepthAdd;
-                    target.OffsetToLightX = ov.OffsetToLightX;
-                    target.OffsetToLightY = ov.OffsetToLightY;
-                    target.EccentricX = ov.EccentricX;
-                    target.EccentricY = ov.EccentricY;
-                    target.InclinedAngle = ov.InclinedAngle;
-                    target.Sequence = ov.Sequence;
-                    target.Active = ov.Active;
+                    profile.Cutters[targetIdx] = ov.Clone();
                 }
             }
         }
@@ -1360,35 +1349,50 @@ public sealed class BridgeDispatcher : IDisposable
 
         target.CurrentTool = GetInt(cutterEl, "currentTool", target.CurrentTool);
         target.CurrentToolIndex = GetInt(cutterEl, "currentToolIndex", target.CurrentToolIndex);
-        target.CuttingSpeed = Math.Clamp(GetDouble(cutterEl, "cuttingSpeed", target.CuttingSpeed), 1.0, 1500.0);
-        target.MaximalDepth = Math.Clamp(GetDouble(cutterEl, "maximalDepth", target.MaximalDepth), 0.1, 100.0);
-        target.DepthAdd = Math.Clamp(GetDouble(cutterEl, "depthAdd", target.DepthAdd), -20.0, 20.0);
-        target.OffsetToLightX = GetDouble(cutterEl, "offsetToLightX", target.OffsetToLightX);
-        target.OffsetToLightY = GetDouble(cutterEl, "offsetToLightY", target.OffsetToLightY);
-        target.EccentricX = GetDouble(cutterEl, "eccentricX", target.EccentricX);
-        target.EccentricY = GetDouble(cutterEl, "eccentricY", target.EccentricY);
-        target.InclinedAngle = GetDouble(cutterEl, "inclinedAngle", target.InclinedAngle);
-        target.Sequence = Math.Clamp(GetInt(cutterEl, "sequence", target.Sequence), 1, 10);
+        string rawColor = GetStr(cutterEl, "colorHex");
+        if (!string.IsNullOrWhiteSpace(rawColor) && rawColor.StartsWith("#", StringComparison.Ordinal) && rawColor.Length == 7)
+            target.ColorHex = rawColor;
+        if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("rotationEnabled", out var rotEl))
+            target.RotationEnabled = rotEl.ValueKind == JsonValueKind.True;
         if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("active", out var actEl))
             target.Active = actEl.ValueKind == JsonValueKind.True;
 
+        target.AngleWithX = GetDouble(cutterEl, "angleWithX", target.AngleWithX);
+        target.UpCompensation = GetDouble(cutterEl, "upCompensation", target.UpCompensation);
+        target.DownCompensation = GetDouble(cutterEl, "downCompensation", target.DownCompensation);
+        target.CuttingSpeed = Math.Clamp(GetDouble(cutterEl, "cuttingSpeed", target.CuttingSpeed), 0.0, 1500.0);
+        target.UpSpeed = Math.Clamp(GetDouble(cutterEl, "upSpeed", target.UpSpeed), 0.0, 500.0);
+        target.DownSpeed = Math.Clamp(GetDouble(cutterEl, "downSpeed", target.DownSpeed), 0.0, 500.0);
+        target.UpDownFastSpeed = Math.Clamp(GetDouble(cutterEl, "upDownFastSpeed", target.UpDownFastSpeed), 0.0, 500.0);
+        target.CuttingAcc = Math.Clamp(GetDouble(cutterEl, "cuttingAcc", target.CuttingAcc), 0.0, 100.0);
+        target.ToolUpDownAcc = Math.Clamp(GetDouble(cutterEl, "toolUpDownAcc", target.ToolUpDownAcc), 0.0, 100.0);
+        target.MaximalDepth = Math.Clamp(GetDouble(cutterEl, "maximalDepth", target.MaximalDepth), 0.0, 200.0);
+        target.SafeHeight = Math.Clamp(GetDouble(cutterEl, "safeHeight", target.SafeHeight), 0.0, 200.0);
+        target.InclinedAngle = GetDouble(cutterEl, "inclinedAngle", target.InclinedAngle);
+        target.XyAirSpeed = Math.Clamp(GetDouble(cutterEl, "xyAirSpeed", target.XyAirSpeed), 0.0, 500.0);
+        target.AAxisAirSpeed = Math.Clamp(GetDouble(cutterEl, "aAxisAirSpeed", target.AAxisAirSpeed), 0.0, 5000.0);
+        if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("punchAtCenter", out var punchEl))
+            target.PunchAtCenter = punchEl.ValueKind == JsonValueKind.True;
+
+        target.EccentricX = GetDouble(cutterEl, "eccentricX", target.EccentricX);
+        target.EccentricY = GetDouble(cutterEl, "eccentricY", target.EccentricY);
+        target.WaitTimeBeforeUpMs = Math.Clamp(GetDouble(cutterEl, "waitTimeBeforeUpMs", target.WaitTimeBeforeUpMs), 0.0, 10000.0);
+        target.WaitTimeAfterUpMs = Math.Clamp(GetDouble(cutterEl, "waitTimeAfterUpMs", target.WaitTimeAfterUpMs), 0.0, 10000.0);
+        target.WaitTimeBeforeDownMs = Math.Clamp(GetDouble(cutterEl, "waitTimeBeforeDownMs", target.WaitTimeBeforeDownMs), 0.0, 10000.0);
+        target.WaitTimeAfterDownMs = Math.Clamp(GetDouble(cutterEl, "waitTimeAfterDownMs", target.WaitTimeAfterDownMs), 0.0, 10000.0);
+        target.AutoHeightComp = GetDouble(cutterEl, "autoHeightComp", target.AutoHeightComp);
+        target.OffsetToLightX = GetDouble(cutterEl, "offsetToLightX", target.OffsetToLightX);
+        target.OffsetToLightY = GetDouble(cutterEl, "offsetToLightY", target.OffsetToLightY);
+        target.SecondaryOffsetX = GetDouble(cutterEl, "secondaryOffsetX", target.SecondaryOffsetX);
+        target.SecondaryOffsetY = GetDouble(cutterEl, "secondaryOffsetY", target.SecondaryOffsetY);
+        if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("vCutRoundEnabled", out var vcutEl))
+            target.VCutRoundEnabled = vcutEl.ValueKind == JsonValueKind.True;
+        target.VCutRoundDepth = Math.Clamp(GetDouble(cutterEl, "vCutRoundDepth", target.VCutRoundDepth), 0.0, 100.0);
+        target.DepthAdd = Math.Clamp(GetDouble(cutterEl, "depthAdd", target.DepthAdd), -20.0, 20.0);
+        target.Sequence = Math.Clamp(GetInt(cutterEl, "sequence", target.Sequence), 1, 10);
+
         _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters
-            .Select(c => new CutterHeadConfig
-            {
-                Index = c.Index,
-                CurrentTool = c.CurrentTool,
-                CurrentToolIndex = c.CurrentToolIndex,
-                OffsetToLightX = c.OffsetToLightX,
-                OffsetToLightY = c.OffsetToLightY,
-                CuttingSpeed = c.CuttingSpeed,
-                MaximalDepth = c.MaximalDepth,
-                DepthAdd = c.DepthAdd,
-                EccentricX = c.EccentricX,
-                EccentricY = c.EccentricY,
-                InclinedAngle = c.InclinedAngle,
-                Sequence = c.Sequence,
-                Active = c.Active
-            })
+            .Select(c => c.Clone())
             .ToList();
         SaveSettings();
 

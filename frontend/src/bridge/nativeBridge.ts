@@ -9,6 +9,7 @@ import type {
   ControllerState,
   CutOperationType,
   CutPlan,
+  CutterHeadConfig,
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
@@ -664,7 +665,7 @@ class NativeBridge {
     switch (method) {
       case 'app.init':
         return {
-          appVersion: '0.7.2',
+          appVersion: '0.7.3',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -844,6 +845,7 @@ class NativeBridge {
               maximalDepth: Number(cutter.maximalDepth ?? 10),
               sequence: Number(cutter.sequence ?? headIndex + 1),
               active: Boolean(cutter.active ?? true),
+              ...(cutter as Partial<CutterHeadConfig>),
             });
           }
         }

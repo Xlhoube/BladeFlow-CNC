@@ -52,16 +52,47 @@ public sealed class CutterHeadConfig
     public int Index { get; set; }
     public int CurrentTool { get; set; }
     public int CurrentToolIndex { get; set; }
-    public double OffsetToLightX { get; set; }
-    public double OffsetToLightY { get; set; }
+    public string ColorHex { get; set; } = "#22d3ee";
+    public bool RotationEnabled { get; set; } = true;
+
+    // Left column (TPS Tool parameters)
+    public double AngleWithX { get; set; }
+    public double UpCompensation { get; set; }
+    public double DownCompensation { get; set; }
     public double CuttingSpeed { get; set; }
+    public double UpSpeed { get; set; }
+    public double DownSpeed { get; set; }
+    public double UpDownFastSpeed { get; set; }
+    public double CuttingAcc { get; set; }
+    public double ToolUpDownAcc { get; set; }
     public double MaximalDepth { get; set; }
-    public double DepthAdd { get; set; }
+    public double SafeHeight { get; set; } = 10.0;
+    public double InclinedAngle { get; set; }
+    public double XyAirSpeed { get; set; }
+    public double AAxisAirSpeed { get; set; }
+    public bool PunchAtCenter { get; set; }
+
+    // Right column (TPS Tool parameters)
     public double EccentricX { get; set; }
     public double EccentricY { get; set; }
-    public double InclinedAngle { get; set; }
+    public double WaitTimeBeforeUpMs { get; set; }
+    public double WaitTimeAfterUpMs { get; set; }
+    public double WaitTimeBeforeDownMs { get; set; }
+    public double WaitTimeAfterDownMs { get; set; }
+    public double AutoHeightComp { get; set; }
+    public double OffsetToLightX { get; set; }
+    public double OffsetToLightY { get; set; }
+    public double SecondaryOffsetX { get; set; }
+    public double SecondaryOffsetY { get; set; }
+    public bool VCutRoundEnabled { get; set; }
+    public double VCutRoundDepth { get; set; }
+
+    // Legacy / extra metadata
+    public double DepthAdd { get; set; }
     public int Sequence { get; set; }
     public bool Active { get; set; }
+
+    public CutterHeadConfig Clone() => (CutterHeadConfig)MemberwiseClone();
 }
 
 public sealed class PortMapping

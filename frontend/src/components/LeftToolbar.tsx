@@ -80,8 +80,14 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       case 0: return 'Faca Oscilante';
       case 1: return 'Caneta';
       case 2: return 'Vinco';
+      case 3: return 'Marcador / Caneta 2';
+      case 4: return 'Meio Corte';
+      case 5: return 'Furador (Punch)';
       case 6: return 'Kiss-Cut';
       case 7: return 'Fresa / Router';
+      case 8: return 'Cortador de Fita';
+      case 9: return 'Faca Pneumática';
+      case 10: return 'Faca Rotativa';
       case 13: return 'V-Cut 45°';
       default: return `Ferramenta ${code}`;
     }
