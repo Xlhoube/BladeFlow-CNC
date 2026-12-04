@@ -568,10 +568,10 @@ export const App: React.FC = () => {
             showToolpath={showToolpath}
             showVacuumZones={showVacuumZones}
             fitSignal={fitSignal}
-            onToggleVacuumZone={(z) =>
+            onSetVacuumZone={(z, enabled) =>
               bridge.invoke('motion.vacuum', {
                 zoneIndex: z,
-                enabled: !state.io.vacuumZonesOn[z],
+                enabled,
               })
             }
             onFileDropped={handleFileDropped}

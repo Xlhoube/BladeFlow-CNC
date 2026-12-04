@@ -9,7 +9,7 @@ interface BedCanvasProps {
   showToolpath: boolean;
   showVacuumZones: boolean;
   fitSignal: number;
-  onToggleVacuumZone: (zoneIndex: number) => void;
+  onSetVacuumZone: (zoneIndex: number, enabled: boolean) => void;
   onFileDropped: (fileName: string, contentBase64: string) => void;
 }
 
@@ -21,7 +21,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   showToolpath,
   showVacuumZones,
   fitSignal,
-  onToggleVacuumZone,
+  onSetVacuumZone,
   onFileDropped,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -32,6 +32,15 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
   const [dragOver, setDragOver] = useState(false);
+  const vacuumZonesOnRef = useRef(state.io.vacuumZonesOn);
+  vacuumZonesOnRef.current = state.io.vacuumZonesOn;
+  const vacuumPaintRef = useRef<{
+    active: boolean;
+    targetState: boolean | null;
+    visited: Set<number>;
+  }>({ active: false, targetState: null, visited: new Set() });
+  const [vacuumPaintMode, setVacuumPaintMode] = useState<'on' | 'off' | null>(null);
+  const [hoveredZone, setHoveredZone] = useState<number | null>(null);
 
   const fitBed = useCallback(() => {
     const pad = 48;
@@ -101,7 +110,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.fillRect(bedTL.sx, bedTL.sy, bedW, bedH);
 
     // Vacuum zones (2x2 clickable grid across bed)
-    if (showVacuumZones) {
+    if (showVacuumZones || vacuumPaintMode !== null) {
       const zoneLabels = ['Z1 Frente-Esq', 'Z2 Frente-Dir', 'Z3 Trás-Esq', 'Z4 Trás-Dir'];
       for (let idx = 0; idx < 4; idx++) {
         const col = idx % 2;
@@ -112,11 +121,18 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         const zw = (profile.tableWidthMm / 2) * view.scale;
         const zh = (profile.tableHeightMm / 2) * view.scale;
         const active = state.io.vacuumZonesOn[idx];
+        const isHoveredDuringPaint = vacuumPaintMode !== null && hoveredZone === idx;
 
         ctx.fillStyle = active ? 'rgba(16, 185, 129, 0.14)' : 'rgba(30, 41, 59, 0.25)';
         ctx.fillRect(p.sx + 2, p.sy + 2, zw - 4, zh - 4);
-        ctx.strokeStyle = active ? 'rgba(16, 185, 129, 0.5)' : 'rgba(51, 65, 85, 0.5)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = isHoveredDuringPaint
+          ? vacuumPaintMode === 'on'
+            ? '#34d399'
+            : '#f59e0b'
+          : active
+            ? 'rgba(16, 185, 129, 0.5)'
+            : 'rgba(51, 65, 85, 0.5)';
+        ctx.lineWidth = isHoveredDuringPaint ? 2 : 1;
         ctx.strokeRect(p.sx + 2, p.sy + 2, zw - 4, zh - 4);
 
         ctx.fillStyle = active ? '#34d399' : '#64748b';
@@ -320,7 +336,54 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, toScreen]);
+  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, toScreen]);
+
+  const getVacuumZoneAt = useCallback(
+    (mx: number, my: number): number | null => {
+      if (mx < 0 || mx > profile.tableWidthMm || my < 0 || my > profile.tableHeightMm) {
+        return null;
+      }
+      const col = mx < profile.tableWidthMm / 2 ? 0 : 1;
+      const row = my < profile.tableHeightMm / 2 ? 0 : 1;
+      return row * 2 + col;
+    },
+    [profile.tableWidthMm, profile.tableHeightMm]
+  );
+
+  const applyVacuumPaintAt = useCallback(
+    (mx: number, my: number) => {
+      const paint = vacuumPaintRef.current;
+      if (!paint.active) return;
+      const zone = getVacuumZoneAt(mx, my);
+      if (zone === null || paint.visited.has(zone)) return;
+
+      const currentOn = Boolean(vacuumZonesOnRef.current[zone]);
+      const target = paint.targetState !== null ? paint.targetState : !currentOn;
+      paint.targetState = target;
+      paint.visited.add(zone);
+      setVacuumPaintMode(target ? 'on' : 'off');
+
+      if (currentOn !== target) {
+        onSetVacuumZone(zone, target);
+      }
+    },
+    [getVacuumZoneAt, onSetVacuumZone]
+  );
+
+  const endPointerGestures = useCallback(() => {
+    setDragging(false);
+    vacuumPaintRef.current = { active: false, targetState: null, visited: new Set() };
+    setVacuumPaintMode(null);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('mouseup', endPointerGestures);
+    window.addEventListener('blur', endPointerGestures);
+    return () => {
+      window.removeEventListener('mouseup', endPointerGestures);
+      window.removeEventListener('blur', endPointerGestures);
+    };
+  }, [endPointerGestures]);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
@@ -338,20 +401,18 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (e.button === 1 || e.button === 2 || e.shiftKey) {
-      setDragging(true);
-      dragStartRef.current = { x: e.clientX, y: e.clientY, ox: view.offsetX, oy: view.offsetY };
+    if (e.button === 2) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const { mx, my } = toMachine(e.clientX - rect.left, e.clientY - rect.top);
+      vacuumPaintRef.current = { active: true, targetState: null, visited: new Set() };
+      applyVacuumPaintAt(mx, my);
       return;
     }
 
-    if (showVacuumZones && e.button === 0) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const { mx, my } = toMachine(e.clientX - rect.left, e.clientY - rect.top);
-      if (mx >= 0 && mx <= profile.tableWidthMm && my >= 0 && my <= profile.tableHeightMm) {
-        const col = mx < profile.tableWidthMm / 2 ? 0 : 1;
-        const row = my < profile.tableHeightMm / 2 ? 0 : 1;
-        onToggleVacuumZone(row * 2 + col);
-      }
+    if (e.button === 0 || e.button === 1) {
+      setDragging(true);
+      dragStartRef.current = { x: e.clientX, y: e.clientY, ox: view.offsetX, oy: view.offsetY };
     }
   };
 
@@ -360,7 +421,23 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     const { mx, my } = toMachine(e.clientX - rect.left, e.clientY - rect.top);
     setCursorMm({ x: mx, y: my });
 
+    const hovered = getVacuumZoneAt(mx, my);
+    setHoveredZone((prev) => (prev === hovered ? prev : hovered));
+
+    if (vacuumPaintRef.current.active) {
+      if ((e.buttons & 2) === 0) {
+        endPointerGestures();
+        return;
+      }
+      applyVacuumPaintAt(mx, my);
+      return;
+    }
+
     if (dragging) {
+      if ((e.buttons & 1) === 0 && (e.buttons & 4) === 0) {
+        endPointerGestures();
+        return;
+      }
       setView((prev) => ({
         ...prev,
         offsetX: dragStartRef.current.ox + (e.clientX - dragStartRef.current.x),
@@ -397,11 +474,25 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
-        onMouseUp={() => setDragging(false)}
-        onMouseLeave={() => setDragging(false)}
+        onMouseUp={endPointerGestures}
+        onMouseLeave={() => setHoveredZone(null)}
         onContextMenu={(e) => e.preventDefault()}
         className="w-full h-full block cursor-crosshair"
       />
+
+      {vacuumPaintMode !== null && (
+        <div
+          className={`absolute top-3 left-3 px-3 py-1.5 rounded-lg border text-xs font-semibold pointer-events-none z-20 ${
+            vacuumPaintMode === 'on'
+              ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
+              : 'bg-amber-950/90 border-amber-500/60 text-amber-300'
+          }`}
+        >
+          {vacuumPaintMode === 'on'
+            ? 'Vácuo: a activar zonas (arraste com o botão direito)'
+            : 'Vácuo: a desactivar zonas (arraste com o botão direito)'}
+        </div>
+      )}
 
       {dragOver && (
         <div className="absolute inset-0 bg-cyan-500/15 border-2 border-dashed border-cyan-400 flex items-center justify-center pointer-events-none z-30">
@@ -410,6 +501,11 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
           </div>
         </div>
       )}
+
+      {/* HUD Bottom-Left Control Hint */}
+      <div className="absolute bottom-3 left-3 bg-[#111827]/85 border border-[#263248] rounded-lg px-2.5 py-1 text-[11px] text-slate-400 pointer-events-none">
+        Botão dir.: vácuo (clicar/arrastar) · Botão esq.: mover
+      </div>
 
       {/* HUD Bottom-Right Coordinates */}
       <div className="absolute bottom-3 right-3 bg-[#111827]/90 border border-[#263248] rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300 flex items-center gap-4">
