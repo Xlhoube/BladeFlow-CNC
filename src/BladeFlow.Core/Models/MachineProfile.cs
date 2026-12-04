@@ -76,6 +76,7 @@ public sealed class PortMapping
     public int TapeCutPort { get; set; }
     public int AutoHeightPort { get; set; }
     public int VCutPort { get; set; }
+    public int LaserPort { get; set; }
     public List<int> VacuumZonePorts { get; set; } = new();
 }
 

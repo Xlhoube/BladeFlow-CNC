@@ -21,10 +21,15 @@ export interface AxisConfig {
 export interface CutterHeadConfig {
   index: number;
   currentTool: number;
+  currentToolIndex?: number;
   offsetToLightX: number;
   offsetToLightY: number;
   cuttingSpeed: number;
   maximalDepth: number;
+  depthAdd?: number;
+  eccentricX?: number;
+  eccentricY?: number;
+  inclinedAngle?: number;
   sequence: number;
   active: boolean;
 }
@@ -94,6 +99,7 @@ export interface MachineProfile {
     spindlePort: number;
     penPort: number;
     tapeCutPort: number;
+    laserPort?: number;
     vacuumZonePorts: number[];
   };
   materials: MaterialPreset[];
@@ -243,6 +249,7 @@ export interface ControllerState {
   gtsDllPath?: string | null;
   calibratedToolZ: number;
   dryRunActive: boolean;
+  laserPreviewActive?: boolean;
   x: number;
   y: number;
   z: number;
@@ -263,6 +270,7 @@ export interface ControllerState {
     spindleRpm: number;
     conveyorMoving: boolean;
     penDown: boolean;
+    laserOn?: boolean;
     rawDiMask: number;
     rawDoMask: number;
     limitPosMask: number;

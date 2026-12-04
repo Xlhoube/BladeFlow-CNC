@@ -236,11 +236,71 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
       }
     }
 
-    // Draw Live Cutting Head Crosshair
+    // Draw Laser Area Preview Frame when laser pointer or preview mode is active
+    if (state.laserPreviewActive || state.io.laserOn) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const layer of document.layers) {
+        if (!layer.visible || layer.operation === 'Ignore') continue;
+        for (const p of layer.paths) {
+          for (const pt of p.points) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y > maxY) maxY = pt.y;
+          }
+        }
+      }
+      if (Number.isFinite(minX)) {
+        const bx0 = Math.max(0, Math.min(profile.tableWidthMm, state.workOriginX + minX));
+        const by0 = Math.max(0, Math.min(profile.tableHeightMm, state.workOriginY + minY));
+        const bx1 = Math.max(0, Math.min(profile.tableWidthMm, state.workOriginX + maxX));
+        const by1 = Math.max(0, Math.min(profile.tableHeightMm, state.workOriginY + maxY));
+        const pTL = toScreen(bx0, by1);
+        const pBR = toScreen(bx1, by0);
+        const rectW = Math.max(2, pBR.sx - pTL.sx);
+        const rectH = Math.max(2, pBR.sy - pTL.sy);
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+        ctx.fillRect(pTL.sx, pTL.sy, rectW, rectH);
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 4]);
+        ctx.strokeRect(pTL.sx, pTL.sy, rectW, rectH);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#fca5a5';
+        ctx.font = 'bold 11px Inter, sans-serif';
+        ctx.fillText(
+          `Área Laser: ${(bx1 - bx0).toFixed(0)} × ${(by1 - by0).toFixed(0)} mm`,
+          pTL.sx + 4,
+          Math.max(14, pTL.sy - 6)
+        );
+        ctx.restore();
+      }
+    }
+
+    // Draw Live Cutting Head Crosshair (glows red when laser is active)
     const head = toScreen(state.x, state.y);
     ctx.save();
     ctx.translate(head.sx, head.sy);
-    ctx.strokeStyle = state.io.penDown ? '#10b981' : '#f59e0b';
+    if (state.laserPreviewActive || state.io.laserOn) {
+      const grad = ctx.createRadialGradient(0, 0, 1, 0, 0, 16);
+      grad.addColorStop(0, 'rgba(255, 46, 46, 0.95)');
+      grad.addColorStop(0.45, 'rgba(239, 68, 68, 0.45)');
+      grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = state.laserPreviewActive || state.io.laserOn
+      ? '#ff3b3b'
+      : state.io.penDown
+        ? '#10b981'
+        : '#f59e0b';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, 0, 10, 0, Math.PI * 2);

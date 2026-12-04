@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BladeFlow.Core.Commissioning;
+using BladeFlow.Core.Models;
 using BladeFlow.Core.Spindle;
 using BladeFlow.Core.Updates;
 using BladeFlow.Core.Vision;
@@ -40,6 +41,7 @@ public sealed class AppSettings
     public List<string> ProductionApprovedProfiles { get; set; } = new();
     public List<CustomMachinePresetRecord> CustomMachinePresets { get; set; } = new();
     public List<string> HiddenAutoDetectedFolders { get; set; } = new();
+    public Dictionary<string, List<CutterHeadConfig>> CutterOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = true;
     public bool OutputsActiveLow { get; set; } = true;
@@ -96,6 +98,7 @@ public sealed class AppSettingsStore
             loaded.ProductionApprovedProfiles ??= new List<string>();
             loaded.CustomMachinePresets ??= new List<CustomMachinePresetRecord>();
             loaded.HiddenAutoDetectedFolders ??= new List<string>();
+            loaded.CutterOverridesByProfile ??= new Dictionary<string, List<CutterHeadConfig>>(StringComparer.OrdinalIgnoreCase);
             loaded.Spindle ??= new SpindleConfig();
             loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);
             return loaded;

@@ -13,6 +13,7 @@ import {
   Download,
   SlidersHorizontal,
   Wrench,
+  Scan,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
@@ -33,6 +34,8 @@ interface TopBarProps {
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
   onToggleDryRun: () => void;
+  onLaserPreview: () => void;
+  onToggleLaser: (enabled: boolean) => void;
   onOpenCommissioning: () => void;
   onOpenUpdates: () => void;
   onStartJob: (simulateOnly: boolean) => void;
@@ -59,6 +62,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onImportFile,
   onModeChange,
   onToggleDryRun,
+  onLaserPreview,
+  onToggleLaser,
   onOpenCommissioning,
   onOpenUpdates,
   onStartJob,
@@ -229,6 +234,24 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Wind size={13} />
           <span>Corte no Ar</span>
+        </button>
+
+        <button
+          onClick={onLaserPreview}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onToggleLaser(!state.io.laserOn);
+          }}
+          disabled={isRunning || isEStop}
+          title="Pré-visualizar área de corte na mesa com o ponteiro laser vermelho (Botão direito: ligar/desligar ponteiro)"
+          className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition disabled:opacity-40 ${
+            state.laserPreviewActive || state.io.laserOn
+              ? 'bg-red-500/25 border-red-400/70 text-red-200 animate-pulse'
+              : 'bg-[#1a2234] border-[#2d3b55] text-rose-300 hover:bg-red-500/15 hover:border-red-500/40'
+          }`}
+        >
+          <Scan size={13} />
+          <span>{state.laserPreviewActive ? 'Laser Activo...' : 'Preview Laser'}</span>
         </button>
 
         <button

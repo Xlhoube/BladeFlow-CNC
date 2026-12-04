@@ -10,12 +10,20 @@ import {
   Route,
   Wind,
   Camera,
+  Scissors,
+  Disc,
+  Cog,
 } from 'lucide-react';
+import type { CutterHeadConfig } from '../types/cnc';
 
 interface LeftToolbarProps {
+  cutters: CutterHeadConfig[];
+  activeToolHead: number;
   showToolpath: boolean;
   showVacuumZones: boolean;
   showCameraPip: boolean;
+  onSelectToolHead: (index: number) => void;
+  onOpenToolParams: (index: number) => void;
   onToggleToolpath: () => void;
   onToggleVacuumZones: () => void;
   onToggleCameraPip: () => void;
@@ -24,9 +32,13 @@ interface LeftToolbarProps {
 }
 
 export const LeftToolbar: React.FC<LeftToolbarProps> = ({
+  cutters,
+  activeToolHead,
   showToolpath,
   showVacuumZones,
   showCameraPip,
+  onSelectToolHead,
+  onOpenToolParams,
   onToggleToolpath,
   onToggleVacuumZones,
   onToggleCameraPip,
@@ -42,8 +54,73 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   const btnBase =
     'w-9 h-9 rounded-lg flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#1f293d] transition relative';
 
+  const toolSlots = [
+    {
+      index: 0,
+      label: 'T1',
+      Icon: Scissors,
+      activeStyle: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60',
+    },
+    {
+      index: 1,
+      label: 'T2',
+      Icon: Disc,
+      activeStyle: 'bg-amber-500/20 text-amber-300 border-amber-400/60',
+    },
+    {
+      index: 2,
+      label: 'T3',
+      Icon: Cog,
+      activeStyle: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60',
+    },
+  ];
+
+  const getToolLabel = (code: number) => {
+    switch (code) {
+      case 0: return 'Faca Oscilante';
+      case 1: return 'Caneta';
+      case 2: return 'Vinco';
+      case 6: return 'Kiss-Cut';
+      case 7: return 'Fresa / Router';
+      case 13: return 'V-Cut 45°';
+      default: return `Ferramenta ${code}`;
+    }
+  };
+
   return (
     <aside className="w-12 bg-[#111827] border-r border-[#263248] py-2 flex flex-col items-center gap-1.5 shrink-0 relative z-20">
+      {/* 3 Tool Head Icons (Left-click select, Right-click parameters) */}
+      {toolSlots.map(({ index, label, Icon, activeStyle }) => {
+        const cutter = cutters.find((c) => c.index === index);
+        const isSelected = activeToolHead === index;
+        const isEnabled = cutter ? cutter.active : index === 0;
+        const toolName = cutter ? getToolLabel(cutter.currentTool) : 'N/D';
+        return (
+          <button
+            key={label}
+            type="button"
+            onClick={() => onSelectToolHead(index)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onOpenToolParams(index);
+            }}
+            title={`${label}: ${toolName} · Clique esq.: seleccionar | Botão direito: abrir parâmetros`}
+            className={`${btnBase} border ${
+              isSelected
+                ? activeStyle
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            } ${!isEnabled ? 'opacity-45' : ''}`}
+          >
+            <Icon size={16} />
+            <span className="absolute bottom-0.5 right-0.5 text-[8px] font-bold leading-none opacity-90">
+              {label}
+            </span>
+          </button>
+        );
+      })}
+
+      <div className="w-7 h-px bg-[#263248] my-0.5" />
+
       <button className={`${btnBase} bg-cyan-500/15 text-cyan-300 border border-cyan-500/30`} title="Seleccionar / Mover vista">
         <MousePointer2 size={17} />
       </button>

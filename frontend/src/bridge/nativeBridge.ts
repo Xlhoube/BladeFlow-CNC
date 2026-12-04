@@ -420,6 +420,7 @@ class NativeBridge {
     gtsDllPath: null,
     calibratedToolZ: 0,
     dryRunActive: false,
+    laserPreviewActive: false,
     x: 0,
     y: 0,
     z: 10,
@@ -440,6 +441,7 @@ class NativeBridge {
       spindleRpm: 0,
       conveyorMoving: false,
       penDown: false,
+      laserOn: false,
       rawDiMask: 0xFFFE,
       rawDoMask: 0,
       limitPosMask: 0,
@@ -804,6 +806,108 @@ class NativeBridge {
         const layer = params.layer as VectorLayer;
         this.mockDoc.layers = this.mockDoc.layers.map((l) => (l.id === layer.id ? layer : l));
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
+      }
+      case 'tool.update': {
+        const headIndex = Number(params.headIndex ?? 0);
+        const cutter = params.cutter as Record<string, unknown> | undefined;
+        if (cutter) {
+          const idx = this.mockActiveProfile.cutters.findIndex((c) => c.index === headIndex);
+          if (idx >= 0) {
+            this.mockActiveProfile.cutters[idx] = {
+              ...this.mockActiveProfile.cutters[idx],
+              ...cutter,
+              index: headIndex,
+            };
+          } else {
+            this.mockActiveProfile.cutters.push({
+              index: headIndex,
+              currentTool: Number(cutter.currentTool ?? 0),
+              offsetToLightX: Number(cutter.offsetToLightX ?? 0),
+              offsetToLightY: Number(cutter.offsetToLightY ?? 0),
+              cuttingSpeed: Number(cutter.cuttingSpeed ?? 25),
+              maximalDepth: Number(cutter.maximalDepth ?? 10),
+              sequence: Number(cutter.sequence ?? headIndex + 1),
+              active: Boolean(cutter.active ?? true),
+            });
+          }
+        }
+        return {
+          activeProfile: this.mockActiveProfile,
+          plan: buildMockCutPlan(this.mockDoc),
+        };
+      }
+      case 'motion.laser': {
+        const enabled = Boolean(params.enabled);
+        this.mockState.io.laserOn = enabled;
+        this.mockState.statusMessage = enabled ? 'Ponteiro laser ligado' : 'Ponteiro laser desligado';
+        this.emitMock();
+        return true;
+      }
+      case 'motion.laserPreview': {
+        if (this.mockState.monitorOnly) {
+          throw new Error('Modo Só Leitura activo — desactive para movimentar o ponteiro laser.');
+        }
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const l of this.mockDoc.layers) {
+          if (!l.visible || l.operation === 'Ignore') continue;
+          for (const p of l.paths) {
+            for (const pt of p.points) {
+              if (pt.x < minX) minX = pt.x;
+              if (pt.y < minY) minY = pt.y;
+              if (pt.x > maxX) maxX = pt.x;
+              if (pt.y > maxY) maxY = pt.y;
+            }
+          }
+        }
+        if (!Number.isFinite(minX)) {
+          throw new Error('Não existem linhas de corte activas para pré-visualizar com o laser.');
+        }
+        if (this.mockSimTimer !== null) window.clearInterval(this.mockSimTimer);
+        const x0 = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.workOriginX + minX));
+        const y0 = Math.max(0, Math.min(this.mockActiveProfile.tableHeightMm, this.mockState.workOriginY + minY));
+        const x1 = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.workOriginX + maxX));
+        const y1 = Math.max(0, Math.min(this.mockActiveProfile.tableHeightMm, this.mockState.workOriginY + maxY));
+        const pts: [number, number][] = [];
+        const corners: [number, number][] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+        for (let c = 0; c < corners.length - 1; c++) {
+          for (let s = 1; s <= 6; s++) {
+            const t = s / 6;
+            pts.push([
+              corners[c][0] + (corners[c + 1][0] - corners[c][0]) * t,
+              corners[c][1] + (corners[c + 1][1] - corners[c][1]) * t,
+            ]);
+          }
+        }
+        let step = 0;
+        this.mockState.runState = 'Running';
+        this.mockState.laserPreviewActive = true;
+        this.mockState.io.laserOn = true;
+        this.mockState.io.spindleOn = false;
+        this.mockState.z = 10;
+        this.mockState.statusMessage = `Pré-visualização Laser (${Math.round(x1 - x0)} × ${Math.round(y1 - y0)} mm)...`;
+        this.emitMock();
+        this.mockSimTimer = window.setInterval(() => {
+          if (step >= pts.length) {
+            window.clearInterval(this.mockSimTimer!);
+            this.mockSimTimer = null;
+            this.mockState.runState = 'Idle';
+            this.mockState.laserPreviewActive = false;
+            this.mockState.io.laserOn = false;
+            this.mockState.jobProgress = 0;
+            this.mockState.statusMessage = 'Pré-visualização laser concluída';
+            this.emitMock();
+            return;
+          }
+          this.mockState.x = pts[step][0];
+          this.mockState.y = pts[step][1];
+          this.mockState.jobProgress = (step + 1) / pts.length;
+          step++;
+          this.emitMock();
+        }, 45);
+        return { started: true, minX, minY, maxX, maxY, widthMm: maxX - minX, heightMm: maxY - minY };
       }
       case 'layer.reorder': {
         const layerId = String(params.layerId);

@@ -9,12 +9,14 @@ import { CommissioningModal } from './components/CommissioningModal';
 import { UpdateModal } from './components/UpdateModal';
 import { MachineLibraryModal } from './components/MachineLibraryModal';
 import { PasswordModal } from './components/PasswordModal';
+import { ToolParamsModal } from './components/ToolParamsModal';
 import type {
   AlignmentResultDto,
   CatalogFamilyDto,
   CommissioningSnapshotDto,
   CommissioningStepStatus,
   ControllerState,
+  CutterHeadConfig,
   CutPlan,
   DiagnosticExportResultDto,
   JobExecutionOptions,
@@ -76,6 +78,8 @@ export const App: React.FC = () => {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [fitSignal, setFitSignal] = useState(0);
+  const [activeToolHead, setActiveToolHead] = useState<number>(0);
+  const [editingToolIndex, setEditingToolIndex] = useState<number | null>(null);
 
   const refreshCommissioning = async () => {
     const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.get');
@@ -272,6 +276,36 @@ export const App: React.FC = () => {
     setAdminUnlocked(false);
     setTechnicianMode(false);
     setShowMachineLibrary(false);
+  };
+
+  const handleSaveToolParams = async (headIndex: number, updated: CutterHeadConfig) => {
+    const res = await bridge.invoke<{ activeProfile: MachineProfile; plan: CutPlan }>('tool.update', {
+      headIndex,
+      cutter: updated,
+    });
+    if (res?.activeProfile) {
+      setActiveProfile(res.activeProfile);
+      setProfiles((prev) =>
+        prev.map((p) => (p.id === res.activeProfile.id ? res.activeProfile : p))
+      );
+      if (res.plan) setPlan(res.plan);
+    }
+  };
+
+  const handleLaserPreview = async () => {
+    try {
+      await bridge.invoke('motion.laserPreview');
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Não foi possível iniciar a pré-visualização laser.');
+    }
+  };
+
+  const handleToggleLaser = async (enabled: boolean) => {
+    try {
+      await bridge.invoke('motion.laser', { enabled });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Não foi possível controlar o ponteiro laser.');
+    }
   };
 
   const handleSetProductionReady = async (ready: boolean) => {
@@ -485,6 +519,8 @@ export const App: React.FC = () => {
         onImportFile={handleImportFile}
         onModeChange={handleModeChange}
         onToggleDryRun={() => handleUpdateJobOptions({ dryRun: !jobOptions.dryRun })}
+        onLaserPreview={() => void handleLaserPreview()}
+        onToggleLaser={(enabled) => void handleToggleLaser(enabled)}
         onOpenCommissioning={() => {
           setDiagExportResult(null);
           setShowCommissioning(true);
@@ -509,9 +545,13 @@ export const App: React.FC = () => {
 
       <div className="flex-1 flex min-h-0 relative">
         <LeftToolbar
+          cutters={activeProfile.cutters}
+          activeToolHead={activeToolHead}
           showToolpath={showToolpath}
           showVacuumZones={showVacuumZones}
           showCameraPip={showCameraPip}
+          onSelectToolHead={setActiveToolHead}
+          onOpenToolParams={(idx) => setEditingToolIndex(idx)}
           onToggleToolpath={() => setShowToolpath((v) => !v)}
           onToggleVacuumZones={() => setShowVacuumZones((v) => !v)}
           onToggleCameraPip={() => setShowCameraPip((v) => !v)}
@@ -614,6 +654,26 @@ export const App: React.FC = () => {
         <PasswordModal
           onUnlock={handleUnlockAdmin}
           onClose={() => setPendingAuthAction(null)}
+        />
+      )}
+
+      {editingToolIndex !== null && (
+        <ToolParamsModal
+          headIndex={editingToolIndex}
+          cutter={
+            activeProfile.cutters.find((c) => c.index === editingToolIndex) || {
+              index: editingToolIndex,
+              currentTool: editingToolIndex === 0 ? 0 : editingToolIndex === 1 ? 6 : 7,
+              offsetToLightX: 0,
+              offsetToLightY: 0,
+              cuttingSpeed: 25,
+              maximalDepth: 10,
+              sequence: editingToolIndex + 1,
+              active: true,
+            }
+          }
+          onSave={handleSaveToolParams}
+          onClose={() => setEditingToolIndex(null)}
         />
       )}
 

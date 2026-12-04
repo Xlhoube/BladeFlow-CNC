@@ -71,6 +71,7 @@ public sealed class GtsMotionController : IMotionController
                 GtsDllPath = _state.GtsDllPath,
                 CalibratedToolZ = _state.CalibratedToolZ,
                 DryRunActive = _state.DryRunActive,
+                LaserPreviewActive = _state.LaserPreviewActive,
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
@@ -92,6 +93,7 @@ public sealed class GtsMotionController : IMotionController
                     SpindleRpm = _state.Io.SpindleRpm,
                     ConveyorMoving = _state.Io.ConveyorMoving,
                     PenDown = _state.Io.PenDown,
+                    LaserOn = _state.Io.LaserOn,
                     RawDiMask = _state.Io.RawDiMask,
                     RawDoMask = _state.Io.RawDoMask,
                     LimitPosMask = _state.Io.LimitPosMask,
@@ -190,9 +192,11 @@ public sealed class GtsMotionController : IMotionController
             _state.ServoEnabled = false;
             _state.IsHomed = false;
             _state.DryRunActive = false;
+            _state.LaserPreviewActive = false;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
+            _state.Io.LaserOn = false;
             _state.StatusMessage = "Placa GTS desligada com segurança";
         }
         Notify();
@@ -615,9 +619,11 @@ public sealed class GtsMotionController : IMotionController
             if (_state.RunState != MachineRunState.EmergencyStop && _state.RunState != MachineRunState.Disconnected)
                 _state.RunState = MachineRunState.Idle;
             _state.DryRunActive = false;
+            _state.LaserPreviewActive = false;
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
+            _state.Io.LaserOn = false;
             _state.Io.ConveyorMoving = false;
             _state.StatusMessage = "Paragem executada";
         }
@@ -643,11 +649,13 @@ public sealed class GtsMotionController : IMotionController
             _state.RunState = MachineRunState.EmergencyStop;
             _state.ServoEnabled = false;
             _state.DryRunActive = false;
+            _state.LaserPreviewActive = false;
             _state.Io.EStopActive = true;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
+            _state.Io.LaserOn = false;
             _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
         }
         Notify();
@@ -723,6 +731,125 @@ public sealed class GtsMotionController : IMotionController
             _state.StatusMessage = enabled ? $"Fresa ligada ({clampedRpm} RPM)" : "Fresa desligada";
         }
         PollHardwareOnce();
+    }
+
+    public void SetLaser(bool enabled)
+    {
+        if (!CanWriteOutput(enabled)) return;
+        if (_profile.Ports.LaserPort > 0)
+        {
+            lock (_hwLock) SetOutputPortLocked(_profile.Ports.LaserPort, enabled);
+        }
+        lock (_stateLock)
+        {
+            _state.Io.LaserOn = enabled;
+            _state.StatusMessage = enabled
+                ? $"Ponteiro laser ligado (DO {_profile.Ports.LaserPort})"
+                : "Ponteiro laser desligado";
+        }
+        PollHardwareOnce();
+    }
+
+    public async Task<bool> RunLaserFramePreviewAsync(
+        double minX,
+        double minY,
+        double maxX,
+        double maxY,
+        double speedMmPerSec = 120.0,
+        CancellationToken ct = default)
+    {
+        if (!CanMoveHardware(out var reason))
+        {
+            SetStatus(GetRunStateUnsafe(), reason);
+            return false;
+        }
+
+        _jobCts?.Cancel();
+        _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var linkedCt = _jobCts.Token;
+
+        await _spindle.StopAsync();
+        lock (_hwLock)
+        {
+            SetOutputPortLocked(_profile.Ports.SpindlePort, false);
+            SetOutputPortLocked(_profile.Ports.PenPort, false);
+            SetOutputPortLocked(_profile.Ports.LaserPort, true);
+        }
+
+        double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+        double maxH = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+        double x0, y0, x1, y1;
+        lock (_stateLock)
+        {
+            x0 = Math.Clamp(_state.WorkOriginX + Math.Min(minX, maxX), 0.0, maxW);
+            x1 = Math.Clamp(_state.WorkOriginX + Math.Max(minX, maxX), 0.0, maxW);
+            y0 = Math.Clamp(_state.WorkOriginY + Math.Min(minY, maxY), 0.0, maxH);
+            y1 = Math.Clamp(_state.WorkOriginY + Math.Max(minY, maxY), 0.0, maxH);
+
+            _state.RunState = MachineRunState.Running;
+            _state.LaserPreviewActive = true;
+            _state.DryRunActive = false;
+            _state.Io.SpindleOn = false;
+            _state.Io.SpindleRpm = 0;
+            _state.Io.PenDown = false;
+            _state.Io.LaserOn = true;
+            _state.JobProgress = 0.0;
+            _state.StatusMessage = $"Pré-visualização Laser GTS ({x1 - x0:0} × {y1 - y0:0} mm)...";
+        }
+        Notify();
+
+        double safeSpeed = Math.Clamp(speedMmPerSec, 10.0, 200.0);
+        var corners = new (double X, double Y)[]
+        {
+            (x0, y0),
+            (x1, y0),
+            (x1, y1),
+            (x0, y1),
+            (x0, y0)
+        };
+
+        try
+        {
+            for (int i = 0; i < corners.Length; i++)
+            {
+                linkedCt.ThrowIfCancellationRequested();
+                if (IsSafetyTripped()) return false;
+
+                bool ok = await MoveToAsync(corners[i].X, corners[i].Y, 10.0, safeSpeed, linkedCt);
+                if (!ok) return false;
+
+                lock (_stateLock)
+                {
+                    _state.JobProgress = (double)(i + 1) / corners.Length;
+                }
+                Notify();
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            lock (_hwLock)
+            {
+                SetOutputPortLocked(_profile.Ports.LaserPort, false);
+            }
+            lock (_stateLock)
+            {
+                _state.Io.LaserOn = false;
+                _state.LaserPreviewActive = false;
+                _state.JobProgress = 0.0;
+                if (_state.RunState == MachineRunState.Running)
+                {
+                    _state.RunState = MachineRunState.Idle;
+                    _state.StatusMessage = "Pré-visualização laser GTS concluída";
+                }
+            }
+            PollHardwareOnce();
+        }
     }
 
     public async Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default)
@@ -1107,6 +1234,7 @@ public sealed class GtsMotionController : IMotionController
         SetOutputPortLocked(_profile.Ports.VacuumPumpPort, false);
         SetOutputPortLocked(_profile.Ports.SpindlePort, false);
         SetOutputPortLocked(_profile.Ports.PenPort, false);
+        SetOutputPortLocked(_profile.Ports.LaserPort, false);
         foreach (int zPort in _profile.Ports.VacuumZonePorts)
             SetOutputPortLocked(zPort, false);
     }

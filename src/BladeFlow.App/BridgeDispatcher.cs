@@ -58,6 +58,8 @@ public sealed class BridgeDispatcher : IDisposable
         _settings = _settingsStore.Load();
         LoadDefaultProfiles();
         LoadSavedTpsFolders();
+        foreach (var prof in _profiles)
+            EnsureCuttersAndOverrides(prof);
 
         _activeProfile = _profiles.FirstOrDefault(p => string.Equals(p.Id, _settings.ActiveProfileId, StringComparison.OrdinalIgnoreCase))
                          ?? _profiles[0];
@@ -309,6 +311,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "material.apply" => ApplyMaterial(GetStr(p, "materialName")),
                 "document.transform" => TransformDocument(p),
                 "plan.generate" => RebuildPlan(),
+                "tool.update" => UpdateToolHead(p),
                 "motion.connect" => await SwitchControllerModeAsync(GetStr(p, "mode")),
                 "motion.setServo" => _controller.SetServoEnabled(GetBool(p, "enabled")),
                 "motion.setSafetyOptions" => ApplySafetyOptions(p),
@@ -322,6 +325,8 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.measureHeight" => await _controller.MeasureToolHeightAsync(),
                 "motion.vacuum" => SetVacuum(p),
                 "motion.spindle" => SetSpindle(p),
+                "motion.laser" => CallVoid(() => _controller.SetLaser(GetBool(p, "enabled"))),
+                "motion.laserPreview" => StartLaserPreview(),
                 "motion.conveyor" => await _controller.FeedConveyorAsync(GetDouble(p, "distanceMm"), 40.0),
                 "motion.startJob" => StartJob(p),
                 "motion.pause" => CallVoid(() => _controller.Pause()),
@@ -563,6 +568,7 @@ public sealed class BridgeDispatcher : IDisposable
             paramLibRoot);
 
         int existingIdx = _profiles.FindIndex(x => string.Equals(x.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+        EnsureCuttersAndOverrides(profile);
         if (existingIdx >= 0)
             _profiles[existingIdx] = profile;
         else
@@ -1080,6 +1086,7 @@ public sealed class BridgeDispatcher : IDisposable
                     var loaded = TpsParametersParser.LoadFromDirectory(selectedDir);
                     loaded.Id = BuildStableFolderId(selectedDir);
                     loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
+                    EnsureCuttersAndOverrides(loaded);
                     int idx = _profiles.FindIndex(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
                     if (idx >= 0)
                         _profiles[idx] = loaded;
@@ -1251,6 +1258,146 @@ public sealed class BridgeDispatcher : IDisposable
     {
         _controller.SetSpindle(GetBool(p, "enabled"), GetInt(p, "rpm", 24000));
         return true;
+    }
+
+    private void EnsureCuttersAndOverrides(MachineProfile profile)
+    {
+        profile.Cutters ??= new List<CutterHeadConfig>();
+        while (profile.Cutters.Count < 3)
+        {
+            int idx = profile.Cutters.Count;
+            profile.Cutters.Add(new CutterHeadConfig
+            {
+                Index = idx,
+                CurrentTool = idx == 0 ? 0 : (idx == 1 ? 6 : 7),
+                CuttingSpeed = idx == 0 ? 30.0 : (idx == 1 ? 20.0 : 15.0),
+                MaximalDepth = idx == 0 ? 10.0 : (idx == 1 ? 15.0 : 25.0),
+                Sequence = idx + 1,
+                Active = true
+            });
+        }
+
+        if (_settings.CutterOverridesByProfile.TryGetValue(profile.Id, out var savedCutters) && savedCutters.Count > 0)
+        {
+            foreach (var ov in savedCutters)
+            {
+                var target = profile.Cutters.FirstOrDefault(c => c.Index == ov.Index);
+                if (target != null)
+                {
+                    target.CurrentTool = ov.CurrentTool;
+                    target.CurrentToolIndex = ov.CurrentToolIndex;
+                    target.CuttingSpeed = ov.CuttingSpeed;
+                    target.MaximalDepth = ov.MaximalDepth;
+                    target.DepthAdd = ov.DepthAdd;
+                    target.OffsetToLightX = ov.OffsetToLightX;
+                    target.OffsetToLightY = ov.OffsetToLightY;
+                    target.EccentricX = ov.EccentricX;
+                    target.EccentricY = ov.EccentricY;
+                    target.InclinedAngle = ov.InclinedAngle;
+                    target.Sequence = ov.Sequence;
+                    target.Active = ov.Active;
+                }
+            }
+        }
+    }
+
+    private object UpdateToolHead(JsonElement p)
+    {
+        int headIndex = GetInt(p, "headIndex", 0);
+        if (headIndex < 0 || headIndex > 2)
+            throw new ArgumentOutOfRangeException(nameof(p), "Cabeça de ferramenta inválida (esperado 0..2).");
+
+        EnsureCuttersAndOverrides(_activeProfile);
+        var cutterEl = p.TryGetProperty("cutter", out var ce) ? ce : p;
+        var target = _activeProfile.Cutters.FirstOrDefault(c => c.Index == headIndex) ?? _activeProfile.Cutters[headIndex];
+
+        target.CurrentTool = GetInt(cutterEl, "currentTool", target.CurrentTool);
+        target.CurrentToolIndex = GetInt(cutterEl, "currentToolIndex", target.CurrentToolIndex);
+        target.CuttingSpeed = Math.Clamp(GetDouble(cutterEl, "cuttingSpeed", target.CuttingSpeed), 1.0, 1500.0);
+        target.MaximalDepth = Math.Clamp(GetDouble(cutterEl, "maximalDepth", target.MaximalDepth), 0.1, 100.0);
+        target.DepthAdd = Math.Clamp(GetDouble(cutterEl, "depthAdd", target.DepthAdd), -20.0, 20.0);
+        target.OffsetToLightX = GetDouble(cutterEl, "offsetToLightX", target.OffsetToLightX);
+        target.OffsetToLightY = GetDouble(cutterEl, "offsetToLightY", target.OffsetToLightY);
+        target.EccentricX = GetDouble(cutterEl, "eccentricX", target.EccentricX);
+        target.EccentricY = GetDouble(cutterEl, "eccentricY", target.EccentricY);
+        target.InclinedAngle = GetDouble(cutterEl, "inclinedAngle", target.InclinedAngle);
+        target.Sequence = Math.Clamp(GetInt(cutterEl, "sequence", target.Sequence), 1, 10);
+        if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("active", out var actEl))
+            target.Active = actEl.ValueKind == JsonValueKind.True;
+
+        _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters
+            .Select(c => new CutterHeadConfig
+            {
+                Index = c.Index,
+                CurrentTool = c.CurrentTool,
+                CurrentToolIndex = c.CurrentToolIndex,
+                OffsetToLightX = c.OffsetToLightX,
+                OffsetToLightY = c.OffsetToLightY,
+                CuttingSpeed = c.CuttingSpeed,
+                MaximalDepth = c.MaximalDepth,
+                DepthAdd = c.DepthAdd,
+                EccentricX = c.EccentricX,
+                EccentricY = c.EccentricY,
+                InclinedAngle = c.InclinedAngle,
+                Sequence = c.Sequence,
+                Active = c.Active
+            })
+            .ToList();
+        SaveSettings();
+
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Parâmetros da ferramenta T{headIndex + 1} guardados ({_activeProfile.Name}).");
+        return new
+        {
+            activeProfile = MapProfileDto(_activeProfile),
+            plan = _plan
+        };
+    }
+
+    private object StartLaserPreview()
+    {
+        var st = _controller.GetState();
+        if (st.MonitorOnly)
+            throw new InvalidOperationException("Modo Só Leitura activo — desactive para movimentar o ponteiro laser.");
+        if (_controller.Mode == ControllerMode.GtsHardware && !st.ServoEnabled)
+            throw new InvalidOperationException("Active os servos antes de iniciar a pré-visualização laser.");
+
+        double minX = double.MaxValue;
+        double minY = double.MaxValue;
+        double maxX = double.MinValue;
+        double maxY = double.MinValue;
+        bool hasPoints = false;
+
+        foreach (var layer in _document.Layers.Where(l => l.Visible && l.Operation != CutOperationType.Ignore))
+        {
+            foreach (var path in layer.Paths)
+            {
+                foreach (var pt in path.Points)
+                {
+                    hasPoints = true;
+                    if (pt.X < minX) minX = pt.X;
+                    if (pt.Y < minY) minY = pt.Y;
+                    if (pt.X > maxX) maxX = pt.X;
+                    if (pt.Y > maxY) maxY = pt.Y;
+                }
+            }
+        }
+
+        if (!hasPoints)
+            throw new InvalidOperationException("Não existem linhas de corte activas para pré-visualizar com o laser.");
+
+        AppendLog($"Pré-visualização Laser iniciada ({maxX - minX:0.0} × {maxY - minY:0.0} mm).");
+        _ = Task.Run(() => _controller.RunLaserFramePreviewAsync(minX, minY, maxX, maxY, 120.0, CancellationToken.None));
+        return new
+        {
+            started = true,
+            minX,
+            minY,
+            maxX,
+            maxY,
+            widthMm = maxX - minX,
+            heightMm = maxY - minY
+        };
     }
 
     private bool StartJob(JsonElement p)

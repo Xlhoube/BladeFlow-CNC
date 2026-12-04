@@ -144,7 +144,8 @@ public static class TpsParametersParser
             PenPort = GetInt(portData, "m_iPenPort", 0),
             TapeCutPort = GetInt(portData, "m_comboTapeCutPort", 0),
             AutoHeightPort = GetInt(portData, "m_iHeightPort", 0),
-            VCutPort = GetInt(portData, "m_iVCutPort", 0)
+            VCutPort = GetInt(portData, "m_iVCutPort", 0),
+            LaserPort = GetInt(portData, "m_i5VoltPort", 0)
         };
         for (int z = 0; z < 16; z++)
         {

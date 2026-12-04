@@ -68,6 +68,7 @@ public sealed class DigitalIoSnapshot
     public int SpindleRpm { get; set; }
     public bool ConveyorMoving { get; set; }
     public bool PenDown { get; set; }
+    public bool LaserOn { get; set; }
 
     // Raw hardware diagnostics (Phase 2)
     public int RawDiMask { get; set; }
@@ -94,6 +95,7 @@ public sealed class ControllerState
     // Phase 3 calibration & dry-run state
     public double CalibratedToolZ { get; set; }
     public bool DryRunActive { get; set; }
+    public bool LaserPreviewActive { get; set; }
 
     public double X { get; set; }
     public double Y { get; set; }
@@ -130,7 +132,9 @@ public interface IMotionController : IDisposable
     void SetVacuumMaster(bool enabled);
     void SetVacuumZone(int zoneIndex, bool enabled);
     void SetSpindle(bool enabled, int rpm);
+    void SetLaser(bool enabled);
     Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default);
+    Task<bool> RunLaserFramePreviewAsync(double minX, double minY, double maxX, double maxY, double speedMmPerSec = 120.0, CancellationToken ct = default);
     Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default);
     Task<bool> ExecutePlanAsync(CutPlan plan, JobExecutionOptions? options, CancellationToken ct = default);
     void Pause();

@@ -48,6 +48,7 @@ public sealed class SimulatedMotionController : IMotionController
                 GtsDllPath = _state.GtsDllPath,
                 CalibratedToolZ = _state.CalibratedToolZ,
                 DryRunActive = _state.DryRunActive,
+                LaserPreviewActive = _state.LaserPreviewActive,
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
@@ -69,6 +70,7 @@ public sealed class SimulatedMotionController : IMotionController
                     SpindleRpm = _state.Io.SpindleRpm,
                     ConveyorMoving = _state.Io.ConveyorMoving,
                     PenDown = _state.Io.PenDown,
+                    LaserOn = _state.Io.LaserOn,
                     RawDiMask = _state.Io.RawDiMask,
                     RawDoMask = _state.Io.RawDoMask,
                     LimitPosMask = _state.Io.LimitPosMask,
@@ -107,6 +109,8 @@ public sealed class SimulatedMotionController : IMotionController
             _state.ServoEnabled = false;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
+            _state.Io.LaserOn = false;
+            _state.LaserPreviewActive = false;
             _state.StatusMessage = "Simulador desligado";
         }
         Notify();
@@ -257,8 +261,10 @@ public sealed class SimulatedMotionController : IMotionController
             if (_state.RunState != MachineRunState.EmergencyStop && _state.RunState != MachineRunState.Disconnected)
                 _state.RunState = MachineRunState.Idle;
             _state.DryRunActive = false;
+            _state.LaserPreviewActive = false;
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
+            _state.Io.LaserOn = false;
             _state.Io.ConveyorMoving = false;
             _state.StatusMessage = "Movimento parado";
         }
@@ -275,12 +281,14 @@ public sealed class SimulatedMotionController : IMotionController
             _state.RunState = MachineRunState.EmergencyStop;
             _state.ServoEnabled = false;
             _state.DryRunActive = false;
+            _state.LaserPreviewActive = false;
             _state.Io.EStopActive = true;
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
             _state.Io.VacuumMasterOn = false;
             _state.Io.ConveyorMoving = false;
             _state.Io.PenDown = false;
+            _state.Io.LaserOn = false;
             _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
         }
         Notify();
@@ -509,6 +517,130 @@ public sealed class SimulatedMotionController : IMotionController
             SyncDoBit(bit, value);
         }
         Notify();
+    }
+
+    public void SetLaser(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive && enabled) return;
+            _state.Io.LaserOn = enabled;
+            if (_profile.Ports.LaserPort > 0)
+                SyncDoBit(_profile.Ports.LaserPort, enabled);
+            _state.StatusMessage = enabled ? "Ponteiro laser ligado" : "Ponteiro laser desligado";
+        }
+        Notify();
+    }
+
+    public async Task<bool> RunLaserFramePreviewAsync(
+        double minX,
+        double minY,
+        double maxX,
+        double maxY,
+        double speedMmPerSec = 120.0,
+        CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected)
+                return false;
+            if (_state.MonitorOnly)
+            {
+                _state.StatusMessage = "Modo Só Leitura activo — desactive para movimentar";
+                return false;
+            }
+        }
+
+        _jobCts?.Cancel();
+        _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var linkedCt = _jobCts.Token;
+
+        double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+        double maxH = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+
+        double x0, y0, x1, y1;
+        lock (_gate)
+        {
+            x0 = Math.Clamp(_state.WorkOriginX + Math.Min(minX, maxX), 0.0, maxW);
+            x1 = Math.Clamp(_state.WorkOriginX + Math.Max(minX, maxX), 0.0, maxW);
+            y0 = Math.Clamp(_state.WorkOriginY + Math.Min(minY, maxY), 0.0, maxH);
+            y1 = Math.Clamp(_state.WorkOriginY + Math.Max(minY, maxY), 0.0, maxH);
+
+            _state.RunState = MachineRunState.Running;
+            _state.LaserPreviewActive = true;
+            _state.DryRunActive = false;
+            _state.Io.SpindleOn = false;
+            _state.Io.SpindleRpm = 0;
+            _state.Io.PenDown = false;
+            _state.Io.LaserOn = true;
+            if (_profile.Ports.LaserPort > 0)
+                SyncDoBit(_profile.Ports.LaserPort, true);
+            _state.Z = 10.0;
+            _state.JobProgress = 0.0;
+            _state.StatusMessage = $"Pré-visualização Laser ({x1 - x0:0} × {y1 - y0:0} mm)...";
+        }
+        Notify();
+
+        var corners = new (double X, double Y)[]
+        {
+            (x0, y0),
+            (x1, y0),
+            (x1, y1),
+            (x0, y1),
+            (x0, y0)
+        };
+
+        try
+        {
+            const int subSteps = 5;
+            int totalSteps = (corners.Length - 1) * subSteps;
+            int stepCounter = 0;
+
+            for (int c = 0; c < corners.Length - 1; c++)
+            {
+                var start = corners[c];
+                var end = corners[c + 1];
+                for (int s = 1; s <= subSteps; s++)
+                {
+                    linkedCt.ThrowIfCancellationRequested();
+                    double t = (double)s / subSteps;
+                    stepCounter++;
+                    lock (_gate)
+                    {
+                        if (_state.Io.EStopActive) return false;
+                        _state.X = start.X + (end.X - start.X) * t;
+                        _state.Y = start.Y + (end.Y - start.Y) * t;
+                        _state.Z = 10.0;
+                        _state.JobProgress = (double)stepCounter / totalSteps;
+                    }
+                    Notify();
+                    await Task.Delay(20, linkedCt);
+                }
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _state.Io.LaserOn = false;
+                if (_profile.Ports.LaserPort > 0)
+                    SyncDoBit(_profile.Ports.LaserPort, false);
+                _state.LaserPreviewActive = false;
+                _state.JobProgress = 0.0;
+                if (_state.RunState == MachineRunState.Running)
+                {
+                    _state.RunState = MachineRunState.Idle;
+                    _state.StatusMessage = "Pré-visualização laser concluída";
+                }
+            }
+            Notify();
+        }
     }
 
     private void SyncDoBit(int oneBasedPort, bool value)
