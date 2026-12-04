@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -14,13 +15,14 @@ using BladeFlow.Core.Models;
 using BladeFlow.Core.Motion;
 using BladeFlow.Core.Planning;
 using BladeFlow.Core.Spindle;
+using BladeFlow.Core.Updates;
 using BladeFlow.Core.Vision;
 
 namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.5.0";
+    public const string AppVersion = "0.6.0";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -45,6 +47,7 @@ public sealed class BridgeDispatcher : IDisposable
     private IMotionController _controller;
     private ICameraService _camera = new SimulatedCameraService { SimulatedShiftX = 1.8, SimulatedShiftY = -1.2 };
     private AlignmentResult? _lastAlignment;
+    private UpdateCheckResult? _lastUpdateCheck;
 
     public BridgeDispatcher(Form ownerForm, Action<string> emitEventJson)
     {
@@ -269,6 +272,10 @@ public sealed class BridgeDispatcher : IDisposable
                 "commissioning.setStep" => UpdateCommissioningStep(p),
                 "commissioning.reset" => ResetCommissioning(),
                 "diagnostics.export" => await ExportDiagnosticsOnUiAsync(),
+                "update.check" => await CheckForUpdateAsync(GetBool(p, "manual")),
+                "update.skip" => SkipUpdateVersion(GetStr(p, "version")),
+                "update.install" => await InstallUpdateAsync(),
+                "update.openReleasePage" => OpenUpdateReleasePage(),
                 _ => throw new InvalidOperationException($"Unknown bridge method: {method}")
             };
 
@@ -356,6 +363,112 @@ public sealed class BridgeDispatcher : IDisposable
         SaveSettings();
         AppendLog($"Checklist de validação reposta para '{_activeProfile.Id}'.");
         return BuildCommissioningSnapshot();
+    }
+
+    private async Task<UpdateCheckResult> CheckForUpdateAsync(bool manual)
+    {
+        var result = await UpdateService.CheckForUpdateAsync(
+            AppVersion,
+            _settings.UpdateRepoOwner,
+            _settings.UpdateRepoName,
+            manual ? null : _settings.SkippedUpdateVersion);
+
+        _lastUpdateCheck = result;
+        if (result.UpdateAvailable)
+            AppendLog($"Actualização disponível no GitHub: v{result.LatestVersion}.");
+        return result;
+    }
+
+    private object SkipUpdateVersion(string version)
+    {
+        string norm = UpdateService.NormalizeVersion(version);
+        _settings.SkippedUpdateVersion = string.IsNullOrWhiteSpace(norm) ? null : norm;
+        SaveSettings();
+        AppendLog($"Actualização v{norm} ignorada pelo utilizador.");
+        return new { skipped = true, version = _settings.SkippedUpdateVersion };
+    }
+
+    private async Task<UpdateInstallResult> InstallUpdateAsync()
+    {
+        var runState = _controller.GetState().RunState;
+        if (runState is MachineRunState.Running or MachineRunState.Homing or MachineRunState.Paused)
+        {
+            throw new InvalidOperationException("Não é possível actualizar enquanto a máquina está em movimento. Pare o trabalho primeiro.");
+        }
+
+        if (_lastUpdateCheck == null || !_lastUpdateCheck.UpdateAvailable || string.IsNullOrWhiteSpace(_lastUpdateCheck.DownloadUrl))
+        {
+            _lastUpdateCheck = await CheckForUpdateAsync(manual: true);
+        }
+
+        if (!_lastUpdateCheck.UpdateAvailable || string.IsNullOrWhiteSpace(_lastUpdateCheck.DownloadUrl))
+        {
+            throw new InvalidOperationException(_lastUpdateCheck.StatusMessage);
+        }
+
+        var progressReporter = new Progress<UpdateDownloadProgress>(prog =>
+        {
+            var payload = JsonSerializer.Serialize(new { eventName = "updateProgress", @event = "updateProgress", data = prog }, JsonOptions);
+            _emitEventJson(payload);
+        });
+
+        string zipPath = await UpdateService.DownloadAndVerifyAsync(
+            _lastUpdateCheck.DownloadUrl,
+            _lastUpdateCheck.LatestVersion,
+            progress: progressReporter);
+
+        string scriptPath = UpdateService.GenerateApplyScript(
+            zipPath,
+            AppContext.BaseDirectory,
+            Environment.ProcessId);
+
+        var applyingPayload = JsonSerializer.Serialize(new
+        {
+            eventName = "updateProgress",
+            @event = "updateProgress",
+            data = new UpdateDownloadProgress
+            {
+                Stage = "applying",
+                Percent = 100,
+                Message = "A fechar para aplicar a actualização..."
+            }
+        }, JsonOptions);
+        _emitEventJson(applyingPayload);
+
+        AppendLog($"A aplicar actualização v{_lastUpdateCheck.LatestVersion} a partir de '{zipPath}'.");
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(350);
+            if (!_ownerForm.IsDisposed)
+                _ownerForm.BeginInvoke(() => Application.Exit());
+        });
+
+        return new UpdateInstallResult
+        {
+            Started = true,
+            Message = "Actualização pronta — a reiniciar o BladeFlow CNC...",
+            StagingZipPath = zipPath,
+            UpdaterScriptPath = scriptPath
+        };
+    }
+
+    private bool OpenUpdateReleasePage()
+    {
+        string url = !string.IsNullOrWhiteSpace(_lastUpdateCheck?.ReleaseUrl)
+            ? _lastUpdateCheck!.ReleaseUrl
+            : $"https://github.com/{_settings.UpdateRepoOwner}/{_settings.UpdateRepoName}/releases";
+
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        return true;
     }
 
     private Task<object> ExportDiagnosticsOnUiAsync()

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BladeFlow.Core.Commissioning;
 using BladeFlow.Core.Spindle;
+using BladeFlow.Core.Updates;
 using BladeFlow.Core.Vision;
 
 namespace BladeFlow.Core.Config;
@@ -32,6 +33,10 @@ public sealed class AppSettings
     public int PreferredSpeedLimitPercent { get; set; } = 10;
     public SpindleConfig Spindle { get; set; } = new();
     public CameraParameters? Camera { get; set; }
+    public string UpdateRepoOwner { get; set; } = UpdateService.DefaultRepoOwner;
+    public string UpdateRepoName { get; set; } = UpdateService.DefaultRepoName;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public string? SkippedUpdateVersion { get; set; }
     public Dictionary<string, ProfileCommissioningRecord> CommissioningByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 

@@ -1,9 +1,12 @@
+param(
+    [string]$Version = '0.6.0'
+)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
 
-$version = '0.5.0'
 $publishStage = Join-Path $env:LOCALAPPDATA "BladeFlowCNC\publish_stage\BladeFlow_v$version"
 $releaseRoot = Join-Path $root 'release'
 $releaseDir = Join-Path $releaseRoot "BladeFlow_v$version"

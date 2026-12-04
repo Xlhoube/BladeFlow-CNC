@@ -8,3 +8,4 @@ src/BladeFlow.App/wwwroot/
 *.user
 *.suo
 release/
+*.lnk

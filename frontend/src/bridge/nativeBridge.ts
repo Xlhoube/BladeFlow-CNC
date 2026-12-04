@@ -11,6 +11,9 @@ import type {
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
+  UpdateCheckResultDto,
+  UpdateInstallResultDto,
+  UpdateProgressDto,
   VectorDocument,
   VectorLayer,
 } from '../types/cnc';
@@ -40,6 +43,7 @@ interface RpcEvent {
 }
 
 type TelemetryListener = (state: ControllerState) => void;
+type UpdateProgressListener = (progress: UpdateProgressDto) => void;
 
 const SAMPLE_PROFILES: MachineProfile[] = [
   {
@@ -275,6 +279,7 @@ function buildMockCutPlan(doc: VectorDocument): CutPlan {
 class NativeBridge {
   private pending = new Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
   private telemetryListeners = new Set<TelemetryListener>();
+  private updateProgressListeners = new Set<UpdateProgressListener>();
   private mockProfiles = [...SAMPLE_PROFILES];
   private mockActiveProfile = SAMPLE_PROFILES[0];
   private mockOrigDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
@@ -354,6 +359,11 @@ class NativeBridge {
           this.telemetryListeners.forEach((cb) => cb(st));
           return;
         }
+        if (msg.event === 'updateProgress') {
+          const prog = msg.data as UpdateProgressDto;
+          this.updateProgressListeners.forEach((cb) => cb(prog));
+          return;
+        }
         if (msg.id && this.pending.has(msg.id)) {
           const entry = this.pending.get(msg.id)!;
           this.pending.delete(msg.id);
@@ -375,6 +385,13 @@ class NativeBridge {
     }
     return () => {
       this.telemetryListeners.delete(cb);
+    };
+  }
+
+  public subscribeUpdateProgress(cb: UpdateProgressListener): () => void {
+    this.updateProgressListeners.add(cb);
+    return () => {
+      this.updateProgressListeners.delete(cb);
     };
   }
 
@@ -545,7 +562,7 @@ class NativeBridge {
     switch (method) {
       case 'app.init':
         return {
-          appVersion: '0.5.0',
+          appVersion: '0.6.0',
           profiles: this.mockProfiles,
           activeProfileId: this.mockActiveProfile.id,
           document: this.mockDoc,
@@ -686,6 +703,32 @@ class NativeBridge {
           summary: `Relatório simulado (${snap.completedCount}/${snap.totalCount} passos validados). Execute no .exe para gravar em disco.`,
         };
       }
+      case 'update.check': {
+        const mockCheck: UpdateCheckResultDto = {
+          updateAvailable: false,
+          currentVersion: '0.6.0',
+          latestVersion: '0.6.0',
+          releaseTitle: 'BladeFlow CNC v0.6.0',
+          releaseNotes: 'A aplicação encontra-se na versão mais recente.',
+          releaseUrl: 'https://github.com/Xlhoube/BladeFlow-CNC/releases',
+          assetSizeBytes: 0,
+          skippedByUser: false,
+          offlineOrError: false,
+          statusMessage: 'A aplicação está actualizada (v0.6.0).',
+        };
+        return mockCheck;
+      }
+      case 'update.skip':
+        return { skipped: true, version: String(params.version || '') };
+      case 'update.install': {
+        const res: UpdateInstallResultDto = {
+          started: false,
+          message: 'Actualização automática disponível apenas na aplicação desktop (.exe).',
+        };
+        return res;
+      }
+      case 'update.openReleasePage':
+        return true;
       case 'spindle.configure':
         this.mockSpindleConfig = { ...this.mockSpindleConfig, ...(params as Partial<SpindleConfig>) };
         return this.mockSpindleConfig;

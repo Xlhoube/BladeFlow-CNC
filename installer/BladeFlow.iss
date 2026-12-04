@@ -1,6 +1,6 @@
-; Inno Setup 6 Script for BladeFlow CNC v0.5.0 (x64)
+; Inno Setup 6 Script for BladeFlow CNC v0.6.0 (x64)
 #define MyAppName "BladeFlow CNC"
-#define MyAppVersion "0.5.0"
+#define MyAppVersion "0.6.0"
 #define MyAppPublisher "BladeFlow CNC"
 #define MyAppExeName "BladeFlow.App.exe"
 
@@ -27,7 +27,7 @@ Name: "portuguese"; MessagesFile: "compiler:Languages\Portuguese.isl"
 Name: "desktopicon"; Description: "Criar ícone no Ambiente de Trabalho"; GroupDescription: "Atalhos adicionais:"; Flags: checkedonce
 
 [Files]
-Source: "..\release\BladeFlow_v0.5.0\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\release\BladeFlow_v{#MyAppVersion}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

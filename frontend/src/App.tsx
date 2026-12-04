@@ -6,6 +6,7 @@ import { BedCanvas } from './components/BedCanvas';
 import { CameraPip } from './components/CameraPip';
 import { RightPanel } from './components/RightPanel';
 import { CommissioningModal } from './components/CommissioningModal';
+import { UpdateModal } from './components/UpdateModal';
 import type {
   AlignmentResultDto,
   CommissioningSnapshotDto,
@@ -16,6 +17,9 @@ import type {
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
+  UpdateCheckResultDto,
+  UpdateInstallResultDto,
+  UpdateProgressDto,
   VectorDocument,
   VectorLayer,
 } from './types/cnc';
@@ -55,6 +59,12 @@ export const App: React.FC = () => {
   const [showCommissioning, setShowCommissioning] = useState(false);
   const [commissioning, setCommissioning] = useState<CommissioningSnapshotDto | null>(null);
   const [diagExportResult, setDiagExportResult] = useState<DiagnosticExportResultDto | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressDto | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [fitSignal, setFitSignal] = useState(0);
 
   const refreshCommissioning = async () => {
@@ -62,8 +72,31 @@ export const App: React.FC = () => {
     if (snap) setCommissioning(snap);
   };
 
+  const checkForUpdates = async (manual: boolean) => {
+    setCheckingUpdates(true);
+    if (manual) setUpdateError(null);
+    try {
+      const res = await bridge.invoke<UpdateCheckResultDto>('update.check', { manual });
+      if (res) {
+        setUpdateInfo(res);
+        if (manual || (res.updateAvailable && !res.skippedByUser)) {
+          setShowUpdateModal(true);
+        }
+      }
+    } catch (err) {
+      if (manual) {
+        setUpdateError(err instanceof Error ? err.message : 'Falha ao verificar actualizações.');
+        setShowUpdateModal(true);
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
   useEffect(() => {
     let unsub: (() => void) | undefined;
+    let unsubUpd: (() => void) | undefined;
+    let autoCheckTimer: number | undefined;
     (async () => {
       const init = await bridge.invoke<{
         appVersion?: string;
@@ -93,8 +126,16 @@ export const App: React.FC = () => {
       if (init.commissioning) setCommissioning(init.commissioning);
 
       unsub = bridge.subscribeTelemetry((st) => setState(st));
+      unsubUpd = bridge.subscribeUpdateProgress((prog) => setUpdateProgress(prog));
+      autoCheckTimer = window.setTimeout(() => {
+        void checkForUpdates(false);
+      }, 1500);
     })();
-    return () => unsub?.();
+    return () => {
+      unsub?.();
+      unsubUpd?.();
+      if (autoCheckTimer !== undefined) window.clearTimeout(autoCheckTimer);
+    };
   }, []);
 
   useEffect(() => {
@@ -278,6 +319,28 @@ export const App: React.FC = () => {
     if (res) setDiagExportResult(res);
   };
 
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ stage: 'downloading', percent: 0, message: 'A iniciar transferência...' });
+    try {
+      const res = await bridge.invoke<UpdateInstallResultDto>('update.install');
+      if (!res?.started) {
+        setUpdateError(res?.message || 'Não foi possível iniciar a actualização.');
+        setInstallingUpdate(false);
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Erro ao instalar actualização.');
+      setInstallingUpdate(false);
+    }
+  };
+
+  const handleSkipUpdateVersion = async (version: string) => {
+    await bridge.invoke('update.skip', { version });
+    if (updateInfo) setUpdateInfo({ ...updateInfo, skippedByUser: true });
+    setShowUpdateModal(false);
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0f17] text-slate-100 overflow-hidden">
       <TopBar
@@ -288,6 +351,8 @@ export const App: React.FC = () => {
         dryRun={jobOptions.dryRun}
         commissioningCount={commissioning?.completedCount ?? 0}
         commissioningTotal={commissioning?.totalCount ?? 8}
+        updateAvailable={Boolean(updateInfo?.updateAvailable)}
+        latestVersion={updateInfo?.latestVersion}
         onSelectProfile={handleSelectProfile}
         onImportTpsFolder={handleImportTpsFolder}
         onImportFile={handleImportFile}
@@ -296,6 +361,10 @@ export const App: React.FC = () => {
         onOpenCommissioning={() => {
           setDiagExportResult(null);
           setShowCommissioning(true);
+        }}
+        onOpenUpdates={() => {
+          setShowUpdateModal(true);
+          void checkForUpdates(true);
         }}
         onStartJob={(simulateOnly) =>
           bridge.invoke('motion.startJob', {
@@ -393,6 +462,22 @@ export const App: React.FC = () => {
           onRefresh={() => void refreshCommissioning()}
           onExportDiagnostics={() => void handleExportDiagnostics()}
           onClose={() => setShowCommissioning(false)}
+        />
+      )}
+
+      {showUpdateModal && (
+        <UpdateModal
+          updateInfo={updateInfo}
+          progress={updateProgress}
+          error={updateError}
+          checking={checkingUpdates}
+          installing={installingUpdate}
+          runState={state.runState}
+          onInstall={() => void handleInstallUpdate()}
+          onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}
+          onCheckAgain={() => void checkForUpdates(true)}
+          onOpenReleasePage={() => void bridge.invoke('update.openReleasePage')}
+          onClose={() => setShowUpdateModal(false)}
         />
       )}
     </div>

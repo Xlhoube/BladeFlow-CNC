@@ -1,4 +1,4 @@
-# Guia de Instalação e Validação Física — BladeFlow CNC (v0.5.0)
+# Guia de Instalação e Validação Física — BladeFlow CNC (v0.6.0)
 
 ## 1. Requisitos do Computador da Máquina CNC
 - **Sistema Operativo:** Windows 10 ou Windows 11 (`64-bit x64`).
@@ -11,12 +11,12 @@
 
 ## 2. Instalação e Modo Portátil
 ### Opção A — Instalação Automática no PC da Máquina
-1. Extrair `BladeFlow_CNC_v0.5.0_win-x64.zip` para uma pasta temporária.
+1. Extrair `BladeFlow_CNC_v0.6.0_win-x64.zip` para uma pasta temporária.
 2. Executar **`Instalar_BladeFlow.bat`** com duplo clique.
 3. O instalador copia os ficheiros para `%LOCALAPPDATA%\Programs\BladeFlowCNC`, verifica WebView2 + DLLs (`gts.dll` e `MvCameraControl.dll`) e cria atalhos no Ambiente de Trabalho e no Menu Iniciar (`BladeFlow CNC`).
 
 ### Opção B — Execução Portátil Directa
-- É possível copiar a pasta `BladeFlow_v0.5.0\` directamente para uma pen USB ou pasta no disco local e abrir `BladeFlow.App.exe` sem instalação.
+- É possível copiar a pasta `BladeFlow_v0.6.0\` directamente para uma pen USB ou pasta no disco local e abrir `BladeFlow.App.exe` sem instalação.
 
 ### Onde são guardadas as definições?
 - Todas as preferências do operador (perfil activo, pastas `TPSParameters` importadas, polaridades E-Stop/ACC2, limite de velocidade preferido, fresa Modbus, parâmetros CCD e progresso do Assistente de Validação por perfil) ficam gravadas em:
@@ -45,3 +45,16 @@ No interior da janela **Validação**, clique em **`Exportar Diagnóstico (.md)`
 - Caminhos detectados de `gts.dll` e `MvCameraControl.dll`;
 - Posições actuais, polaridades de segurança, máscaras hexadecimais `DI/DO/Limites` e registo de eventos recentes;
 - Tabela completa dos 8 passos com notas do operador.
+
+---
+
+## 5. Actualizações Automáticas via GitHub (Popup na Aplicação)
+- Sempre que abre o **BladeFlow CNC**, a aplicação consulta silenciosamente em segundo plano o último lançamento publicado em `https://github.com/Xlhoube/BladeFlow-CNC/releases/latest`.
+- Se o PC da máquina estiver sem internet, a verificação termina sem erros e não bloqueia o arranque nem o trabalho da CNC.
+- Quando existir uma versão mais recente, aparece um **popup automático** com as novidades da versão e três opções:
+  1. **Actualizar Agora:** transfere o pacote `.zip`, valida a integridade do arquivo, fecha a aplicação em segurança, substitui os ficheiros mantendo intactas as definições e as DLLs locais (`gts.dll` / `MvCameraControl.dll`) e reabre automaticamente a nova versão.
+  2. **Mais Tarde:** fecha o aviso para esta sessão (pode voltar a verificar no botão **`Actualizar`** da barra superior).
+  3. **Ignorar esta versão:** memoriza em `settings.json` para não voltar a abrir o popup para essa versão específica.
+- **Intertravamento de Segurança:** A actualização automática é bloqueada se a máquina estiver em `Running`, `Homing` ou `Paused`.
+- **Para publicar futuras versões:** actualize a versão nos projectos, faça commit das alterações e execute no terminal da raiz do projecto:
+  `.\publish-release.ps1 -Version 0.7.0 -Notes "Descrição das novidades"`

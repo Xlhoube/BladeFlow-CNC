@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\BladeFlowCNC')
 )
 
@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  Instalador BladeFlow CNC v0.5.0 (Windows 64-bit)' -ForegroundColor Cyan
+Write-Host '  Instalador BladeFlow CNC v0.6.0 (Windows 64-bit)' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ''
 

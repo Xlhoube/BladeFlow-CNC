@@ -282,3 +282,32 @@ export interface DiagnosticExportResultDto {
   jsonPath?: string | null;
   summary: string;
 }
+
+export interface UpdateCheckResultDto {
+  updateAvailable: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseTitle: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAtUtc?: string | null;
+  assetName?: string | null;
+  downloadUrl?: string | null;
+  assetSizeBytes: number;
+  skippedByUser: boolean;
+  offlineOrError: boolean;
+  statusMessage: string;
+}
+
+export interface UpdateProgressDto {
+  stage: 'downloading' | 'verifying' | 'ready' | 'applying' | 'error' | string;
+  percent: number;
+  message: string;
+}
+
+export interface UpdateInstallResultDto {
+  started: boolean;
+  message: string;
+  stagingZipPath?: string | null;
+  updaterScriptPath?: string | null;
+}

@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Wind,
   ClipboardCheck,
+  Download,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
@@ -22,12 +23,15 @@ interface TopBarProps {
   dryRun: boolean;
   commissioningCount: number;
   commissioningTotal: number;
+  updateAvailable: boolean;
+  latestVersion?: string;
   onSelectProfile: (id: string) => void;
   onImportTpsFolder: () => void;
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
   onToggleDryRun: () => void;
   onOpenCommissioning: () => void;
+  onOpenUpdates: () => void;
   onStartJob: (simulateOnly: boolean) => void;
   onPauseResume: () => void;
   onStop: () => void;
@@ -43,12 +47,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   dryRun,
   commissioningCount,
   commissioningTotal,
+  updateAvailable,
+  latestVersion,
   onSelectProfile,
   onImportTpsFolder,
   onImportFile,
   onModeChange,
   onToggleDryRun,
   onOpenCommissioning,
+  onOpenUpdates,
   onStartJob,
   onPauseResume,
   onStop,
@@ -85,7 +92,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.5.0</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.6.0</div>
           </div>
         </div>
 
@@ -155,6 +162,23 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <FileUp size={14} className="text-cyan-400" />
           <span>Importar</span>
+        </button>
+
+        <button
+          onClick={onOpenUpdates}
+          title={
+            updateAvailable && latestVersion
+              ? `Nova versão v${latestVersion} disponível no GitHub`
+              : 'Verificar actualizações no GitHub'
+          }
+          className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
+            updateAvailable
+              ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200 animate-pulse'
+              : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-300'
+          }`}
+        >
+          <Download size={13} className="text-cyan-400" />
+          <span>{updateAvailable && latestVersion ? `Nova v${latestVersion}` : 'Actualizar'}</span>
         </button>
 
         <button
