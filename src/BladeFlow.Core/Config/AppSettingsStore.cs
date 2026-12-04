@@ -23,10 +23,22 @@ public sealed class ProfileCommissioningRecord
     public Dictionary<string, CommissioningStepRecord> Steps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
+public sealed class CustomMachinePresetRecord
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string FamilyCode { get; set; } = "X9";
+    public double TableWidthMm { get; set; } = 2500.0;
+    public double TableHeightMm { get; set; } = 1600.0;
+}
+
 public sealed class AppSettings
 {
     public string? ActiveProfileId { get; set; }
     public List<string> ImportedTpsFolders { get; set; } = new();
+    public bool TechnicianMode { get; set; } = false;
+    public List<string> ProductionApprovedProfiles { get; set; } = new();
+    public List<CustomMachinePresetRecord> CustomMachinePresets { get; set; } = new();
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = true;
     public bool OutputsActiveLow { get; set; } = true;
@@ -80,6 +92,8 @@ public sealed class AppSettingsStore
                 return new AppSettings();
 
             loaded.ImportedTpsFolders ??= new List<string>();
+            loaded.ProductionApprovedProfiles ??= new List<string>();
+            loaded.CustomMachinePresets ??= new List<CustomMachinePresetRecord>();
             loaded.Spindle ??= new SpindleConfig();
             loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);
             return loaded;

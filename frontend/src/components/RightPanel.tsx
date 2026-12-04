@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Layers,
   Gamepad2,
@@ -35,6 +35,7 @@ interface RightPanelProps {
   state: ControllerState;
   jobOptions: JobExecutionOptions;
   spindleConfig: SpindleConfig;
+  technicianMode: boolean;
   onUpdateLayer: (layer: VectorLayer) => void;
   onReorderLayer: (layerId: string, dir: -1 | 1) => void;
   onApplyMaterial: (materialName: string) => void;
@@ -75,6 +76,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   state,
   jobOptions,
   spindleConfig,
+  technicianMode,
   onUpdateLayer,
   onReorderLayer,
   onApplyMaterial,
@@ -100,6 +102,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [selectedMaterial, setSelectedMaterial] = useState(profile.materials[0]?.name || '');
   const [localSpindle, setLocalSpindle] = useState<SpindleConfig>(spindleConfig);
 
+  useEffect(() => {
+    if (!technicianMode && tab === 'tuning') {
+      setTab('job');
+    }
+  }, [technicianMode, tab]);
+
   const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
 
   const isOutputActive = (bitIndex0: number) => {
@@ -109,8 +117,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   return (
     <aside className="w-[390px] bg-[#111827] border-l border-[#263248] flex flex-col shrink-0">
-      {/* 3 Clear Single-Click Tabs */}
-      <div className="grid grid-cols-3 border-b border-[#263248] bg-[#0e1420]">
+      {/* Clear Single-Click Tabs */}
+      <div className={`grid ${technicianMode ? 'grid-cols-3' : 'grid-cols-2'} border-b border-[#263248] bg-[#0e1420]`}>
         <button
           onClick={() => setTab('job')}
           className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition ${
@@ -133,17 +141,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <Gamepad2 size={14} />
           <span>Controlo Manual</span>
         </button>
-        <button
-          onClick={() => setTab('tuning')}
-          className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition ${
-            tab === 'tuning'
-              ? 'border-emerald-400 text-emerald-300 bg-[#141d2e]'
-              : 'border-transparent text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Sliders size={14} />
-          <span>Afinação & I/O</span>
-        </button>
+        {technicianMode && (
+          <button
+            onClick={() => setTab('tuning')}
+            className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition ${
+              tab === 'tuning'
+                ? 'border-emerald-400 text-emerald-300 bg-[#141d2e]'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sliders size={14} />
+            <span>Afinação & I/O</span>
+          </button>
+        )}
       </div>
 
       {/* Tab Contents */}

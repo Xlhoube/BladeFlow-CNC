@@ -2,6 +2,7 @@ import type {
   AlignmentResultDto,
   CameraFrameDto,
   CameraParametersDto,
+  CatalogFamilyDto,
   CommissioningSnapshotDto,
   CommissioningStepDto,
   CommissioningStepStatus,
@@ -45,11 +46,55 @@ interface RpcEvent {
 type TelemetryListener = (state: ControllerState) => void;
 type UpdateProgressListener = (progress: UpdateProgressDto) => void;
 
+const MOCK_CATALOG: CatalogFamilyDto[] = [
+  {
+    familyCode: 'X9',
+    displayName: 'TPS X9',
+    modelType: 'X9_2516',
+    subtitle: 'Corte Digital Flatbed Industrial',
+    highlights: 'Tripla Cabeça · Router 1.8 kW (60 000 RPM) · 6 Zonas Vácuo · Tapete · AKI · CCD',
+    standardSizes: [
+      { id: 'x9-1612', code: 'X9-1612', label: '1600 × 1200 mm', widthMm: 1600, heightMm: 1200, notes: 'Compacta industrial' },
+      { id: 'x9-2516', code: 'X9-2516', label: '2500 × 1600 mm', widthMm: 2500, heightMm: 1600, notes: 'Formato standard 2.5 × 1.6 m' },
+      { id: 'x9-2525', code: 'X9-2525', label: '2500 × 2500 mm', widthMm: 2500, heightMm: 2500, notes: 'Mesa quadrada ampla' },
+      { id: 'x9-3020', code: 'X9-3020', label: '3000 × 2000 mm', widthMm: 3000, heightMm: 2000, notes: 'Grande formato 3 × 2 m' },
+      { id: 'x9-3225', code: 'X9-3225', label: '3200 × 2500 mm', widthMm: 3200, heightMm: 2500, notes: 'Produção contínua extra-larga' },
+    ],
+  },
+  {
+    familyCode: 'S2',
+    displayName: 'TPS S2 / S2+',
+    modelType: 'S2',
+    subtitle: 'Corte Digital c/ Alimentação Automática',
+    highlights: 'Cabeça Dupla · Alimentador Automático Folha/Rolo · EOT/UCT · CCD',
+    standardSizes: [
+      { id: 's2-4060', code: 'S2+ 4060', label: '600 × 400 mm', widthMm: 600, heightMm: 400, notes: 'Espessura até 10 mm' },
+      { id: 's2-6090', code: 'S2+ 6090', label: '900 × 600 mm', widthMm: 900, heightMm: 600, notes: 'Espessura até 20 mm' },
+      { id: 's2-9062', code: 'S2 9062', label: '900 × 620 mm', widthMm: 900, heightMm: 620, notes: 'Curso estendido 900×620' },
+    ],
+  },
+  {
+    familyCode: 'CZ',
+    displayName: 'TPS CZ',
+    modelType: 'CZ',
+    subtitle: 'Router CNC Multifuncional Híbrida',
+    highlights: 'Spindle Refrigerado a Água 2.2–4.5 kW + Faca Oscilante (EOT/POT) · AKI · CCD · ±0.05 mm',
+    standardSizes: [
+      { id: 'cz-2513', code: 'CZ-2513 (C-2513Z)', label: '2500 × 1300 mm', widthMm: 2500, heightMm: 1300, notes: 'Chapa standard 1.3 × 2.5 m' },
+      { id: 'cz-2516', code: 'CZ-2516 (C-2516Z)', label: '2500 × 1600 mm', widthMm: 2500, heightMm: 1600, notes: 'Formato híbrido 2.5 × 1.6 m' },
+      { id: 'cz-2525', code: 'CZ-2525 (C-2525Z)', label: '2500 × 2500 mm', widthMm: 2500, heightMm: 2500, notes: 'Mesa larga rígidos/espumas' },
+      { id: 'cz-3020', code: 'CZ-3020 (C-3020Z)', label: '3000 × 2000 mm', widthMm: 3000, heightMm: 2000, notes: 'Grande formato 3 × 2 m' },
+    ],
+  },
+];
+
 const SAMPLE_PROFILES: MachineProfile[] = [
   {
     id: 'x9-2516',
-    name: 'TPS X9 2516 (2500×1600)',
+    name: 'TPS X9-2516 (2500×1600)',
     modelType: 'X9_2516',
+    modelFamily: 'X9',
+    isCatalogPreset: true,
     tableWidthMm: 2500,
     tableHeightMm: 1600,
     originPosition: 'RightBottom',
@@ -96,8 +141,10 @@ const SAMPLE_PROFILES: MachineProfile[] = [
   },
   {
     id: 's2-9062',
-    name: 'TPS S2 (900×620)',
+    name: 'TPS S2 9062 (900×620)',
     modelType: 'S2',
+    modelFamily: 'S2',
+    isCatalogPreset: true,
     tableWidthMm: 900,
     tableHeightMm: 620,
     originPosition: 'RightBottom',
@@ -137,6 +184,54 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     ],
     camera: { radiusPt0: 47, threshold0: 80, exposure: 17800, gain: 5, frameRate: 60 },
     heightMapSummary: { enabled: false, countX: 50, countY: 50, sizeX: 740, sizeY: 1100 },
+  },
+  {
+    id: 'cz-2513',
+    name: 'TPS CZ-2513 (C-2513Z) (2500×1300)',
+    modelType: 'CZ',
+    modelFamily: 'CZ',
+    isCatalogPreset: true,
+    tableWidthMm: 2500,
+    tableHeightMm: 1300,
+    originPosition: 'RightBottom',
+    cutterMode: 'TripleHead',
+    autoToolHeightX: 10,
+    autoToolHeightY: -40,
+    largeAngleDeg: 15,
+    features: {
+      airDivision: true,
+      router: true,
+      tapeFunction: false,
+      gcodeFunction: true,
+      cameraEnabled: true,
+    },
+    axes: [
+      { index: 0, name: 'X1', pulseStep: 119.873, maxTravel: 2560, minTravel: 0, homingSpeed: 7, machiningSpeed: 15, manualAcc: 1, manualDec: 0.8 },
+      { index: 1, name: 'Y', pulseStep: 200, maxTravel: 1320, minTravel: 0, homingSpeed: 4, machiningSpeed: 15, manualAcc: 1, manualDec: 0.8 },
+      { index: 2, name: 'Z', pulseStep: 200, maxTravel: 120, minTravel: 0, homingSpeed: 1, machiningSpeed: 2, manualAcc: 1, manualDec: 0.8 },
+      { index: 3, name: 'A (Rot)', pulseStep: 10, maxTravel: 36000, minTravel: -36000, homingSpeed: 5, machiningSpeed: 10, manualAcc: 0.5, manualDec: 0.5 },
+    ],
+    cutters: [
+      { index: 0, currentTool: 0, offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 10, sequence: 3, active: true },
+      { index: 1, currentTool: 6, offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 24, maximalDepth: 20, sequence: 2, active: true },
+      { index: 2, currentTool: 13, offsetToLightX: -65.06, offsetToLightY: 28.94, cuttingSpeed: 18, maximalDepth: 30, sequence: 1, active: true },
+    ],
+    ports: {
+      stopPort: 3,
+      collisionAvoidancePort: 1,
+      vacuumPumpPort: 1,
+      spindlePort: 0,
+      penPort: 16,
+      tapeCutPort: 16,
+      vacuumZonePorts: [6, 7, 8, 9, 10, 11],
+    },
+    materials: [
+      { name: 'Acrílico_5mm', thicknessMm: 5.0, cuttingSpeedMmPerSec: 18, toolIndex: 2, depthAddMm: 0.3 },
+      { name: 'Dibond_ACM_3mm', thicknessMm: 3.0, cuttingSpeedMmPerSec: 22, toolIndex: 2, depthAddMm: 0.2 },
+      { name: 'MDF_12mm', thicknessMm: 12.0, cuttingSpeedMmPerSec: 14, toolIndex: 2, depthAddMm: 0.4 },
+      { name: 'EVA_Espuma_20mm', thicknessMm: 20.0, cuttingSpeedMmPerSec: 28, toolIndex: 1, depthAddMm: 0.5 },
+    ],
+    camera: { radiusPt0: 47, threshold0: 80, exposure: 17800, gain: 5, frameRate: 60 },
   },
 ];
 
@@ -308,6 +403,8 @@ class NativeBridge {
   };
   private mockCommissioningStatus: Record<string, Record<string, { status: CommissioningStepStatus; operatorNote: string; verifiedAtUtc: string | null }>> = {};
   private mockAlignmentDone = false;
+  private mockTechnicianMode = false;
+  private mockProductionReady = new Set<string>();
   private mockState: ControllerState = {
     mode: 'Simulation',
     runState: 'Idle',
@@ -562,9 +659,12 @@ class NativeBridge {
     switch (method) {
       case 'app.init':
         return {
-          appVersion: '0.6.0',
+          appVersion: '0.7.0',
           profiles: this.mockProfiles,
+          catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
+          technicianMode: this.mockTechnicianMode,
+          productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
           state: this.cloneMockState(),
@@ -574,14 +674,77 @@ class NativeBridge {
           mvAvailable: false,
           commissioning: this.buildMockCommissioning(),
         };
+      case 'catalog.get':
+        return MOCK_CATALOG;
+      case 'app.setTechnicianMode':
+        this.mockTechnicianMode = Boolean(params.enabled);
+        return { technicianMode: this.mockTechnicianMode };
+      case 'profile.setProductionReady': {
+        const ready = Boolean(params.ready);
+        if (ready) this.mockProductionReady.add(this.mockActiveProfile.id);
+        else this.mockProductionReady.delete(this.mockActiveProfile.id);
+        this.mockState.monitorOnly = !ready;
+        this.emitMock();
+        return { productionReady: ready, state: this.cloneMockState() };
+      }
+      case 'profile.configureCustom': {
+        const fam = String(params.familyCode || 'X9').toUpperCase();
+        const w = Math.max(200, Math.min(6000, Number(params.widthMm) || 2500));
+        const h = Math.max(200, Math.min(6000, Number(params.heightMm) || 1600));
+        const id = `custom-${fam.toLowerCase()}-${Math.round(w)}x${Math.round(h)}`;
+        const name = String(params.name || '').trim() || `TPS ${fam} Personalizada (${Math.round(w)}×${Math.round(h)})`;
+        const base = this.mockProfiles.find((p) => p.modelFamily === fam) || this.mockProfiles[0];
+        const customProf: MachineProfile = {
+          ...JSON.parse(JSON.stringify(base)),
+          id,
+          name,
+          modelFamily: fam,
+          isCatalogPreset: false,
+          tableWidthMm: w,
+          tableHeightMm: h,
+        };
+        this.mockProfiles = [...this.mockProfiles.filter((p) => p.id !== id), customProf];
+        this.mockActiveProfile = customProf;
+        this.mockState.statusMessage = `Perfil activo: ${customProf.name}`;
+        this.emitMock();
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: customProf,
+          productionReady: this.mockProductionReady.has(customProf.id),
+        };
+      }
       case 'profile.select': {
         const found = this.mockProfiles.find((p) => p.id === params.profileId);
         if (found) {
           this.mockActiveProfile = found;
+          this.mockState.monitorOnly = !this.mockProductionReady.has(found.id);
           this.mockState.statusMessage = `Perfil activo: ${found.name}`;
           this.emitMock();
+        } else {
+          const fam = MOCK_CATALOG.find((f) => f.standardSizes.some((s) => s.id === params.profileId));
+          const sz = fam?.standardSizes.find((s) => s.id === params.profileId);
+          if (fam && sz) {
+            const base = this.mockProfiles.find((p) => p.modelFamily === fam.familyCode) || this.mockProfiles[0];
+            const created: MachineProfile = {
+              ...JSON.parse(JSON.stringify(base)),
+              id: sz.id,
+              name: `TPS ${sz.code} (${sz.widthMm}×${sz.heightMm})`,
+              modelType: fam.modelType,
+              modelFamily: fam.familyCode,
+              isCatalogPreset: true,
+              tableWidthMm: sz.widthMm,
+              tableHeightMm: sz.heightMm,
+            };
+            this.mockProfiles = [...this.mockProfiles, created];
+            this.mockActiveProfile = created;
+            this.mockState.statusMessage = `Perfil activo: ${created.name}`;
+            this.emitMock();
+          }
         }
-        return this.mockActiveProfile;
+        return {
+          activeProfile: this.mockActiveProfile,
+          productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+        };
       }
       case 'file.importContent': {
         const fileName = String(params.fileName || 'trabalho.dxf');

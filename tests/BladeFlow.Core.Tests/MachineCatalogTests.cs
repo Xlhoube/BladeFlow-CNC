@@ -1,0 +1,138 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using BladeFlow.Core.Config;
+using BladeFlow.Core.Models;
+using Xunit;
+
+namespace BladeFlow.Core.Tests;
+
+public class MachineCatalogTests
+{
+    [Fact]
+    public void CatalogContainsAllThreeFamiliesAndStandardSizes()
+    {
+        var families = TpsMachineCatalog.GetFamilies();
+        Assert.Equal(3, families.Count);
+        Assert.Contains(families, f => f.FamilyCode == "X9" && f.ModelType == MachineModelType.X9_2516);
+        Assert.Contains(families, f => f.FamilyCode == "S2" && f.ModelType == MachineModelType.S2);
+        Assert.Contains(families, f => f.FamilyCode == "CZ" && f.ModelType == MachineModelType.CZ);
+
+        var profiles = TpsMachineCatalog.BuildBuiltInProfiles();
+        Assert.Equal(12, profiles.Count);
+
+        var expectedIds = new[]
+        {
+            "x9-1612", "x9-2516", "x9-2525", "x9-3020", "x9-3225",
+            "s2-4060", "s2-6090", "s2-9062",
+            "cz-2513", "cz-2516", "cz-2525", "cz-3020"
+        };
+        foreach (string id in expectedIds)
+        {
+            Assert.Contains(profiles, p => p.Id == id && p.IsCatalogPreset);
+        }
+
+        var cz2513 = profiles.Single(p => p.Id == "cz-2513");
+        Assert.Equal(2500, cz2513.TableWidthMm);
+        Assert.Equal(1300, cz2513.TableHeightMm);
+        Assert.Equal("CZ", cz2513.ModelFamily);
+        Assert.True(cz2513.Features.Router);
+        Assert.NotEmpty(cz2513.Materials);
+    }
+
+    [Fact]
+    public void CreateCustomSizeProfileBuildsValidClampedProfileForAllFamilies()
+    {
+        var x9Custom = TpsMachineCatalog.CreateCustomSizeProfile("X9", 50, 99999);
+        Assert.Equal(200, x9Custom.TableWidthMm);
+        Assert.Equal(6000, x9Custom.TableHeightMm);
+        Assert.Equal("X9", x9Custom.ModelFamily);
+        Assert.False(x9Custom.IsCatalogPreset);
+        Assert.Equal("custom-x9-200x6000", x9Custom.Id);
+
+        var s2Custom = TpsMachineCatalog.CreateCustomSizeProfile("S2", 800, 600, "Minha S2 Especial");
+        Assert.Equal(MachineModelType.S2, s2Custom.ModelType);
+        Assert.Equal("S2", s2Custom.ModelFamily);
+        Assert.Equal("Minha S2 Especial", s2Custom.Name);
+        Assert.Equal(860, s2Custom.Axes.First(a => a.Index == 0).MaxTravel);
+        Assert.Equal(620, s2Custom.Axes.First(a => a.Index == 1).MaxTravel);
+
+        var czCustom = TpsMachineCatalog.CreateCustomSizeProfile("CZ", 3100, 2100);
+        Assert.Equal(MachineModelType.CZ, czCustom.ModelType);
+        Assert.Equal("CZ", czCustom.ModelFamily);
+        Assert.True(czCustom.Features.Router);
+        Assert.NotEmpty(czCustom.Materials);
+    }
+
+    [Fact]
+    public void AutoDetectTpsFoldersFindsOnlyValidEightAxisDirectories()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "BladeFlowDetect_" + Guid.NewGuid().ToString("N"));
+        string validDir = Path.Combine(tempRoot, "ValidTPS");
+        string emptyDir = Path.Combine(tempRoot, "EmptyTPS");
+        string missingDir = Path.Combine(tempRoot, "DoesNotExist");
+
+        try
+        {
+            Directory.CreateDirectory(validDir);
+            Directory.CreateDirectory(emptyDir);
+            File.WriteAllText(Path.Combine(validDir, "EightAxis.ini"), "[UserData]\nm_dTableSizeX=2500\n");
+
+            var found = TpsMachineCatalog.AutoDetectTpsFolders(new[] { validDir, validDir, emptyDir, missingDir });
+            Assert.Contains(Path.GetFullPath(validDir), found, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain(Path.GetFullPath(emptyDir), found, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain(Path.GetFullPath(missingDir), found, StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AppSettingsStorePersistsTechnicianModeProductionApprovalAndCustomPresets()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowCatalogSettings_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings
+            {
+                ActiveProfileId = "cz-2513",
+                TechnicianMode = true,
+                ProductionApprovedProfiles = new List<string> { "cz-2513", "x9-1612" },
+                CustomMachinePresets = new List<CustomMachinePresetRecord>
+                {
+                    new()
+                    {
+                        Id = "custom-cz-2200x1400",
+                        Name = "CZ Cliente 2200×1400",
+                        FamilyCode = "CZ",
+                        TableWidthMm = 2200,
+                        TableHeightMm = 1400
+                    }
+                }
+            };
+
+            store.Save(settings);
+            var loaded = store.Load();
+
+            Assert.True(loaded.TechnicianMode);
+            Assert.Equal("cz-2513", loaded.ActiveProfileId);
+            Assert.Equal(2, loaded.ProductionApprovedProfiles.Count);
+            Assert.Single(loaded.CustomMachinePresets);
+            Assert.Equal("CZ", loaded.CustomMachinePresets[0].FamilyCode);
+            Assert.Equal(2200, loaded.CustomMachinePresets[0].TableWidthMm);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+}

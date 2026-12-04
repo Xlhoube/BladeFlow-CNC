@@ -7,6 +7,7 @@ public enum MachineModelType
 {
     X9_2516,
     S2,
+    CZ,
     Custom
 }
 
@@ -184,4 +185,7 @@ public sealed class MachineProfile
     public CameraConfig Camera { get; set; } = new();
     public HeightMapGrid? HeightMap { get; set; }
     public string SourceFolderPath { get; set; } = string.Empty;
+    public string ModelFamily { get; set; } = string.Empty;
+    public bool IsCatalogPreset { get; set; }
+    public bool IsAutoDetected { get; set; }
 }

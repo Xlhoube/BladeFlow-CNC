@@ -7,8 +7,10 @@ import { CameraPip } from './components/CameraPip';
 import { RightPanel } from './components/RightPanel';
 import { CommissioningModal } from './components/CommissioningModal';
 import { UpdateModal } from './components/UpdateModal';
+import { MachineLibraryModal } from './components/MachineLibraryModal';
 import type {
   AlignmentResultDto,
+  CatalogFamilyDto,
   CommissioningSnapshotDto,
   CommissioningStepStatus,
   ControllerState,
@@ -25,8 +27,13 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
+  const [appVersion, setAppVersion] = useState<string>('0.7.0');
+  const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
+  const [technicianMode, setTechnicianMode] = useState<boolean>(false);
+  const [productionReady, setProductionReady] = useState<boolean>(false);
+  const [showMachineLibrary, setShowMachineLibrary] = useState<boolean>(false);
   const [doc, setDoc] = useState<VectorDocument>(SAMPLE_PACKAGING_DOC);
   const [plan, setPlan] = useState<CutPlan>({
     segments: [],
@@ -101,7 +108,10 @@ export const App: React.FC = () => {
       const init = await bridge.invoke<{
         appVersion?: string;
         profiles: MachineProfile[];
+        catalog?: CatalogFamilyDto[];
         activeProfileId: string;
+        technicianMode?: boolean;
+        productionReady?: boolean;
         document: VectorDocument;
         plan: CutPlan;
         state: ControllerState;
@@ -112,6 +122,10 @@ export const App: React.FC = () => {
         commissioning?: CommissioningSnapshotDto;
       }>('app.init');
 
+      if (init.appVersion) setAppVersion(init.appVersion);
+      if (init.catalog) setCatalog(init.catalog);
+      setTechnicianMode(Boolean(init.technicianMode));
+      setProductionReady(Boolean(init.productionReady));
       setProfiles(init.profiles);
       setActiveProfile(
         init.profiles.find((p) => p.id === init.activeProfileId) || init.profiles[0]
@@ -153,10 +167,59 @@ export const App: React.FC = () => {
   }
 
   const handleSelectProfile = async (id: string) => {
-    const prof = await bridge.invoke<MachineProfile>('profile.select', { profileId: id });
-    if (prof) {
-      setActiveProfile(prof);
+    const res = await bridge.invoke<
+      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean }
+    >('profile.select', { profileId: id });
+    if (!res) return;
+    if ('activeProfile' in res) {
+      setActiveProfile(res.activeProfile);
+      setProductionReady(Boolean(res.productionReady));
+    } else {
+      setActiveProfile(res);
+    }
+    await refreshCommissioning();
+  };
+
+  const handleConfigureCustomMachine = async (
+    familyCode: string,
+    widthMm: number,
+    heightMm: number,
+    name: string
+  ) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      productionReady: boolean;
+    }>('profile.configureCustom', {
+      familyCode,
+      widthMm,
+      heightMm,
+      name,
+    });
+    if (res?.activeProfile) {
+      setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile);
+      setProductionReady(Boolean(res.productionReady));
       await refreshCommissioning();
+    }
+  };
+
+  const handleToggleTechnicianMode = async () => {
+    const next = !technicianMode;
+    const res = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', {
+      enabled: next,
+    });
+    setTechnicianMode(Boolean(res?.technicianMode ?? next));
+  };
+
+  const handleSetProductionReady = async (ready: boolean) => {
+    const res = await bridge.invoke<{ productionReady: boolean; state?: ControllerState }>(
+      'profile.setProductionReady',
+      { ready }
+    );
+    if (res) {
+      setProductionReady(Boolean(res.productionReady));
+      if (res.state) setState(res.state);
     }
   };
 
@@ -344,16 +407,18 @@ export const App: React.FC = () => {
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0f17] text-slate-100 overflow-hidden">
       <TopBar
-        profiles={profiles}
+        appVersion={appVersion}
         activeProfile={activeProfile}
         state={state}
         gtsAvailable={gtsAvailable}
         dryRun={jobOptions.dryRun}
+        technicianMode={technicianMode}
         commissioningCount={commissioning?.completedCount ?? 0}
         commissioningTotal={commissioning?.totalCount ?? 8}
         updateAvailable={Boolean(updateInfo?.updateAvailable)}
         latestVersion={updateInfo?.latestVersion}
-        onSelectProfile={handleSelectProfile}
+        onOpenMachineLibrary={() => setShowMachineLibrary(true)}
+        onToggleTechnicianMode={() => void handleToggleTechnicianMode()}
         onImportTpsFolder={handleImportTpsFolder}
         onImportFile={handleImportFile}
         onModeChange={handleModeChange}
@@ -431,6 +496,7 @@ export const App: React.FC = () => {
           state={state}
           jobOptions={jobOptions}
           spindleConfig={spindleConfig}
+          technicianMode={technicianMode}
           onUpdateLayer={handleUpdateLayer}
           onReorderLayer={handleReorderLayer}
           onApplyMaterial={handleApplyMaterial}
@@ -462,6 +528,21 @@ export const App: React.FC = () => {
           onRefresh={() => void refreshCommissioning()}
           onExportDiagnostics={() => void handleExportDiagnostics()}
           onClose={() => setShowCommissioning(false)}
+        />
+      )}
+
+      {showMachineLibrary && (
+        <MachineLibraryModal
+          catalog={catalog}
+          profiles={profiles}
+          activeProfile={activeProfile}
+          technicianMode={technicianMode}
+          productionReady={productionReady}
+          onSelectProfile={(id) => void handleSelectProfile(id)}
+          onConfigureCustom={handleConfigureCustomMachine}
+          onImportTpsFolder={() => void handleImportTpsFolder()}
+          onSetProductionReady={handleSetProductionReady}
+          onClose={() => setShowMachineLibrary(false)}
         />
       )}
 

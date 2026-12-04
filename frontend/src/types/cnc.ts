@@ -45,10 +45,32 @@ export interface CameraConfig {
   frameRate: number;
 }
 
+export interface CatalogTableSizeDto {
+  id: string;
+  code: string;
+  label: string;
+  widthMm: number;
+  heightMm: number;
+  notes: string;
+}
+
+export interface CatalogFamilyDto {
+  familyCode: string;
+  displayName: string;
+  modelType: 'X9_2516' | 'S2' | 'CZ' | 'Custom';
+  subtitle: string;
+  highlights: string;
+  standardSizes: CatalogTableSizeDto[];
+}
+
 export interface MachineProfile {
   id: string;
   name: string;
-  modelType: 'X9_2516' | 'S2' | 'Custom';
+  modelType: 'X9_2516' | 'S2' | 'CZ' | 'Custom';
+  modelFamily?: string;
+  isCatalogPreset?: boolean;
+  isAutoDetected?: boolean;
+  sourceFolderPath?: string;
   tableWidthMm: number;
   tableHeightMm: number;
   originPosition: string;
@@ -269,7 +291,7 @@ export interface CommissioningStepDto {
 export interface CommissioningSnapshotDto {
   profileId: string;
   profileName: string;
-  modelType: 'X9_2516' | 'S2' | 'Custom';
+  modelType: 'X9_2516' | 'S2' | 'CZ' | 'Custom';
   completedCount: number;
   totalCount: number;
   readyForProduction: boolean;

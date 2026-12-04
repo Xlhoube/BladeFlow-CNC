@@ -4,10 +4,12 @@
 
 # BladeFlow CNC
 
-**BladeFlow CNC** is an open-source, standalone Windows 64-bit desktop CNC studio built with C# (.NET 8 + WebView2) and React/Tailwind CSS to control **TPS X9 2516** and **TPS S2** flatbed cutters via **Googoltech GTS-PCIe** (`gts.dll`) and **Hikvision Industrial CCD** (`MvCameraControl.dll`).
+**BladeFlow CNC** is an open-source, standalone Windows 64-bit desktop CNC studio built with C# (.NET 8 + WebView2) and React/Tailwind CSS to control **TPS X9**, **TPS S2 / S2+**, and **TPS CZ** cutting and routing systems via **Googoltech GTS-PCIe** (`gts.dll`) and **Hikvision Industrial CCD** (`MvCameraControl.dll`).
 
 ## Key Features & Safety Defaults
 
+- **Built-In TPS Machine Library (Standard & Custom Table Sizes):** Includes presets for **TPS X9** (`1600×1200`, `2500×1600`, `2500×2500`, `3000×2000`, `3200×2500`), **TPS S2 / S2+** (`600×400`, `900×600`, `900×620`), and **TPS CZ** (`2500×1300`, `2500×1600`, `2500×2500`, `3000×2000`), plus custom table dimensions (`200–6000 mm`) and automatic startup detection of local `TPSParameters\` folders.
+- **Operator Mode vs. Technician Mode:** Clean day-to-day **Modo Operador** hides commissioning checklists and hardware I/O polarity tuning, while **Modo Técnico** exposes full diagnostics and production sign-off.
 - **Native Motion & Tangential Cutting:** 64-bit `gts.dll` P/Invoke bridge with Look-Ahead interpolation, continuous tangential angle unwrapping, Z-first homing, HeightMap compensation, AKI automatic tool height probing, and optional managed RS-485 Modbus RTU spindle control.
 - **Vision Registration:** Live Hikvision Mono8 CCD feed, sub-pixel circular mark detection, and 2-point / N-point contour alignment solver.
 - **Hardware Safety First:** Defaults to **Monitor-Only** mode on startup, **10% speed cap**, **Dry-Run (`Corte no Ar`)**, and a **20 Hz safety watchdog** with configurable active-low E-Stop/collision polarity.
@@ -34,7 +36,7 @@ Requires **.NET 8 SDK (x64)** and **Node.js 20+** on Windows:
 dotnet test tests\BladeFlow.Core.Tests\BladeFlow.Core.Tests.csproj --verbosity minimal
 
 # Build self-contained win-x64 release package
-.\package.ps1 -Version 0.6.0
+.\package.ps1 -Version 0.7.0
 ```
 
 ## Code Signing Policy

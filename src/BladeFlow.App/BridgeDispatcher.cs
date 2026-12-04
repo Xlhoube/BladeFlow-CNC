@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.6.0";
+    public const string AppVersion = "0.7.0";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -63,7 +63,7 @@ public sealed class BridgeDispatcher : IDisposable
 
         _hardwareSafety = new HardwareSafetyOptions
         {
-            MonitorOnly = true, // Safety invariant: always start in MonitorOnly
+            MonitorOnly = !IsProfileProductionReady(_activeProfile.Id),
             SpeedLimitPercent = _settings.PreferredSpeedLimitPercent,
             EStopActiveLow = _settings.EStopActiveLow,
             CollisionActiveLow = _settings.CollisionActiveLow,
@@ -81,7 +81,14 @@ public sealed class BridgeDispatcher : IDisposable
         _controller.UpdateSafetyOptions(_hardwareSafety);
         _ = _controller.ConnectAsync(_activeProfile);
         _ = ConnectDefaultCameraAsync();
-        AppendLog($"Aplicação iniciada v{AppVersion} com perfil '{_activeProfile.Name}' (Só Leitura activo).");
+        AppendLog($"Aplicação iniciada v{AppVersion} com perfil '{_activeProfile.Name}' ({(_hardwareSafety.MonitorOnly ? "Só Leitura" : "Pronta para Produção")}).");
+    }
+
+    private static string BuildStableFolderId(string folderPath)
+    {
+        string norm = Path.GetFullPath(folderPath.Trim()).TrimEnd('\\', '/').ToUpperInvariant();
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(norm));
+        return "tps-" + Convert.ToHexString(hash[..4]).ToLowerInvariant();
     }
 
     private void LoadSavedTpsFolders()
@@ -97,6 +104,8 @@ public sealed class BridgeDispatcher : IDisposable
                     continue;
 
                 var loaded = TpsParametersParser.LoadFromDirectory(folder);
+                loaded.Id = BuildStableFolderId(folder);
+                loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
                 if (!_profiles.Any(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase)))
                     _profiles.Add(loaded);
             }
@@ -160,27 +169,65 @@ public sealed class BridgeDispatcher : IDisposable
         string baseDir = AppContext.BaseDirectory;
         string? samplesRoot = LocateSamplesRoot(baseDir);
 
-        if (samplesRoot != null)
+        var detectedDirs = TpsMachineCatalog.AutoDetectTpsFolders(new[]
         {
-            string x9Dir = Path.Combine(samplesRoot, "TPSParameters_X9");
-            string s2Dir = Path.Combine(samplesRoot, "TPSParameters_S2");
-            if (Directory.Exists(x9Dir))
-                _profiles.Add(TpsParametersParser.LoadFromDirectory(x9Dir, "TPS X9 2516 (2500×1600)"));
-            if (Directory.Exists(s2Dir))
-                _profiles.Add(TpsParametersParser.LoadFromDirectory(s2Dir, "TPS S2 (900×620)"));
+            Path.Combine(baseDir, "TPSParameters")
+        });
+
+        foreach (string folder in detectedDirs)
+        {
+            try
+            {
+                if (_profiles.Any(p => string.Equals(p.SourceFolderPath, folder, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                var loaded = TpsParametersParser.LoadFromDirectory(folder);
+                loaded.Id = BuildStableFolderId(folder);
+                loaded.IsAutoDetected = true;
+                loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
+                if (!loaded.Name.StartsWith("[Auto]", StringComparison.OrdinalIgnoreCase))
+                    loaded.Name = $"[Auto] {loaded.Name}";
+
+                if (!_profiles.Any(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase)))
+                    _profiles.Add(loaded);
+            }
+            catch
+            {
+                // Ignore malformed local TPSParameters folders
+            }
+        }
+
+        foreach (var preset in TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot))
+        {
+            if (!_profiles.Any(p => string.Equals(p.Id, preset.Id, StringComparison.OrdinalIgnoreCase)))
+                _profiles.Add(preset);
+        }
+
+        foreach (var custom in _settings.CustomMachinePresets)
+        {
+            try
+            {
+                var built = TpsMachineCatalog.CreateCustomSizeProfile(
+                    custom.FamilyCode,
+                    custom.TableWidthMm,
+                    custom.TableHeightMm,
+                    custom.Name,
+                    samplesRoot);
+                if (!string.IsNullOrWhiteSpace(custom.Id))
+                    built.Id = custom.Id;
+
+                if (!_profiles.Any(p => string.Equals(p.Id, built.Id, StringComparison.OrdinalIgnoreCase)))
+                    _profiles.Add(built);
+            }
+            catch
+            {
+                // Ignore invalid saved custom preset entries
+            }
         }
 
         if (_profiles.Count == 0)
         {
-            _profiles.Add(new MachineProfile
-            {
-                Id = "x9-default",
-                Name = "TPS X9 2516 (2500×1600)",
-                ModelType = MachineModelType.X9_2516,
-                TableWidthMm = 2500,
-                TableHeightMm = 1600,
-                CutterMode = CutterMode.TripleHead
-            });
+            _profiles.Add(TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "TPS X9-2516 (2500×1600)", samplesRoot));
         }
     }
 
@@ -231,8 +278,12 @@ public sealed class BridgeDispatcher : IDisposable
             object? result = method switch
             {
                 "app.init" => BuildInitPayload(),
+                "app.setTechnicianMode" => SetTechnicianMode(p),
+                "catalog.get" => TpsMachineCatalog.GetFamilies(),
                 "profile.list" => _profiles.Select(MapProfileDto).ToList(),
                 "profile.select" => await SelectProfileAsync(GetStr(p, "profileId")),
+                "profile.configureCustom" => await ConfigureCustomProfileAsync(p),
+                "profile.setProductionReady" => SetProductionReady(p),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
                 "file.openDialog" => await OpenFileOnUiAsync(),
                 "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
@@ -291,7 +342,10 @@ public sealed class BridgeDispatcher : IDisposable
     {
         appVersion = AppVersion,
         profiles = _profiles.Select(MapProfileDto).ToList(),
+        catalog = TpsMachineCatalog.GetFamilies(),
         activeProfileId = _activeProfile.Id,
+        technicianMode = _settings.TechnicianMode,
+        productionReady = IsProfileProductionReady(_activeProfile.Id),
         document = _document,
         plan = _plan,
         state = _controller.GetState(),
@@ -302,17 +356,132 @@ public sealed class BridgeDispatcher : IDisposable
         commissioning = BuildCommissioningSnapshot()
     };
 
+    private bool IsProfileProductionReady(string profileId)
+    {
+        if (_settings.ProductionApprovedProfiles.Any(id => string.Equals(id, profileId, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        if (_settings.CommissioningByProfile.TryGetValue(profileId, out var rec) &&
+            rec.Steps.Count >= 8 &&
+            rec.Steps.Values.All(s => s.Status == CommissioningStepStatus.Passed))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private object SetTechnicianMode(JsonElement p)
+    {
+        _settings.TechnicianMode = GetBool(p, "enabled");
+        SaveSettings();
+        AppendLog($"Modo alterado para {(_settings.TechnicianMode ? "Técnico" : "Operador")}.");
+        return new { technicianMode = _settings.TechnicianMode };
+    }
+
+    private object SetProductionReady(JsonElement p)
+    {
+        bool ready = GetBool(p, "ready");
+        if (ready)
+        {
+            if (!_settings.ProductionApprovedProfiles.Any(id => string.Equals(id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase)))
+                _settings.ProductionApprovedProfiles.Add(_activeProfile.Id);
+        }
+        else
+        {
+            _settings.ProductionApprovedProfiles.RemoveAll(id => string.Equals(id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _hardwareSafety = new HardwareSafetyOptions
+        {
+            MonitorOnly = !ready,
+            SpeedLimitPercent = _hardwareSafety.SpeedLimitPercent,
+            EStopActiveLow = _hardwareSafety.EStopActiveLow,
+            CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
+            OutputsActiveLow = _hardwareSafety.OutputsActiveLow
+        }.Normalize();
+        _controller.UpdateSafetyOptions(_hardwareSafety);
+        SaveSettings();
+        AppendLog($"Perfil '{_activeProfile.Name}' marcado como {(ready ? "Pronto para Produção" : "Em Validação (Só Leitura)")}.");
+        return new
+        {
+            productionReady = IsProfileProductionReady(_activeProfile.Id),
+            state = _controller.GetState()
+        };
+    }
+
     private async Task<object> SelectProfileAsync(string profileId)
     {
-        var found = _profiles.FirstOrDefault(x => x.Id == profileId) ?? _activeProfile;
+        var found = _profiles.FirstOrDefault(x => string.Equals(x.Id, profileId, StringComparison.OrdinalIgnoreCase)) ?? _activeProfile;
         _activeProfile = found;
         _settings.ActiveProfileId = _activeProfile.Id;
+
+        bool ready = IsProfileProductionReady(_activeProfile.Id);
+        _hardwareSafety = new HardwareSafetyOptions
+        {
+            MonitorOnly = !ready,
+            SpeedLimitPercent = _hardwareSafety.SpeedLimitPercent,
+            EStopActiveLow = _hardwareSafety.EStopActiveLow,
+            CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
+            OutputsActiveLow = _hardwareSafety.OutputsActiveLow
+        }.Normalize();
+        _controller.UpdateSafetyOptions(_hardwareSafety);
+
         SaveSettings();
         await _controller.ConnectAsync(_activeProfile);
         _camera.UpdateParameters(_settings.Camera ?? BuildCameraParamsFromProfile(_activeProfile));
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog($"Perfil alterado para '{_activeProfile.Name}'.");
-        return MapProfileDto(_activeProfile);
+        return new
+        {
+            activeProfile = MapProfileDto(_activeProfile),
+            productionReady = ready
+        };
+    }
+
+    private async Task<object> ConfigureCustomProfileAsync(JsonElement p)
+    {
+        string familyCode = GetStr(p, "familyCode");
+        if (string.IsNullOrWhiteSpace(familyCode))
+            familyCode = string.IsNullOrWhiteSpace(_activeProfile.ModelFamily)
+                ? TpsMachineCatalog.InferFamily(_activeProfile.ModelType)
+                : _activeProfile.ModelFamily;
+
+        double widthMm = GetDouble(p, "widthMm", _activeProfile.TableWidthMm);
+        double heightMm = GetDouble(p, "heightMm", _activeProfile.TableHeightMm);
+        string customName = GetStr(p, "name");
+
+        string? samplesRoot = LocateSamplesRoot(AppContext.BaseDirectory);
+        var profile = TpsMachineCatalog.CreateCustomSizeProfile(
+            familyCode,
+            widthMm,
+            heightMm,
+            string.IsNullOrWhiteSpace(customName) ? null : customName,
+            samplesRoot);
+
+        int existingIdx = _profiles.FindIndex(x => string.Equals(x.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+        if (existingIdx >= 0)
+            _profiles[existingIdx] = profile;
+        else
+            _profiles.Add(profile);
+
+        _settings.CustomMachinePresets.RemoveAll(c => string.Equals(c.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+        _settings.CustomMachinePresets.Add(new CustomMachinePresetRecord
+        {
+            Id = profile.Id,
+            Name = profile.Name,
+            FamilyCode = profile.ModelFamily,
+            TableWidthMm = profile.TableWidthMm,
+            TableHeightMm = profile.TableHeightMm
+        });
+
+        await SelectProfileAsync(profile.Id);
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            productionReady = IsProfileProductionReady(_activeProfile.Id)
+        };
     }
 
     private ProfileCommissioningRecord GetOrCreateCommissioningRecord(string profileId)
@@ -803,7 +972,12 @@ public sealed class BridgeDispatcher : IDisposable
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
                 {
                     var loaded = TpsParametersParser.LoadFromDirectory(dlg.SelectedPath);
-                    if (!_profiles.Any(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase)))
+                    loaded.Id = BuildStableFolderId(dlg.SelectedPath);
+                    loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
+                    int idx = _profiles.FindIndex(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
+                    if (idx >= 0)
+                        _profiles[idx] = loaded;
+                    else
                         _profiles.Add(loaded);
                     _activeProfile = loaded;
                     if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f, dlg.SelectedPath, StringComparison.OrdinalIgnoreCase)))
@@ -1011,6 +1185,10 @@ public sealed class BridgeDispatcher : IDisposable
         p.Id,
         p.Name,
         p.ModelType,
+        modelFamily = string.IsNullOrWhiteSpace(p.ModelFamily) ? TpsMachineCatalog.InferFamily(p.ModelType) : p.ModelFamily,
+        p.IsCatalogPreset,
+        p.IsAutoDetected,
+        p.SourceFolderPath,
         p.TableWidthMm,
         p.TableHeightMm,
         p.OriginPosition,

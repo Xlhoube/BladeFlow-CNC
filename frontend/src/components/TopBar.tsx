@@ -11,20 +11,24 @@ import {
   Wind,
   ClipboardCheck,
   Download,
+  SlidersHorizontal,
+  Wrench,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
 interface TopBarProps {
-  profiles: MachineProfile[];
+  appVersion: string;
   activeProfile: MachineProfile;
   state: ControllerState;
   gtsAvailable: boolean;
   dryRun: boolean;
+  technicianMode: boolean;
   commissioningCount: number;
   commissioningTotal: number;
   updateAvailable: boolean;
   latestVersion?: string;
-  onSelectProfile: (id: string) => void;
+  onOpenMachineLibrary: () => void;
+  onToggleTechnicianMode: () => void;
   onImportTpsFolder: () => void;
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
@@ -39,16 +43,18 @@ interface TopBarProps {
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
-  profiles,
+  appVersion,
   activeProfile,
   state,
   gtsAvailable,
   dryRun,
+  technicianMode,
   commissioningCount,
   commissioningTotal,
   updateAvailable,
   latestVersion,
-  onSelectProfile,
+  onOpenMachineLibrary,
+  onToggleTechnicianMode,
   onImportTpsFolder,
   onImportFile,
   onModeChange,
@@ -93,31 +99,29 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.6.0</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v{appVersion}</div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <select
-            aria-label="Perfil da máquina"
-            value={activeProfile.id}
-            onChange={(e) => onSelectProfile(e.target.value)}
-            className="bg-[#1a2234] border border-[#2d3b55] text-slate-100 text-xs rounded-md px-2 py-1.5 focus:outline-none focus:border-cyan-400"
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
           <button
-            onClick={onImportTpsFolder}
-            title="Importar pasta TPSParameters da máquina"
-            className="flex items-center gap-1 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2 py-1.5 rounded-md transition"
+            onClick={onOpenMachineLibrary}
+            title="Seleccionar modelo TPS (X9, S2, CZ) e tamanho de mesa"
+            className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs px-2.5 py-1.5 rounded-md transition"
           >
-            <FolderOpen size={14} className="text-amber-400" />
-            <span>TPS</span>
+            <SlidersHorizontal size={13} className="text-cyan-400 shrink-0" />
+            <span className="font-medium truncate max-w-[205px]">{activeProfile.name}</span>
           </button>
+          {technicianMode && (
+            <button
+              onClick={onImportTpsFolder}
+              title="Importar pasta TPSParameters da máquina"
+              className="flex items-center gap-1 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2 py-1.5 rounded-md transition"
+            >
+              <FolderOpen size={14} className="text-amber-400" />
+              <span>TPS</span>
+            </button>
+          )}
         </div>
 
         {/* Mode Selector */}
@@ -182,17 +186,36 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>{updateAvailable && latestVersion ? `Nova v${latestVersion}` : 'Actualizar'}</span>
         </button>
 
+        {technicianMode && (
+          <button
+            onClick={onOpenCommissioning}
+            title="Abrir Assistente de Validação Física Progressiva (8 passos)"
+            className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
+              commissioningTotal > 0 && commissioningCount === commissioningTotal
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
+            }`}
+          >
+            <ClipboardCheck size={13} className="text-emerald-400" />
+            <span>Validação ({commissioningCount}/{commissioningTotal || 8})</span>
+          </button>
+        )}
+
         <button
-          onClick={onOpenCommissioning}
-          title="Abrir Assistente de Validação Física Progressiva (8 passos)"
-          className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
-            commissioningTotal > 0 && commissioningCount === commissioningTotal
-              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-              : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
+          onClick={onToggleTechnicianMode}
+          title={
+            technicianMode
+              ? 'Modo Técnico activo (voltar a Modo Operador)'
+              : 'Activar Modo Técnico (afinação, I/O e validação de hardware)'
+          }
+          className={`flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border transition ${
+            technicianMode
+              ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+              : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-400 hover:text-slate-200'
           }`}
         >
-          <ClipboardCheck size={13} className="text-emerald-400" />
-          <span>Validação ({commissioningCount}/{commissioningTotal || 8})</span>
+          <Wrench size={13} />
+          <span>{technicianMode ? 'Técnico' : 'Operador'}</span>
         </button>
 
         <button
