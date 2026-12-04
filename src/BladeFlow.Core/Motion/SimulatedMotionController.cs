@@ -8,7 +8,7 @@ namespace BladeFlow.Core.Motion;
 
 /// <summary>
 /// Real-time virtual CNC motion controller enforcing machine profile soft limits,
-/// E-Stop safety interlocks, vacuum zones, conveyor feed, and animated cut-plan execution.
+/// E-Stop safety interlocks, vacuum zones, conveyor feed, dry-run, and animated cut-plan execution.
 /// </summary>
 public sealed class SimulatedMotionController : IMotionController
 {
@@ -46,6 +46,8 @@ public sealed class SimulatedMotionController : IMotionController
                 EStopActiveLow = _state.EStopActiveLow,
                 OutputsActiveLow = _state.OutputsActiveLow,
                 GtsDllPath = _state.GtsDllPath,
+                CalibratedToolZ = _state.CalibratedToolZ,
+                DryRunActive = _state.DryRunActive,
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
@@ -184,18 +186,10 @@ public sealed class SimulatedMotionController : IMotionController
 
             switch (axis.ToUpperInvariant())
             {
-                case "X":
-                    _state.X = Math.Clamp(_state.X + deltaMm, 0.0, maxX);
-                    break;
-                case "Y":
-                    _state.Y = Math.Clamp(_state.Y + deltaMm, 0.0, maxY);
-                    break;
-                case "Z":
-                    _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 60.0);
-                    break;
-                case "A":
-                    _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0;
-                    break;
+                case "X": _state.X = Math.Clamp(_state.X + deltaMm, 0.0, maxX); break;
+                case "Y": _state.Y = Math.Clamp(_state.Y + deltaMm, 0.0, maxY); break;
+                case "Z": _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 60.0); break;
+                case "A": _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0; break;
             }
             _state.StatusMessage = $"Jog {axis.ToUpperInvariant()} → X:{_state.X:0.0} Y:{_state.Y:0.0} Z:{_state.Z:0.0}";
         }
@@ -246,8 +240,9 @@ public sealed class SimulatedMotionController : IMotionController
         await Task.Delay(120);
         lock (_gate)
         {
+            _state.CalibratedToolZ = -2.5;
             _state.Z = 10.0;
-            _state.StatusMessage = "Altura da ferramenta calibrada (AKI OK)";
+            _state.StatusMessage = $"Altura calibrada (AKI Z = {_state.CalibratedToolZ:0.00} mm)";
         }
         Notify();
         return true;
@@ -261,6 +256,7 @@ public sealed class SimulatedMotionController : IMotionController
         {
             if (_state.RunState != MachineRunState.EmergencyStop && _state.RunState != MachineRunState.Disconnected)
                 _state.RunState = MachineRunState.Idle;
+            _state.DryRunActive = false;
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
             _state.Io.ConveyorMoving = false;
@@ -278,6 +274,7 @@ public sealed class SimulatedMotionController : IMotionController
         {
             _state.RunState = MachineRunState.EmergencyStop;
             _state.ServoEnabled = false;
+            _state.DryRunActive = false;
             _state.Io.EStopActive = true;
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
@@ -368,9 +365,13 @@ public sealed class SimulatedMotionController : IMotionController
         return true;
     }
 
-    public async Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default)
+    public Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default)
+        => ExecutePlanAsync(plan, null, ct);
+
+    public async Task<bool> ExecutePlanAsync(CutPlan plan, JobExecutionOptions? options, CancellationToken ct = default)
     {
         if (plan.Segments.Count == 0) return false;
+        var jobOpts = (options ?? new JobExecutionOptions()).Normalize();
 
         _jobCts?.Cancel();
         _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -382,32 +383,24 @@ public sealed class SimulatedMotionController : IMotionController
             if (_state.RunState == MachineRunState.EmergencyStop || _state.RunState == MachineRunState.Disconnected)
                 return false;
             _state.RunState = MachineRunState.Running;
+            _state.DryRunActive = jobOpts.DryRun;
             _state.ActiveSegmentIndex = 0;
             _state.TotalSegments = plan.Segments.Count;
             _state.JobProgress = 0.0;
-            _state.StatusMessage = "A executar trabalho em simulação...";
+            _state.StatusMessage = jobOpts.DryRun ? "Simulação Corte no Ar (Z seguro)..." : "A executar trabalho em simulação...";
         }
         Notify();
 
         try
         {
-            for (int i = 0; i < plan.Segments.Count; i++)
+            for (int rep = 0; rep < jobOpts.RepeatCount; rep++)
             {
-                linkedCt.ThrowIfCancellationRequested();
-                while (_paused)
+                if (rep > 0 && jobOpts.ConveyorAdvanceMm > 0)
                 {
-                    linkedCt.ThrowIfCancellationRequested();
-                    await Task.Delay(40, linkedCt);
+                    await FeedConveyorAsync(jobOpts.ConveyorAdvanceMm, 40.0, linkedCt);
                 }
 
-                var seg = plan.Segments[i];
-                double dist = Math.Sqrt((seg.X2 - seg.X1) * (seg.X2 - seg.X1) + (seg.Y2 - seg.Y1) * (seg.Y2 - seg.Y1));
-                double speed = Math.Max(20.0, seg.SpeedMmPerSec * (_options.SpeedLimitPercent / 100.0));
-                int steps = seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.Rapid
-                    ? Math.Clamp((int)Math.Ceiling(dist / 35.0), 1, 10)
-                    : 1;
-
-                for (int s = 1; s <= steps; s++)
+                for (int i = 0; i < plan.Segments.Count; i++)
                 {
                     linkedCt.ThrowIfCancellationRequested();
                     while (_paused)
@@ -416,29 +409,47 @@ public sealed class SimulatedMotionController : IMotionController
                         await Task.Delay(40, linkedCt);
                     }
 
-                    double t = (double)s / steps;
-                    lock (_gate)
+                    var seg = plan.Segments[i];
+                    double dist = Math.Sqrt((seg.X2 - seg.X1) * (seg.X2 - seg.X1) + (seg.Y2 - seg.Y1) * (seg.Y2 - seg.Y1));
+                    double speed = Math.Max(20.0, seg.SpeedMmPerSec * (_options.SpeedLimitPercent / 100.0));
+                    int steps = seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.Rapid
+                        ? Math.Clamp((int)Math.Ceiling(dist / 35.0), 1, 10)
+                        : 1;
+
+                    for (int s = 1; s <= steps; s++)
                     {
-                        if (_state.Io.EStopActive) return false;
-                        _state.X = seg.X1 + (seg.X2 - seg.X1) * t;
-                        _state.Y = seg.Y1 + (seg.Y2 - seg.Y1) * t;
-                        _state.Z = seg.Z;
-                        _state.AngleDeg = seg.TangentialAngleDeg;
-                        _state.ActiveSegmentIndex = i;
-                        _state.JobProgress = (double)(i + t) / plan.Segments.Count;
-                        _state.Io.PenDown = seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.ToolDown;
-                        if (seg.Type == MotionSegmentType.SpindleOn) { _state.Io.SpindleOn = true; _state.Io.SpindleRpm = 24000; }
-                        else if (seg.Type == MotionSegmentType.SpindleOff) { _state.Io.SpindleOn = false; _state.Io.SpindleRpm = 0; }
+                        linkedCt.ThrowIfCancellationRequested();
+                        while (_paused)
+                        {
+                            linkedCt.ThrowIfCancellationRequested();
+                            await Task.Delay(40, linkedCt);
+                        }
+
+                        double t = (double)s / steps;
+                        lock (_gate)
+                        {
+                            if (_state.Io.EStopActive) return false;
+                            _state.X = seg.X1 + (seg.X2 - seg.X1) * t;
+                            _state.Y = seg.Y1 + (seg.Y2 - seg.Y1) * t;
+                            _state.Z = jobOpts.DryRun ? 10.0 : seg.Z;
+                            _state.AngleDeg = seg.TangentialAngleDeg;
+                            _state.ActiveSegmentIndex = i;
+                            _state.JobProgress = (rep + (i + t) / plan.Segments.Count) / jobOpts.RepeatCount;
+                            _state.Io.PenDown = !jobOpts.DryRun && (seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.ToolDown);
+                            if (!jobOpts.DryRun && seg.Type == MotionSegmentType.SpindleOn) { _state.Io.SpindleOn = true; _state.Io.SpindleRpm = 24000; }
+                            else if (seg.Type == MotionSegmentType.SpindleOff) { _state.Io.SpindleOn = false; _state.Io.SpindleRpm = 0; }
+                        }
+                        Notify();
+                        if (steps > 1)
+                            await Task.Delay(Math.Clamp((int)(dist / speed / steps * 150), 8, 25), linkedCt);
                     }
-                    Notify();
-                    if (steps > 1)
-                        await Task.Delay(Math.Clamp((int)(dist / speed / steps * 150), 8, 25), linkedCt);
                 }
             }
 
             lock (_gate)
             {
                 _state.RunState = MachineRunState.Idle;
+                _state.DryRunActive = false;
                 _state.JobProgress = 1.0;
                 _state.Z = 10.0;
                 _state.Io.PenDown = false;
@@ -454,6 +465,7 @@ public sealed class SimulatedMotionController : IMotionController
             {
                 if (_state.RunState != MachineRunState.EmergencyStop)
                     _state.RunState = MachineRunState.Idle;
+                _state.DryRunActive = false;
                 _state.Io.PenDown = false;
                 _state.Io.SpindleOn = false;
             }

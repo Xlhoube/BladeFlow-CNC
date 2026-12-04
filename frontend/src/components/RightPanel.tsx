@@ -21,7 +21,9 @@ import type {
   ControllerState,
   CutOperationType,
   CutPlan,
+  JobExecutionOptions,
   MachineProfile,
+  SpindleConfig,
   VectorDocument,
   VectorLayer,
 } from '../types/cnc';
@@ -31,9 +33,13 @@ interface RightPanelProps {
   document: VectorDocument;
   plan: CutPlan;
   state: ControllerState;
+  jobOptions: JobExecutionOptions;
+  spindleConfig: SpindleConfig;
   onUpdateLayer: (layer: VectorLayer) => void;
   onReorderLayer: (layerId: string, dir: -1 | 1) => void;
   onApplyMaterial: (materialName: string) => void;
+  onUpdateJobOptions: (opts: Partial<JobExecutionOptions>) => void;
+  onConfigureSpindle: (cfg: SpindleConfig) => void;
   onHomeAll: () => void;
   onJog: (axis: string, deltaMm: number) => void;
   onSetOrigin: () => void;
@@ -67,9 +73,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   document,
   plan,
   state,
+  jobOptions,
+  spindleConfig,
   onUpdateLayer,
   onReorderLayer,
   onApplyMaterial,
+  onUpdateJobOptions,
+  onConfigureSpindle,
   onHomeAll,
   onJog,
   onSetOrigin,
@@ -88,6 +98,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [conveyorStep, setConveyorStep] = useState(200);
   const [spindleRpm, setSpindleRpm] = useState(24000);
   const [selectedMaterial, setSelectedMaterial] = useState(profile.materials[0]?.name || '');
+  const [localSpindle, setLocalSpindle] = useState<SpindleConfig>(spindleConfig);
 
   const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
 
@@ -166,6 +177,57 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 >
                   Aplicar
                 </button>
+              </div>
+            </div>
+
+            {/* Execution Options (Phase 3) */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-2.5 space-y-2 text-[11px]">
+              <div className="font-semibold uppercase tracking-wider text-slate-400">
+                Opções de Execução
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={jobOptions.dryRun}
+                    onChange={(e) => onUpdateJobOptions({ dryRun: e.target.checked })}
+                    className="accent-amber-400"
+                  />
+                  <span>Corte no Ar (Z Seguro)</span>
+                </label>
+                <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={jobOptions.applyHeightMap}
+                    onChange={(e) => onUpdateJobOptions({ applyHeightMap: e.target.checked })}
+                    className="accent-cyan-400"
+                  />
+                  <span>Compensar HeightMap Z</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-slate-400">
+                  Repetições
+                  <input
+                    type="number"
+                    min={1}
+                    max={999}
+                    value={jobOptions.repeatCount}
+                    onChange={(e) => onUpdateJobOptions({ repeatCount: Math.max(1, Number(e.target.value)) })}
+                    className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                  />
+                </label>
+                <label className="text-slate-400">
+                  Avanço Tapete (mm)
+                  <input
+                    type="number"
+                    min={0}
+                    step={10}
+                    value={jobOptions.conveyorAdvanceMm}
+                    onChange={(e) => onUpdateJobOptions({ conveyorAdvanceMm: Math.max(0, Number(e.target.value)) })}
+                    className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                  />
+                </label>
               </div>
             </div>
 
@@ -572,8 +634,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300">
                 <div>Mesa: <span className="text-white font-mono">{profile.tableWidthMm}×{profile.tableHeightMm} mm</span></div>
                 <div>Modo: <span className="text-white font-mono">{profile.cutterMode}</span></div>
-                <div>Origem: <span className="text-white font-mono">{profile.originPosition}</span></div>
                 <div>Sensor AKI: <span className="text-white font-mono">{profile.autoToolHeightX}, {profile.autoToolHeightY}</span></div>
+                <div>Altura AKI (Z): <span className="text-cyan-300 font-mono">{state.calibratedToolZ.toFixed(2)} mm</span></div>
               </div>
               <div className="pt-1.5 border-t border-[#263248] flex items-center justify-between text-[11px] text-slate-300">
                 <label className="flex items-center gap-1.5 cursor-pointer">
@@ -595,6 +657,59 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <span>Saídas ACC2 Active-Low</span>
                 </label>
               </div>
+            </div>
+
+            {/* Modbus Spindle Config (Phase 3) */}
+            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">Fresa Modbus (RS-485)</span>
+                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={localSpindle.enabled}
+                    onChange={(e) => setLocalSpindle({ ...localSpindle, enabled: e.target.checked })}
+                    className="accent-amber-400"
+                  />
+                  <span>Activar Modbus</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="text-slate-400">
+                  Porta COM
+                  <input
+                    type="text"
+                    value={localSpindle.comPort}
+                    onChange={(e) => setLocalSpindle({ ...localSpindle, comPort: e.target.value })}
+                    className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                  />
+                </label>
+                <label className="text-slate-400">
+                  Baud
+                  <input
+                    type="number"
+                    value={localSpindle.baudRate}
+                    onChange={(e) => setLocalSpindle({ ...localSpindle, baudRate: Number(e.target.value) })}
+                    className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                  />
+                </label>
+                <label className="text-slate-400">
+                  Endereço
+                  <input
+                    type="number"
+                    min={1}
+                    max={247}
+                    value={localSpindle.slaveAddress}
+                    onChange={(e) => setLocalSpindle({ ...localSpindle, slaveAddress: Number(e.target.value) })}
+                    className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                  />
+                </label>
+              </div>
+              <button
+                onClick={() => onConfigureSpindle(localSpindle)}
+                className="w-full bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold py-1.5 rounded transition"
+              >
+                Aplicar Config. Modbus
+              </button>
             </div>
 
             {/* Named Safety & Peripheral LEDs */}
@@ -695,17 +810,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   ))}
                 </tbody>
               </table>
-            </div>
-
-            {/* Cutter Head Offsets */}
-            <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-1.5 text-[11px]">
-              <div className="text-xs font-semibold text-slate-200">Offsets das Cabeças</div>
-              {profile.cutters.map((c) => (
-                <div key={c.index} className="flex justify-between bg-[#0b0f17] px-2 py-1 rounded font-mono text-slate-300">
-                  <span>Cabeça {c.index + 1} (T{c.currentTool})</span>
-                  <span>ΔX {c.offsetToLightX.toFixed(2)} · ΔY {c.offsetToLightY.toFixed(2)}</span>
-                </div>
-              ))}
             </div>
           </>
         )}

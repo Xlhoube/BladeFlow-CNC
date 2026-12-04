@@ -9,6 +9,7 @@ import {
   OctagonAlert,
   RotateCcw,
   ShieldCheck,
+  Wind,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
@@ -17,10 +18,12 @@ interface TopBarProps {
   activeProfile: MachineProfile;
   state: ControllerState;
   gtsAvailable: boolean;
+  dryRun: boolean;
   onSelectProfile: (id: string) => void;
   onImportTpsFolder: () => void;
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
+  onToggleDryRun: () => void;
   onStartJob: (simulateOnly: boolean) => void;
   onPauseResume: () => void;
   onStop: () => void;
@@ -33,10 +36,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeProfile,
   state,
   gtsAvailable,
+  dryRun,
   onSelectProfile,
   onImportTpsFolder,
   onImportFile,
   onModeChange,
+  onToggleDryRun,
   onStartJob,
   onPauseResume,
   onStop,
@@ -64,8 +69,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="h-14 bg-[#111827] border-b border-[#263248] px-3 flex items-center justify-between gap-2 shrink-0">
       {/* Brand + Machine Profile */}
-      <div className="flex items-center gap-2.5">
-        <div className="flex items-center gap-2 pr-2.5 border-r border-[#263248]">
+      <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 pr-2 border-r border-[#263248]">
           <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
             <Cpu size={18} />
           </div>
@@ -73,7 +78,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.2.0</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.3.0</div>
           </div>
         </div>
 
@@ -93,10 +98,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             onClick={onImportTpsFolder}
             title="Importar pasta TPSParameters da máquina"
-            className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2.5 py-1.5 rounded-md transition"
+            className="flex items-center gap-1 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2 py-1.5 rounded-md transition"
           >
             <FolderOpen size={14} className="text-amber-400" />
-            <span>TPSParameters</span>
+            <span>TPS</span>
           </button>
         </div>
 
@@ -126,7 +131,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <ShieldCheck size={12} />
-            <span>Máquina Real (GTS)</span>
+            <span>Máquina Real</span>
           </button>
         </div>
 
@@ -136,7 +141,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Job & Safety Controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         <button
           onClick={onImportFile}
           className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
@@ -146,20 +151,33 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         <button
+          onClick={onToggleDryRun}
+          title="Executar trajectória com Z elevado (+10 mm) e fresa desligada"
+          className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
+            dryRun
+              ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+              : 'bg-[#1a2234] border-[#2d3b55] text-slate-300 hover:text-white'
+          }`}
+        >
+          <Wind size={13} />
+          <span>Corte no Ar</span>
+        </button>
+
+        <button
           onClick={() => onStartJob(true)}
           disabled={isRunning || isEStop}
-          className="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition"
+          className="flex items-center gap-1 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
         >
-          <Play size={14} />
+          <Play size={13} />
           <span>Simular</span>
         </button>
 
         <button
           onClick={() => onStartJob(false)}
           disabled={isRunning || isEStop}
-          className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition"
+          className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
         >
-          <Play size={14} />
+          <Play size={13} />
           <span>Cortar</span>
         </button>
 
@@ -167,16 +185,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <>
             <button
               onClick={onPauseResume}
-              className="flex items-center gap-1 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
+              className="flex items-center gap-1 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold px-2 py-1.5 rounded-md transition"
             >
-              <Pause size={14} />
+              <Pause size={13} />
               <span>{isPaused ? 'Retomar' : 'Pausar'}</span>
             </button>
             <button
               onClick={onStop}
-              className="flex items-center gap-1 bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
+              className="flex items-center gap-1 bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold px-2 py-1.5 rounded-md transition"
             >
-              <Square size={14} />
+              <Square size={13} />
               <span>Parar</span>
             </button>
           </>
@@ -193,10 +211,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         ) : (
           <button
             onClick={onEStop}
-            className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-3 py-1.5 rounded-md shadow-lg shadow-red-950/50 border border-red-400/50 transition"
+            className="flex items-center gap-1 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-3 py-1.5 rounded-md shadow-lg shadow-red-950/50 border border-red-400/50 transition"
           >
-            <OctagonAlert size={15} />
-            <span>PARAGEM (E-STOP)</span>
+            <OctagonAlert size={14} />
+            <span>E-STOP</span>
           </button>
         )}
       </div>

@@ -6,7 +6,7 @@ using BladeFlow.Core.Models;
 namespace BladeFlow.Core.Planning;
 
 /// <summary>
-/// Generates an ordered, tangential-aware CNC cut plan from a VectorDocument and MachineProfile.
+/// Generates an ordered, continuous tangential-aware CNC cut plan from a VectorDocument and MachineProfile.
 /// </summary>
 public static class ToolpathPlanner
 {
@@ -22,6 +22,7 @@ public static class ToolpathPlanner
         double rapidSpeed = Math.Max(40.0, profile.Axes.FirstOrDefault()?.MachiningSpeed * 5 ?? 120.0);
         double largeAngleThreshold = profile.LargeAngleDeg > 0 ? profile.LargeAngleDeg : 15.0;
         double safeZ = 10.0;
+        double currentAngle = 0.0;
 
         foreach (var layer in activeLayers)
         {
@@ -35,6 +36,7 @@ public static class ToolpathPlanner
                 {
                     Type = MotionSegmentType.SpindleOn,
                     X1 = curX, Y1 = curY, X2 = curX, Y2 = curY, Z = safeZ,
+                    TangentialAngleDeg = currentAngle,
                     SpeedMmPerSec = speed,
                     LayerId = layer.Id,
                     Operation = layer.Operation
@@ -54,7 +56,8 @@ public static class ToolpathPlanner
                 {
                     double passDepth = -(totalDepth * pass / passes);
                     var start = pts[0];
-                    double startAngle = ComputeAngleDeg(pts[0], pts[1]);
+                    double rawStartAngle = ComputeAngleDeg(pts[0], pts[1]);
+                    double startAngle = UnwrapAngleDeg(currentAngle, rawStartAngle);
 
                     double rapidDist = Hypot(start.X - curX, start.Y - curY);
                     if (rapidDist > 1e-4)
@@ -92,7 +95,7 @@ public static class ToolpathPlanner
                         PassIndex = pass
                     });
 
-                    double? prevAngle = startAngle;
+                    double prevAngle = startAngle;
 
                     for (int i = 0; i < pts.Count - 1; i++)
                     {
@@ -101,8 +104,9 @@ public static class ToolpathPlanner
                         double segLen = Hypot(p2.X - p1.X, p2.Y - p1.Y);
                         if (segLen < 1e-5) continue;
 
-                        double angle = ComputeAngleDeg(p1, p2);
-                        double deltaAngle = prevAngle.HasValue ? AngularDifferenceDeg(prevAngle.Value, angle) : 0.0;
+                        double rawAngle = ComputeAngleDeg(p1, p2);
+                        double angle = UnwrapAngleDeg(prevAngle, rawAngle);
+                        double deltaAngle = AngularDifferenceDeg(prevAngle, angle);
 
                         if (i > 0 && IsTangentialTool(layer.Operation) && deltaAngle > largeAngleThreshold)
                         {
@@ -158,6 +162,7 @@ public static class ToolpathPlanner
                         prevAngle = angle;
                     }
 
+                    currentAngle = prevAngle;
                     var endPt = pts[^1];
                     plan.Segments.Add(new MotionSegment
                     {
@@ -165,7 +170,7 @@ public static class ToolpathPlanner
                         X1 = endPt.X, Y1 = endPt.Y,
                         X2 = endPt.X, Y2 = endPt.Y,
                         Z = safeZ,
-                        TangentialAngleDeg = prevAngle ?? startAngle,
+                        TangentialAngleDeg = currentAngle,
                         SpeedMmPerSec = speed,
                         LayerId = layer.Id,
                         Operation = layer.Operation,
@@ -184,6 +189,7 @@ public static class ToolpathPlanner
                 {
                     Type = MotionSegmentType.SpindleOff,
                     X1 = curX, Y1 = curY, X2 = curX, Y2 = curY, Z = safeZ,
+                    TangentialAngleDeg = currentAngle,
                     SpeedMmPerSec = speed,
                     LayerId = layer.Id,
                     Operation = layer.Operation
@@ -267,6 +273,15 @@ public static class ToolpathPlanner
     {
         double deg = Math.Atan2(to.Y - from.Y, to.X - from.X) * 180.0 / Math.PI;
         return (deg % 360.0 + 360.0) % 360.0;
+    }
+
+    /// <summary>
+    /// Unwraps nextWrappedDeg relative to previousDeg so the knife rotates along the shortest arc (max +-180 deg).
+    /// </summary>
+    public static double UnwrapAngleDeg(double previousDeg, double nextWrappedDeg)
+    {
+        double delta = ((nextWrappedDeg - previousDeg) % 360.0 + 540.0) % 360.0 - 180.0;
+        return previousDeg + delta;
     }
 
     public static double AngularDifferenceDeg(double a, double b)

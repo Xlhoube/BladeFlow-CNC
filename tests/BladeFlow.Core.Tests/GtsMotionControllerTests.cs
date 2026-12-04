@@ -26,6 +26,10 @@ internal sealed class MockGtsApi : IGtsApi
     public readonly int[] TargetPos = new int[9];
     public readonly double[] TargetVel = new double[9];
     public readonly List<short> HomedOrder = new();
+    public readonly List<(int X, int Y, int Z, double Vel)> LnXyzCalls = new();
+    public bool CrdInitialized { get; private set; }
+    public int CrdStarts { get; private set; }
+    public Action<MockGtsApi, short>? OnAxisUpdated { get; set; }
 
     public short SetCardNo(short cardNo) { CardNo = cardNo; return 0; }
     public short Open(short channel = 0, short param = 1) { IsOpen = true; return 0; }
@@ -55,10 +59,13 @@ internal sealed class MockGtsApi : IGtsApi
     public short SetPos(short profile, int pos) { TargetPos[profile] = pos; return 0; }
     public short Update(int mask)
     {
-        for (int ax = 1; ax <= 8; ax++)
+        for (short ax = 1; ax <= 8; ax++)
         {
             if ((mask & (1 << (ax - 1))) != 0)
+            {
                 PrfPos[ax] = TargetPos[ax];
+                OnAxisUpdated?.Invoke(this, ax);
+            }
         }
         return 0;
     }
@@ -91,15 +98,37 @@ internal sealed class MockGtsApi : IGtsApi
         else DoGpoMask &= ~bit;
         return 0;
     }
+
+    public short SetCrdPrm(short crd, ref GtsNativeBridge.TCrdPrm crdPrm) { CrdInitialized = crdPrm.Dimension == 3; return 0; }
+    public short CrdClear(short crd, short fifo = 0) => 0;
+    public short CrdSpace(short crd, out int space, short fifo = 0) { space = 128; return 0; }
+    public short InitLookAhead(short crd, short fifo, double t, double accMax, short n) => 0;
+    public short CrdDataFlush(short crd, short fifo = 0) => 0;
+    public short LnXY(short crd, int x, int y, double synVel, double synAcc, double velEnd = 0, short fifo = 0)
+        => LnXYZ(crd, x, y, (int)PrfPos[3], synVel, synAcc, velEnd, fifo);
+    public short LnXYZ(short crd, int x, int y, int z, double synVel, double synAcc, double velEnd = 0, short fifo = 0)
+    {
+        LnXyzCalls.Add((x, y, z, synVel));
+        PrfPos[1] = x;
+        PrfPos[2] = y;
+        PrfPos[3] = z;
+        return 0;
+    }
+    public short BufIO(short crd, ushort doType, ushort doMask, ushort doValue, short fifo = 0) => 0;
+    public short BufDelay(short crd, ushort delayMs, short fifo = 0) => 0;
+    public short CrdStart(short mask, short option = 0) { CrdStarts++; return 0; }
+    public short CrdStatus(short crd, out short run, out int segment, short fifo = 0) { run = 0; segment = 0; return 0; }
 }
 
 public class GtsMotionControllerTests
 {
-    private static MachineProfile CreateProfile() => new()
+    internal static MachineProfile CreateProfile() => new()
     {
         Name = "TPS X9 2516",
         TableWidthMm = 2500,
         TableHeightMm = 1600,
+        AutoToolHeightX = 10,
+        AutoToolHeightY = -40,
         Axes = new List<AxisConfig>
         {
             new() { Index = 0, Name = "X1", PulseStep = 120.0, DirFlag = 1, HomeDir = 1, HomingSpeed = 7, ManualAcc = 1, ManualDec = 0.8 },
@@ -118,6 +147,7 @@ public class GtsMotionControllerTests
             VacuumPumpPort = 1,        // DO 1
             SpindlePort = 5,           // DO 5
             PenPort = 16,              // DO 16
+            AutoHeightPort = 8,        // Bit 7
             VacuumZonePorts = new List<int> { 6, 7 }
         }
     };
@@ -149,7 +179,6 @@ public class GtsMotionControllerTests
         Assert.True(ctrl.SetServoEnabled(true));
         Assert.True(mock.Servos[1]);
 
-        // Move X by +10 mm at 100 mm/s -> 10% cap => 10 mm/s = 1200 pulses/s = 1.2 pulses/ms, target = 1200 pulses
         Assert.True(await ctrl.JogAsync("X", 10.0, 100.0));
         Assert.Equal(1200, mock.TargetPos[1]);
         Assert.Equal(1.2, mock.TargetVel[1], 3);
@@ -196,10 +225,9 @@ public class GtsMotionControllerTests
         });
         await ctrl.ConnectAsync(CreateProfile());
         ctrl.SetServoEnabled(true);
-        ctrl.SetVacuumMaster(true); // Active-low -> bit 0 cleared (0)
+        ctrl.SetVacuumMaster(true);
         Assert.Equal(0, mock.DoGpoMask & 1);
 
-        // Drop StopPort (DI 3 = bit 2) low to simulate NC E-Stop press
         mock.DiGpiMask &= ~(1 << 2);
         ctrl.PollHardwareOnce();
 
@@ -209,7 +237,6 @@ public class GtsMotionControllerTests
         Assert.False(st.ServoEnabled);
         Assert.False(mock.Servos[1]);
         Assert.True(mock.StopCalls > 0);
-        // Active-low vacuum output must be forced high (OFF)
         Assert.Equal(1, mock.DoGpoMask & 1);
     }
 
@@ -248,10 +275,10 @@ public class GtsMotionControllerTests
         await ctrl.ConnectAsync(CreateProfile());
         ctrl.SetServoEnabled(true);
 
-        ctrl.SetVacuumZone(0, true); // Port 6 -> bit 5 -> active-low sets 0
+        ctrl.SetVacuumZone(0, true);
         Assert.Equal(0, mock.DoGpoMask & (1 << 5));
 
-        ctrl.SetSpindle(true, 24000); // Port 5 -> bit 4 -> active-low sets 0
+        ctrl.SetSpindle(true, 24000);
         Assert.Equal(0, mock.DoGpoMask & (1 << 4));
         Assert.Equal(24000, ctrl.GetState().Io.SpindleRpm);
 

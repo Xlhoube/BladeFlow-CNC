@@ -12,6 +12,7 @@ using BladeFlow.Core.Importers;
 using BladeFlow.Core.Models;
 using BladeFlow.Core.Motion;
 using BladeFlow.Core.Planning;
+using BladeFlow.Core.Spindle;
 
 namespace BladeFlow.App;
 
@@ -31,6 +32,8 @@ public sealed class BridgeDispatcher : IDisposable
     private VectorDocument _document;
     private CutPlan _plan;
     private HardwareSafetyOptions _hardwareSafety = new();
+    private JobExecutionOptions _jobOptions = new();
+    private readonly ModbusSpindleController _spindleController = new();
     private IMotionController _controller;
 
     public BridgeDispatcher(Form ownerForm, Action<string> emitEventJson)
@@ -41,7 +44,7 @@ public sealed class BridgeDispatcher : IDisposable
         LoadDefaultProfiles();
         _activeProfile = _profiles[0];
         _document = LoadInitialDocument();
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
 
         _controller = new SimulatedMotionController();
         _controller.StateChanged += OnControllerStateChanged;
@@ -139,6 +142,8 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.setSafetyOptions" => ApplySafetyOptions(p),
                 "motion.setOutputBit" => CallVoid(() => _controller.SetDigitalOutput(GetInt(p, "bit"), GetBool(p, "enabled"))),
                 "hardware.diagnostics" => GetHardwareDiagnostics(),
+                "spindle.configure" => ConfigureSpindle(p),
+                "job.setOptions" => UpdateJobOptions(p),
                 "motion.home" => await _controller.HomeAllAsync(),
                 "motion.jog" => await _controller.JogAsync(GetStr(p, "axis"), GetDouble(p, "deltaMm"), 30.0),
                 "motion.setOrigin" => await SetOriginAsync(),
@@ -146,7 +151,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.vacuum" => SetVacuum(p),
                 "motion.spindle" => SetSpindle(p),
                 "motion.conveyor" => await _controller.FeedConveyorAsync(GetDouble(p, "distanceMm"), 40.0),
-                "motion.startJob" => StartJob(),
+                "motion.startJob" => StartJob(p),
                 "motion.pause" => CallVoid(() => _controller.Pause()),
                 "motion.resume" => CallVoid(() => _controller.Resume()),
                 "motion.stop" => await StopJobAsync(),
@@ -171,6 +176,8 @@ public sealed class BridgeDispatcher : IDisposable
         document = _document,
         plan = _plan,
         state = _controller.GetState(),
+        jobOptions = _jobOptions,
+        spindleConfig = _spindleController.Config,
         gtsAvailable = GtsNativeBridge.IsGtsDllAvailable(_activeProfile.SourceFolderPath)
     };
 
@@ -179,7 +186,7 @@ public sealed class BridgeDispatcher : IDisposable
         var found = _profiles.FirstOrDefault(x => x.Id == profileId) ?? _activeProfile;
         _activeProfile = found;
         await _controller.ConnectAsync(_activeProfile);
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return MapProfileDto(_activeProfile);
     }
 
@@ -196,7 +203,7 @@ public sealed class BridgeDispatcher : IDisposable
             if (!nativeApi.EnsureLoaded(out dllPath))
                 throw new InvalidOperationException("Falha ao carregar gts.dll (verifique se a versão é 64-bit x64).");
 
-            var nextCtrl = new GtsMotionController(nativeApi, _hardwareSafety, dllPath);
+            var nextCtrl = new GtsMotionController(nativeApi, _hardwareSafety, dllPath, _spindleController);
             bool opened = await nextCtrl.ConnectAsync(_activeProfile);
             if (!opened)
             {
@@ -246,6 +253,34 @@ public sealed class BridgeDispatcher : IDisposable
         return _controller.GetState();
     }
 
+    private SpindleConfig ConfigureSpindle(JsonElement p)
+    {
+        var cfg = new SpindleConfig
+        {
+            Enabled = p.TryGetProperty("enabled", out var en) && en.GetBoolean(),
+            ComPort = GetStr(p, "comPort") is { Length: > 0 } cp ? cp : _spindleController.Config.ComPort,
+            BaudRate = GetInt(p, "baudRate", _spindleController.Config.BaudRate),
+            SlaveAddress = (byte)Math.Clamp(GetInt(p, "slaveAddress", _spindleController.Config.SlaveAddress), 1, 247),
+            MaxRpm = GetInt(p, "maxRpm", _spindleController.Config.MaxRpm)
+        };
+        _spindleController.Configure(cfg);
+        return _spindleController.Config;
+    }
+
+    private object UpdateJobOptions(JsonElement p)
+    {
+        _jobOptions = new JobExecutionOptions
+        {
+            DryRun = p.TryGetProperty("dryRun", out var dr) ? dr.GetBoolean() : _jobOptions.DryRun,
+            ApplyHeightMap = p.TryGetProperty("applyHeightMap", out var hm) ? hm.GetBoolean() : _jobOptions.ApplyHeightMap,
+            RepeatCount = GetInt(p, "repeatCount", _jobOptions.RepeatCount),
+            ConveyorAdvanceMm = p.TryGetProperty("conveyorAdvanceMm", out var ca) && ca.TryGetDouble(out double d) ? d : _jobOptions.ConveyorAdvanceMm
+        }.Normalize();
+
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        return new { jobOptions = _jobOptions, plan = _plan };
+    }
+
     private object GetHardwareDiagnostics()
     {
         string? dllPath = GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath);
@@ -256,7 +291,8 @@ public sealed class BridgeDispatcher : IDisposable
             gtsDllPath = dllPath,
             cardConnected = st.Mode == ControllerMode.GtsHardware && st.RunState != MachineRunState.Disconnected,
             mode = st.Mode,
-            safetyOptions = _hardwareSafety
+            safetyOptions = _hardwareSafety,
+            spindleConfig = _spindleController.Config
         };
     }
 
@@ -278,7 +314,7 @@ public sealed class BridgeDispatcher : IDisposable
                     _profiles.Add(loaded);
                     _activeProfile = loaded;
                     await _controller.ConnectAsync(_activeProfile);
-                    _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+                    _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new
                     {
                         profiles = _profiles.Select(MapProfileDto).ToList(),
@@ -313,7 +349,7 @@ public sealed class BridgeDispatcher : IDisposable
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
                 {
                     _document = FileImporterRegistry.ImportFile(dlg.FileName);
-                    _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+                    _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new { document = _document, plan = _plan });
                 }
                 else
@@ -334,7 +370,7 @@ public sealed class BridgeDispatcher : IDisposable
         byte[] bytes = Convert.FromBase64String(contentBase64);
         using var ms = new MemoryStream(bytes);
         _document = FileImporterRegistry.ImportStream(ms, fileName);
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
 
@@ -346,7 +382,7 @@ public sealed class BridgeDispatcher : IDisposable
             int idx = _document.Layers.FindIndex(l => l.Id == updated.Id);
             if (idx >= 0) _document.Layers[idx] = updated;
         }
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
 
@@ -361,7 +397,7 @@ public sealed class BridgeDispatcher : IDisposable
             for (int i = 0; i < sorted.Count; i++) sorted[i].Order = i;
             _document.Layers = sorted;
         }
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
 
@@ -376,7 +412,7 @@ public sealed class BridgeDispatcher : IDisposable
                 layer.DepthMm = Math.Max(0.2, mat.ThicknessMm);
             }
         }
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
 
@@ -397,13 +433,13 @@ public sealed class BridgeDispatcher : IDisposable
                     GetDouble(p, "gapY", 10));
                 break;
         }
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
 
     private CutPlan RebuildPlan()
     {
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return _plan;
     }
 
@@ -428,10 +464,19 @@ public sealed class BridgeDispatcher : IDisposable
         return true;
     }
 
-    private bool StartJob()
+    private bool StartJob(JsonElement p)
     {
-        _plan = ToolpathPlanner.Generate(_document, _activeProfile);
-        _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, CancellationToken.None));
+        var opts = new JobExecutionOptions
+        {
+            DryRun = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("dryRun", out var dr) ? dr.GetBoolean() : _jobOptions.DryRun,
+            ApplyHeightMap = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("applyHeightMap", out var hm) ? hm.GetBoolean() : _jobOptions.ApplyHeightMap,
+            RepeatCount = p.ValueKind == JsonValueKind.Object ? GetInt(p, "repeatCount", _jobOptions.RepeatCount) : _jobOptions.RepeatCount,
+            ConveyorAdvanceMm = p.ValueKind == JsonValueKind.Object ? GetDouble(p, "conveyorAdvanceMm", _jobOptions.ConveyorAdvanceMm) : _jobOptions.ConveyorAdvanceMm
+        }.Normalize();
+
+        _jobOptions = opts;
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, opts.ApplyHeightMap);
+        _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, opts, CancellationToken.None));
         return true;
     }
 
@@ -499,5 +544,6 @@ public sealed class BridgeDispatcher : IDisposable
     {
         _controller.StateChanged -= OnControllerStateChanged;
         _controller.Dispose();
+        _spindleController.Dispose();
     }
 }

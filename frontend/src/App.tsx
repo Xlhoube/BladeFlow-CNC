@@ -8,7 +8,9 @@ import { RightPanel } from './components/RightPanel';
 import type {
   ControllerState,
   CutPlan,
+  JobExecutionOptions,
   MachineProfile,
+  SpindleConfig,
   VectorDocument,
   VectorLayer,
 } from './types/cnc';
@@ -26,6 +28,19 @@ export const App: React.FC = () => {
   });
   const [state, setState] = useState<ControllerState | null>(null);
   const [gtsAvailable, setGtsAvailable] = useState(false);
+  const [jobOptions, setJobOptions] = useState<JobExecutionOptions>({
+    dryRun: false,
+    applyHeightMap: false,
+    repeatCount: 1,
+    conveyorAdvanceMm: 0,
+  });
+  const [spindleConfig, setSpindleConfig] = useState<SpindleConfig>({
+    enabled: false,
+    comPort: 'COM3',
+    baudRate: 9600,
+    slaveAddress: 1,
+    maxRpm: 60000,
+  });
 
   const [showToolpath, setShowToolpath] = useState(true);
   const [showVacuumZones, setShowVacuumZones] = useState(true);
@@ -41,6 +56,8 @@ export const App: React.FC = () => {
         document: VectorDocument;
         plan: CutPlan;
         state: ControllerState;
+        jobOptions?: JobExecutionOptions;
+        spindleConfig?: SpindleConfig;
         gtsAvailable: boolean;
       }>('app.init');
 
@@ -51,6 +68,8 @@ export const App: React.FC = () => {
       setDoc(init.document);
       setPlan(init.plan);
       setState(init.state);
+      if (init.jobOptions) setJobOptions(init.jobOptions);
+      if (init.spindleConfig) setSpindleConfig(init.spindleConfig);
       setGtsAvailable(init.gtsAvailable);
 
       unsub = bridge.subscribeTelemetry((st) => setState(st));
@@ -154,6 +173,18 @@ export const App: React.FC = () => {
     setPlan(res.plan);
   };
 
+  const handleUpdateJobOptions = async (opts: Partial<JobExecutionOptions>) => {
+    const next = { ...jobOptions, ...opts };
+    setJobOptions(next);
+    const res = await bridge.invoke<{ jobOptions: JobExecutionOptions; plan: CutPlan }>('job.setOptions', next);
+    if (res?.plan) setPlan(res.plan);
+  };
+
+  const handleConfigureSpindle = async (cfg: SpindleConfig) => {
+    const saved = await bridge.invoke<SpindleConfig>('spindle.configure', cfg as unknown as Record<string, unknown>);
+    if (saved) setSpindleConfig(saved);
+  };
+
   const handleModeChange = async (mode: 'Simulation' | 'GtsHardware') => {
     try {
       const next = await bridge.invoke<ControllerState>('motion.connect', { mode });
@@ -170,11 +201,18 @@ export const App: React.FC = () => {
         activeProfile={activeProfile}
         state={state}
         gtsAvailable={gtsAvailable}
+        dryRun={jobOptions.dryRun}
         onSelectProfile={handleSelectProfile}
         onImportTpsFolder={handleImportTpsFolder}
         onImportFile={handleImportFile}
         onModeChange={handleModeChange}
-        onStartJob={(simulateOnly) => bridge.invoke('motion.startJob', { simulateOnly })}
+        onToggleDryRun={() => handleUpdateJobOptions({ dryRun: !jobOptions.dryRun })}
+        onStartJob={(simulateOnly) =>
+          bridge.invoke('motion.startJob', {
+            simulateOnly,
+            ...jobOptions,
+          })
+        }
         onPauseResume={() =>
           bridge.invoke(state.runState === 'Paused' ? 'motion.resume' : 'motion.pause')
         }
@@ -233,9 +271,13 @@ export const App: React.FC = () => {
           document={doc}
           plan={plan}
           state={state}
+          jobOptions={jobOptions}
+          spindleConfig={spindleConfig}
           onUpdateLayer={handleUpdateLayer}
           onReorderLayer={handleReorderLayer}
           onApplyMaterial={handleApplyMaterial}
+          onUpdateJobOptions={handleUpdateJobOptions}
+          onConfigureSpindle={handleConfigureSpindle}
           onHomeAll={() => bridge.invoke('motion.home')}
           onJog={(axis, deltaMm) => bridge.invoke('motion.jog', { axis, deltaMm })}
           onSetOrigin={() => bridge.invoke('motion.setOrigin')}

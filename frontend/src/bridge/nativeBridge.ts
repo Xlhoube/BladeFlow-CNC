@@ -2,7 +2,9 @@ import type {
   ControllerState,
   CutOperationType,
   CutPlan,
+  JobExecutionOptions,
   MachineProfile,
+  SpindleConfig,
   VectorDocument,
   VectorLayer,
 } from '../types/cnc';
@@ -272,6 +274,19 @@ class NativeBridge {
   private mockDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
   private mockSimTimer: number | null = null;
   private mockPaused = false;
+  private mockJobOptions: JobExecutionOptions = {
+    dryRun: false,
+    applyHeightMap: false,
+    repeatCount: 1,
+    conveyorAdvanceMm: 0,
+  };
+  private mockSpindleConfig: SpindleConfig = {
+    enabled: false,
+    comPort: 'COM3',
+    baudRate: 9600,
+    slaveAddress: 1,
+    maxRpm: 60000,
+  };
   private mockState: ControllerState = {
     mode: 'Simulation',
     runState: 'Idle',
@@ -282,6 +297,8 @@ class NativeBridge {
     eStopActiveLow: true,
     outputsActiveLow: true,
     gtsDllPath: null,
+    calibratedToolZ: 0,
+    dryRunActive: false,
     x: 0,
     y: 0,
     z: 10,
@@ -374,6 +391,8 @@ class NativeBridge {
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
           state: this.cloneMockState(),
+          jobOptions: this.mockJobOptions,
+          spindleConfig: this.mockSpindleConfig,
           gtsAvailable: false,
         };
       case 'profile.select': {
@@ -463,6 +482,18 @@ class NativeBridge {
         }
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
+      case 'spindle.configure':
+        this.mockSpindleConfig = {
+          ...this.mockSpindleConfig,
+          ...(params as Partial<SpindleConfig>),
+        };
+        return this.mockSpindleConfig;
+      case 'job.setOptions':
+        this.mockJobOptions = {
+          ...this.mockJobOptions,
+          ...(params as Partial<JobExecutionOptions>),
+        };
+        return { jobOptions: this.mockJobOptions, plan: buildMockCutPlan(this.mockDoc) };
       case 'motion.setServo':
         this.mockState.servoEnabled = Boolean(params.enabled);
         this.mockState.statusMessage = this.mockState.servoEnabled ? 'Servos activos' : 'Servos desligados';
@@ -515,8 +546,9 @@ class NativeBridge {
         this.emitMock();
         return true;
       case 'motion.measureHeight':
+        this.mockState.calibratedToolZ = -2.5;
         this.mockState.z = 10;
-        this.mockState.statusMessage = 'Altura calibrada (AKI OK)';
+        this.mockState.statusMessage = 'Altura calibrada (AKI Z = -2.50 mm)';
         this.emitMock();
         return true;
       case 'motion.vacuum':
@@ -542,6 +574,7 @@ class NativeBridge {
         if (this.mockSimTimer) window.clearInterval(this.mockSimTimer);
         this.mockState.runState = 'EmergencyStop';
         this.mockState.servoEnabled = false;
+        this.mockState.dryRunActive = false;
         this.mockState.io.eStopActive = true;
         this.mockState.io.vacuumMasterOn = false;
         this.mockState.io.spindleOn = false;
@@ -570,20 +603,23 @@ class NativeBridge {
       case 'motion.stop':
         if (this.mockSimTimer) window.clearInterval(this.mockSimTimer);
         this.mockState.runState = 'Idle';
+        this.mockState.dryRunActive = false;
         this.mockState.io.penDown = false;
         this.mockState.statusMessage = 'Parado';
         this.emitMock();
         return true;
       case 'motion.startJob': {
         if (this.mockState.io.eStopActive) return false;
+        const dryRun = Boolean(params.dryRun);
         const plan = buildMockCutPlan(this.mockDoc);
         if (plan.segments.length === 0) return false;
         if (this.mockSimTimer) window.clearInterval(this.mockSimTimer);
         this.mockPaused = false;
         let idx = 0;
         this.mockState.runState = 'Running';
+        this.mockState.dryRunActive = dryRun;
         this.mockState.totalSegments = plan.segments.length;
-        this.mockState.statusMessage = 'A executar simulação visual...';
+        this.mockState.statusMessage = dryRun ? 'Corte no Ar (Z +10 mm)...' : 'A executar simulação visual...';
         this.emitMock();
         this.mockSimTimer = window.setInterval(() => {
           if (this.mockPaused) return;
@@ -591,6 +627,7 @@ class NativeBridge {
             window.clearInterval(this.mockSimTimer!);
             this.mockSimTimer = null;
             this.mockState.runState = 'Idle';
+            this.mockState.dryRunActive = false;
             this.mockState.jobProgress = 1;
             this.mockState.io.penDown = false;
             this.mockState.z = 10;
@@ -601,11 +638,11 @@ class NativeBridge {
           const seg = plan.segments[idx];
           this.mockState.x = seg.x2;
           this.mockState.y = seg.y2;
-          this.mockState.z = seg.z;
+          this.mockState.z = dryRun ? 10 : seg.z;
           this.mockState.angleDeg = seg.tangentialAngleDeg;
           this.mockState.activeSegmentIndex = idx;
           this.mockState.jobProgress = (idx + 1) / plan.segments.length;
-          this.mockState.io.penDown = seg.type === 'Cut' || seg.type === 'ToolDown';
+          this.mockState.io.penDown = !dryRun && (seg.type === 'Cut' || seg.type === 'ToolDown');
           idx++;
           this.emitMock();
         }, 55);

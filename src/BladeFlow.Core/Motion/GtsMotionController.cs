@@ -4,17 +4,20 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BladeFlow.Core.Models;
+using BladeFlow.Core.Spindle;
 
 namespace BladeFlow.Core.Motion;
 
 /// <summary>
-/// Live Googoltech GTS-PCIe hardware controller (Phase 2).
-/// Provides serialized access to gts.dll, a 20 Hz safety watchdog, monitor-only commissioning mode,
-/// speed clamping, safe Z-first homing, trapezoidal jogging, digital I/O polarity handling, and conveyor control.
+/// Live Googoltech GTS-PCIe hardware controller (Phases 2 & 3).
+/// Provides serialized gts.dll access, 20 Hz safety watchdog, monitor-only commissioning mode,
+/// Look-Ahead coordinate interpolation, continuous tangential knife tracking, AKI height probe,
+/// Modbus VFD spindle control, Dry-Run mode, and multi-sheet conveyor repetition.
 /// </summary>
 public sealed class GtsMotionController : IMotionController
 {
     private readonly IGtsApi _gts;
+    private readonly ISpindleController _spindle;
     private readonly object _hwLock = new();
     private readonly object _stateLock = new();
 
@@ -22,11 +25,18 @@ public sealed class GtsMotionController : IMotionController
     private HardwareSafetyOptions _options;
     private CancellationTokenSource? _watchdogCts;
     private Task? _watchdogTask;
+    private CancellationTokenSource? _jobCts;
+    private volatile bool _paused;
     private readonly ControllerState _state;
 
-    public GtsMotionController(IGtsApi gtsApi, HardwareSafetyOptions? options = null, string? gtsDllPath = null)
+    public GtsMotionController(
+        IGtsApi gtsApi,
+        HardwareSafetyOptions? options = null,
+        string? gtsDllPath = null,
+        ISpindleController? spindleController = null)
     {
         _gts = gtsApi ?? throw new ArgumentNullException(nameof(gtsApi));
+        _spindle = spindleController ?? new ModbusSpindleController();
         _options = (options ?? new HardwareSafetyOptions()).Normalize();
         _state = new ControllerState
         {
@@ -59,6 +69,8 @@ public sealed class GtsMotionController : IMotionController
                 EStopActiveLow = _state.EStopActiveLow,
                 OutputsActiveLow = _state.OutputsActiveLow,
                 GtsDllPath = _state.GtsDllPath,
+                CalibratedToolZ = _state.CalibratedToolZ,
+                DryRunActive = _state.DryRunActive,
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
@@ -141,7 +153,7 @@ public sealed class GtsMotionController : IMotionController
         lock (_stateLock)
         {
             _state.RunState = MachineRunState.Idle;
-            _state.ServoEnabled = false; // Always require explicit Servo ON
+            _state.ServoEnabled = false;
             _state.MonitorOnly = _options.MonitorOnly;
             _state.SpeedLimitPercent = _options.SpeedLimitPercent;
             _state.EStopActiveLow = _options.EStopActiveLow;
@@ -159,7 +171,9 @@ public sealed class GtsMotionController : IMotionController
 
     public async Task DisconnectAsync()
     {
+        _jobCts?.Cancel();
         await StopWatchdogAsync();
+        await _spindle.StopAsync();
 
         lock (_hwLock)
         {
@@ -175,6 +189,7 @@ public sealed class GtsMotionController : IMotionController
             _state.RunState = MachineRunState.Disconnected;
             _state.ServoEnabled = false;
             _state.IsHomed = false;
+            _state.DryRunActive = false;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
@@ -238,6 +253,7 @@ public sealed class GtsMotionController : IMotionController
         _options = options.Normalize();
         if (_options.MonitorOnly)
         {
+            _jobCts?.Cancel();
             lock (_hwLock)
             {
                 _gts.Stop(0xFF, 0xFF);
@@ -257,10 +273,6 @@ public sealed class GtsMotionController : IMotionController
         Notify();
     }
 
-    /// <summary>
-    /// Reads all DI/DO registers, dedicated limits/alarms, and 8 axis positions/statuses,
-    /// triggering immediate abrupt stop and output cutoff if any safety interlock trips.
-    /// </summary>
     public void PollHardwareOnce()
     {
         int di = 0, gpo = 0, lPos = 0, lNeg = 0, home = 0, alarm = 0;
@@ -291,6 +303,8 @@ public sealed class GtsMotionController : IMotionController
 
         if (eStop || collision || anyServoAlarm)
         {
+            _jobCts?.Cancel();
+            _ = _spindle.StopAsync();
             lock (_hwLock)
             {
                 _gts.Stop(0xFF, 0xFF);
@@ -308,7 +322,7 @@ public sealed class GtsMotionController : IMotionController
             _state.X = PulsesToMm(0, axisPos[0]);
             _state.Y = PulsesToMm(1, axisPos[1]);
             _state.Z = PulsesToMm(2, axisPos[2]);
-            _state.AngleDeg = ((PulsesToMm(3, axisPos[3]) % 360.0) + 360.0) % 360.0;
+            _state.AngleDeg = PulsesToMm(3, axisPos[3]);
             _state.ConveyorPosMm = PulsesToMm(7, axisPos[7]);
 
             _state.Io.RawDiMask = di;
@@ -325,6 +339,7 @@ public sealed class GtsMotionController : IMotionController
             {
                 _state.RunState = MachineRunState.EmergencyStop;
                 _state.ServoEnabled = false;
+                _state.DryRunActive = false;
                 _state.Io.VacuumMasterOn = false;
                 _state.Io.SpindleOn = false;
                 _state.Io.PenDown = false;
@@ -361,7 +376,6 @@ public sealed class GtsMotionController : IMotionController
         }
         Notify();
 
-        // Always home Z (axis 3) before X (1), Y (2), and A (4)
         short[] safeOrder = { 3, 1, 2, 4 };
         foreach (short ax in safeOrder)
         {
@@ -513,14 +527,83 @@ public sealed class GtsMotionController : IMotionController
         return Task.CompletedTask;
     }
 
-    public Task<bool> MeasureToolHeightAsync()
+    /// <summary>
+    /// Automatic Tool Height Initialization (AKI): moves to sensor XY, probes downward slowly until DI contact,
+    /// records CalibratedToolZ, and retracts Z safely to +10 mm.
+    /// </summary>
+    public async Task<bool> MeasureToolHeightAsync()
     {
-        SetStatus(GetRunStateUnsafe(), "Medição automática AKI reservada para a Fase 3");
-        return Task.FromResult(false);
+        if (!CanMoveHardware(out var reason))
+        {
+            SetStatus(GetRunStateUnsafe(), reason);
+            return false;
+        }
+
+        int probePort = _profile.Ports.AutoHeightPort;
+        if (probePort <= 0)
+        {
+            SetStatus(GetRunStateUnsafe(), "Porta AKI não configurada em EightAxis.ini (m_iHeightPort)");
+            return false;
+        }
+
+        lock (_stateLock)
+        {
+            _state.StatusMessage = $"AKI: a deslocar para ({_profile.AutoToolHeightX:0.0}, {_profile.AutoToolHeightY:0.0})...";
+        }
+        Notify();
+
+        if (!ExecuteTrapMove(3, 10.0, 10.0)) return false;
+        await WaitForAxisDoneAsync(3, CancellationToken.None);
+
+        double probeX = ClampAxisTarget(1, _profile.AutoToolHeightX);
+        double probeY = ClampAxisTarget(2, _profile.AutoToolHeightY);
+        if (!ExecuteTrapMove(1, probeX, 40.0) || !ExecuteTrapMove(2, probeY, 40.0)) return false;
+        await WaitForAxisDoneAsync(1, CancellationToken.None);
+        await WaitForAxisDoneAsync(2, CancellationToken.None);
+
+        double zCursor = 10.0;
+        bool triggered = false;
+        while (zCursor >= -40.0 && !IsSafetyTripped())
+        {
+            zCursor -= 0.5;
+            if (!ExecuteTrapMove(3, zCursor, 4.0)) break;
+            await WaitForAxisDoneAsync(3, CancellationToken.None);
+
+            int di;
+            lock (_hwLock) _gts.GetDi(GtsNativeBridge.MC_GPI, out di);
+            if (IsInputActive(di, probePort, _options.EStopActiveLow))
+            {
+                lock (_hwLock) _gts.Stop(1 << 2, 1 << 2);
+                triggered = true;
+                break;
+            }
+        }
+
+        ExecuteTrapMove(3, 10.0, 10.0);
+        await WaitForAxisDoneAsync(3, CancellationToken.None);
+        PollHardwareOnce();
+
+        if (!triggered)
+        {
+            SetStatus(MachineRunState.Idle, "AKI: sensor de altura não detectado até -40 mm");
+            return false;
+        }
+
+        lock (_stateLock)
+        {
+            _state.CalibratedToolZ = zCursor;
+            _state.StatusMessage = $"Altura calibrada (AKI Z = {zCursor:0.00} mm)";
+        }
+        Notify();
+        return true;
     }
 
-    public Task StopAsync()
+    public async Task StopAsync()
     {
+        _paused = false;
+        _jobCts?.Cancel();
+        await _spindle.StopAsync();
+
         lock (_hwLock)
         {
             _gts.Stop(0xFF, 0xFF);
@@ -531,17 +614,22 @@ public sealed class GtsMotionController : IMotionController
         {
             if (_state.RunState != MachineRunState.EmergencyStop && _state.RunState != MachineRunState.Disconnected)
                 _state.RunState = MachineRunState.Idle;
+            _state.DryRunActive = false;
             _state.Io.SpindleOn = false;
+            _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
             _state.Io.ConveyorMoving = false;
-            _state.StatusMessage = "Paragem suave/abrupta executada";
+            _state.StatusMessage = "Paragem executada";
         }
         PollHardwareOnce();
-        return Task.CompletedTask;
     }
 
     public void EmergencyStop()
     {
+        _paused = false;
+        _jobCts?.Cancel();
+        _ = _spindle.StopAsync();
+
         lock (_hwLock)
         {
             _gts.Stop(0xFF, 0xFF);
@@ -554,6 +642,7 @@ public sealed class GtsMotionController : IMotionController
         {
             _state.RunState = MachineRunState.EmergencyStop;
             _state.ServoEnabled = false;
+            _state.DryRunActive = false;
             _state.Io.EStopActive = true;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
@@ -618,6 +707,11 @@ public sealed class GtsMotionController : IMotionController
     public void SetSpindle(bool enabled, int rpm)
     {
         if (!CanWriteOutput(enabled)) return;
+        int clampedRpm = enabled ? Math.Clamp(rpm, 3000, 60000) : 0;
+
+        if (enabled) _ = _spindle.StartAsync(clampedRpm);
+        else _ = _spindle.StopAsync();
+
         if (_profile.Ports.SpindlePort > 0)
         {
             lock (_hwLock) SetOutputPortLocked(_profile.Ports.SpindlePort, enabled);
@@ -625,8 +719,8 @@ public sealed class GtsMotionController : IMotionController
         lock (_stateLock)
         {
             _state.Io.SpindleOn = enabled;
-            _state.Io.SpindleRpm = enabled ? Math.Clamp(rpm, 3000, 60000) : 0;
-            _state.StatusMessage = enabled ? $"Fresa ligada ({_state.Io.SpindleRpm} RPM)" : "Fresa desligada";
+            _state.Io.SpindleRpm = clampedRpm;
+            _state.StatusMessage = enabled ? $"Fresa ligada ({clampedRpm} RPM)" : "Fresa desligada";
         }
         PollHardwareOnce();
     }
@@ -657,19 +751,279 @@ public sealed class GtsMotionController : IMotionController
     }
 
     public Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default)
+        => ExecutePlanAsync(plan, null, ct);
+
+    /// <summary>
+    /// Streams a CutPlan through Googoltech GTS 3D Look-Ahead coordinate interpolation (crd 1),
+    /// synchronising tangential knife Axis 4, Modbus spindle, Dry-Run safety height, and conveyor repeats.
+    /// </summary>
+    public async Task<bool> ExecutePlanAsync(CutPlan plan, JobExecutionOptions? options, CancellationToken ct = default)
     {
-        SetStatus(GetRunStateUnsafe(), "Corte interpolado Look-Ahead reservado para a Fase 3 — utilize Simulação ou Controlo Manual");
-        return Task.FromResult(false);
+        if (plan.Segments.Count == 0) return false;
+        if (!CanMoveHardware(out var reason))
+        {
+            SetStatus(GetRunStateUnsafe(), reason);
+            return false;
+        }
+
+        var jobOpts = (options ?? new JobExecutionOptions()).Normalize();
+        _jobCts?.Cancel();
+        _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var linkedCt = _jobCts.Token;
+        _paused = false;
+
+        if (!InitializeLookAheadCrd())
+        {
+            SetStatus(MachineRunState.Alarm, "Falha ao inicializar interpolação Look-Ahead (GT_SetCrdPrm / GT_InitLookAhead)");
+            return false;
+        }
+
+        double speedFactor = _options.SpeedLimitPercent / 100.0;
+        double toolZOffset = GetState().CalibratedToolZ;
+
+        lock (_stateLock)
+        {
+            _state.RunState = MachineRunState.Running;
+            _state.DryRunActive = jobOpts.DryRun;
+            _state.ActiveSegmentIndex = 0;
+            _state.TotalSegments = plan.Segments.Count;
+            _state.JobProgress = 0.0;
+            _state.StatusMessage = jobOpts.DryRun
+                ? "Corte no Ar (Z +10 mm · fresa desligada)..."
+                : "A cortar na máquina GTS (Look-Ahead)...";
+        }
+        Notify();
+
+        try
+        {
+            for (int rep = 0; rep < jobOpts.RepeatCount; rep++)
+            {
+                if (rep > 0 && jobOpts.ConveyorAdvanceMm > 0)
+                {
+                    await FeedConveyorAsync(jobOpts.ConveyorAdvanceMm, 40.0, linkedCt);
+                    InitializeLookAheadCrd();
+                }
+
+                for (int i = 0; i < plan.Segments.Count; i++)
+                {
+                    linkedCt.ThrowIfCancellationRequested();
+                    if (IsSafetyTripped()) return false;
+
+                    while (_paused)
+                    {
+                        linkedCt.ThrowIfCancellationRequested();
+                        await Task.Delay(30, linkedCt);
+                    }
+
+                    var seg = plan.Segments[i];
+                    double targetX = ClampAxisTarget(1, seg.X2);
+                    double targetY = ClampAxisTarget(2, seg.Y2);
+                    double targetZ = jobOpts.DryRun ? 10.0 : ClampAxisTarget(3, seg.Z + toolZOffset);
+
+                    switch (seg.Type)
+                    {
+                        case MotionSegmentType.SpindleOn:
+                            if (!jobOpts.DryRun) SetSpindle(true, 24000);
+                            break;
+
+                        case MotionSegmentType.SpindleOff:
+                            SetSpindle(false, 0);
+                            break;
+
+                        case MotionSegmentType.Rapid:
+                            ExecuteTrapMove(3, 10.0, 20.0);
+                            await WaitForAxisDoneAsync(3, linkedCt);
+                            ExecuteTrapMove(4, seg.TangentialAngleDeg, 360.0);
+                            ExecuteTrapMove(1, targetX, Math.Max(20.0, seg.SpeedMmPerSec));
+                            ExecuteTrapMove(2, targetY, Math.Max(20.0, seg.SpeedMmPerSec));
+                            await WaitForAxisDoneAsync(1, linkedCt);
+                            await WaitForAxisDoneAsync(2, linkedCt);
+                            await WaitForAxisDoneAsync(4, linkedCt);
+                            break;
+
+                        case MotionSegmentType.ToolDown:
+                            ExecuteTrapMove(4, seg.TangentialAngleDeg, 360.0);
+                            await WaitForAxisDoneAsync(4, linkedCt);
+                            ExecuteTrapMove(3, targetZ, 15.0);
+                            await WaitForAxisDoneAsync(3, linkedCt);
+                            if (!jobOpts.DryRun && _profile.Ports.PenPort > 0)
+                            {
+                                lock (_hwLock) SetOutputPortLocked(_profile.Ports.PenPort, true);
+                            }
+                            break;
+
+                        case MotionSegmentType.ToolUp:
+                            if (_profile.Ports.PenPort > 0)
+                            {
+                                lock (_hwLock) SetOutputPortLocked(_profile.Ports.PenPort, false);
+                            }
+                            ExecuteTrapMove(3, 10.0, 20.0);
+                            await WaitForAxisDoneAsync(3, linkedCt);
+                            break;
+
+                        case MotionSegmentType.Cut:
+                            ExecuteTrapMove(4, seg.TangentialAngleDeg, 360.0);
+                            await PushAndRunLookAheadSegmentAsync(targetX, targetY, targetZ, Math.Max(1.0, seg.SpeedMmPerSec * speedFactor), linkedCt);
+                            break;
+                    }
+
+                    lock (_stateLock)
+                    {
+                        _state.X = targetX;
+                        _state.Y = targetY;
+                        _state.Z = targetZ;
+                        _state.AngleDeg = seg.TangentialAngleDeg;
+                        _state.ActiveSegmentIndex = i;
+                        _state.JobProgress = (double)(rep * plan.Segments.Count + (i + 1)) / (jobOpts.RepeatCount * plan.Segments.Count);
+                        _state.Io.PenDown = !jobOpts.DryRun && (seg.Type == MotionSegmentType.Cut || seg.Type == MotionSegmentType.ToolDown);
+                    }
+                    Notify();
+                }
+            }
+
+            await FinishMotionSafelyAsync();
+            lock (_stateLock)
+            {
+                _state.RunState = MachineRunState.Idle;
+                _state.DryRunActive = false;
+                _state.JobProgress = 1.0;
+                _state.Z = 10.0;
+                _state.Io.PenDown = false;
+                _state.Io.SpindleOn = false;
+                _state.StatusMessage = jobOpts.DryRun
+                    ? "Corte no Ar concluído com sucesso"
+                    : "Corte GTS concluído com sucesso";
+            }
+            PollHardwareOnce();
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            await FinishMotionSafelyAsync();
+            lock (_stateLock)
+            {
+                if (_state.RunState != MachineRunState.EmergencyStop)
+                    _state.RunState = MachineRunState.Idle;
+                _state.DryRunActive = false;
+                _state.Io.PenDown = false;
+                _state.Io.SpindleOn = false;
+            }
+            PollHardwareOnce();
+            return false;
+        }
     }
 
-    public void Pause() { }
-    public void Resume() { }
+    public void Pause()
+    {
+        lock (_stateLock)
+        {
+            if (_state.RunState == MachineRunState.Running)
+            {
+                _paused = true;
+                _state.RunState = MachineRunState.Paused;
+                _state.StatusMessage = "Trabalho em pausa";
+            }
+        }
+        lock (_hwLock) _gts.Stop(0xFF, 0);
+        Notify();
+    }
+
+    public void Resume()
+    {
+        lock (_stateLock)
+        {
+            if (_state.RunState == MachineRunState.Paused)
+            {
+                _paused = false;
+                _state.RunState = MachineRunState.Running;
+                _state.StatusMessage = "A retomar corte...";
+            }
+        }
+        Notify();
+    }
 
     public void SetDigitalOutput(int bit, bool value)
     {
         if (bit is < 1 or > 16 || !CanWriteOutput(value)) return;
         lock (_hwLock) SetOutputPortLocked(bit, value);
         PollHardwareOnce();
+    }
+
+    private bool InitializeLookAheadCrd()
+    {
+        var axX = GetAxisConfig(0);
+        double stepX = axX.PulseStep > 0 ? axX.PulseStep : 100.0;
+        double speedFactor = _options.SpeedLimitPercent / 100.0;
+        double synVelMax = Math.Max(5.0, (200.0 * speedFactor * stepX) / 1000.0);
+        double synAccMax = Math.Max(0.5, (_profile.PublicAcc > 0 ? _profile.PublicAcc : 2.0) * speedFactor);
+
+        var prm = new GtsNativeBridge.TCrdPrm
+        {
+            Dimension = 3,
+            Profile1 = 1,
+            Profile2 = 2,
+            Profile3 = 3,
+            SynVelMax = synVelMax,
+            SynAccMax = synAccMax,
+            EvenTime = 10,
+            SetOriginFlag = 0
+        };
+
+        lock (_hwLock)
+        {
+            if (_gts.SetCrdPrm(1, ref prm) != 0) return false;
+            if (_gts.CrdClear(1, 0) != 0) return false;
+            return _gts.InitLookAhead(1, 0, 5.0, synAccMax, 200) == 0;
+        }
+    }
+
+    private async Task PushAndRunLookAheadSegmentAsync(double xMm, double yMm, double zMm, double speedMmPerSec, CancellationToken ct)
+    {
+        for (int wait = 0; wait < 100; wait++)
+        {
+            int space;
+            lock (_hwLock) _gts.CrdSpace(1, out space, 0);
+            if (space >= 4) break;
+            await Task.Delay(10, ct);
+        }
+
+        int px = MmToPulses(0, xMm);
+        int py = MmToPulses(1, yMm);
+        int pz = MmToPulses(2, zMm);
+        var axX = GetAxisConfig(0);
+        double stepX = axX.PulseStep > 0 ? axX.PulseStep : 100.0;
+        double velPulsesPerMs = Math.Max(0.1, (speedMmPerSec * stepX) / 1000.0);
+        double accPulsesPerMs2 = Math.Max(0.1, (_profile.PublicAcc > 0 ? _profile.PublicAcc : 2.0) * (_options.SpeedLimitPercent / 100.0));
+
+        lock (_hwLock)
+        {
+            _gts.LnXYZ(1, px, py, pz, velPulsesPerMs, accPulsesPerMs2, 0, 0);
+            _gts.CrdDataFlush(1, 0);
+            _gts.CrdStart(1, 0);
+        }
+
+        for (int i = 0; i < 400; i++)
+        {
+            if (ct.IsCancellationRequested || IsSafetyTripped()) break;
+            short run;
+            lock (_hwLock) _gts.CrdStatus(1, out run, out _, 0);
+            if (run == 0) break;
+            await Task.Delay(10, ct);
+        }
+    }
+
+    private async Task FinishMotionSafelyAsync()
+    {
+        await _spindle.StopAsync();
+        lock (_hwLock)
+        {
+            TurnOffCriticalOutputsLocked();
+        }
+        if (!IsSafetyTripped())
+        {
+            ExecuteTrapMove(3, 10.0, 20.0);
+            await WaitForAxisDoneAsync(3, CancellationToken.None);
+        }
     }
 
     private bool ExecuteTrapMove(short axisNum, double targetMm, double speedMmPerSec)
@@ -760,7 +1114,6 @@ public sealed class GtsMotionController : IMotionController
     private void SetOutputPortLocked(int oneBasedPort, bool active)
     {
         if (oneBasedPort is < 1 or > 16) return;
-        // Hardware level: active-low (0 = ON, 1 = OFF) or active-high (1 = ON, 0 = OFF)
         short hwLevel = _options.OutputsActiveLow ? (short)(active ? 0 : 1) : (short)(active ? 1 : 0);
         _gts.SetDoBit(GtsNativeBridge.MC_GPO, (short)oneBasedPort, hwLevel);
     }
@@ -785,6 +1138,14 @@ public sealed class GtsMotionController : IMotionController
         if (zeroBasedIndex >= 0 && zeroBasedIndex < _profile.Axes.Count)
             return _profile.Axes[zeroBasedIndex];
         return new AxisConfig { Index = zeroBasedIndex, PulseStep = 100.0, DirFlag = 1, HomeDir = 1, HomingSpeed = 5.0, ManualAcc = 1.0, ManualDec = 0.8 };
+    }
+
+    private int MmToPulses(int zeroBasedIndex, double mm)
+    {
+        var cfg = GetAxisConfig(zeroBasedIndex);
+        double step = cfg.PulseStep > 0 ? cfg.PulseStep : 100.0;
+        int dir = cfg.DirFlag >= 0 ? 1 : -1;
+        return (int)Math.Round(mm * step * dir);
     }
 
     private double PulsesToMm(int zeroBasedIndex, double pulses)
@@ -825,7 +1186,7 @@ public sealed class GtsMotionController : IMotionController
                     await Task.Delay(50, ct);
                 }
                 catch (OperationCanceledException) { break; }
-                catch { /* Keep watchdog alive */ }
+                catch { }
             }
         }, ct);
     }
@@ -846,9 +1207,11 @@ public sealed class GtsMotionController : IMotionController
 
     public void Dispose()
     {
+        _jobCts?.Cancel();
         _watchdogCts?.Cancel();
         try
         {
+            _spindle.Dispose();
             lock (_hwLock)
             {
                 if (GetRunStateUnsafe() != MachineRunState.Disconnected)
@@ -863,5 +1226,6 @@ public sealed class GtsMotionController : IMotionController
         }
         catch { }
         _watchdogCts?.Dispose();
+        _jobCts?.Dispose();
     }
 }

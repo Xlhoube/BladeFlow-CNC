@@ -73,6 +73,32 @@ public static class GtsNativeBridge
         public int TargetPos;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TCrdPrm
+    {
+        public short Dimension;
+        public short Profile1;
+        public short Profile2;
+        public short Profile3;
+        public short Profile4;
+        public short Profile5;
+        public short Profile6;
+        public short Profile7;
+        public short Profile8;
+        public double SynVelMax;
+        public double SynAccMax;
+        public short EvenTime;
+        public short SetOriginFlag;
+        public int OriginPos1;
+        public int OriginPos2;
+        public int OriginPos3;
+        public int OriginPos4;
+        public int OriginPos5;
+        public int OriginPos6;
+        public int OriginPos7;
+        public int OriginPos8;
+    }
+
     public static string? FindGtsDllPath(string? profileSourceFolder = null)
     {
         if (!OperatingSystem.IsWindows()) return null;
@@ -193,6 +219,40 @@ public static class GtsNativeBridge
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_SetDoBit(short doType, short doIndex, short value);
+
+    // Coordinate interpolation & Look-Ahead (Phase 3)
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_SetCrdPrm(short crd, ref TCrdPrm pCrdPrm);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_CrdClear(short crd, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_CrdSpace(short crd, out int pSpace, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_InitLookAhead(short crd, short fifo, double T, double accMax, short n, IntPtr pLookAheadBuf);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_CrdData(short crd, IntPtr pCrdData, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_LnXY(short crd, int x, int y, double synVel, double synAcc, double velEnd, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_LnXYZ(short crd, int x, int y, int z, double synVel, double synAcc, double velEnd, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_BufIO(short crd, ushort doType, ushort doMask, ushort doValue, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_BufDelay(short crd, ushort delayTime, short fifo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_CrdStart(short mask, short option);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_CrdStatus(short crd, out short pRun, out int pSegment, short fifo);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_OpenExtMdl([MarshalAs(UnmanagedType.LPStr)] string pDllName);

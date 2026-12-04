@@ -147,6 +147,21 @@ export interface CutPlan {
   segmentCount: number;
 }
 
+export interface JobExecutionOptions {
+  dryRun: boolean;
+  applyHeightMap: boolean;
+  repeatCount: number;
+  conveyorAdvanceMm: number;
+}
+
+export interface SpindleConfig {
+  enabled: boolean;
+  comPort: string;
+  baudRate: number;
+  slaveAddress: number;
+  maxRpm: number;
+}
+
 export interface ControllerState {
   mode: 'Simulation' | 'GtsHardware';
   runState: 'Disconnected' | 'Idle' | 'Homing' | 'Running' | 'Paused' | 'EmergencyStop' | 'Alarm';
@@ -157,6 +172,8 @@ export interface ControllerState {
   eStopActiveLow: boolean;
   outputsActiveLow: boolean;
   gtsDllPath?: string | null;
+  calibratedToolZ: number;
+  dryRunActive: boolean;
   x: number;
   y: number;
   z: number;

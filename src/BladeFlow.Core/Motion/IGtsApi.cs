@@ -32,6 +32,19 @@ public interface IGtsApi
     short GetDi(short diType, out int value);
     short GetDo(short doType, out int value);
     short SetDoBit(short doType, short doIndex, short value);
+
+    // Coordinate interpolation & Look-Ahead
+    short SetCrdPrm(short crd, ref GtsNativeBridge.TCrdPrm crdPrm);
+    short CrdClear(short crd, short fifo = 0);
+    short CrdSpace(short crd, out int space, short fifo = 0);
+    short InitLookAhead(short crd, short fifo, double t, double accMax, short n);
+    short CrdDataFlush(short crd, short fifo = 0);
+    short LnXY(short crd, int x, int y, double synVel, double synAcc, double velEnd = 0, short fifo = 0);
+    short LnXYZ(short crd, int x, int y, int z, double synVel, double synAcc, double velEnd = 0, short fifo = 0);
+    short BufIO(short crd, ushort doType, ushort doMask, ushort doValue, short fifo = 0);
+    short BufDelay(short crd, ushort delayMs, short fifo = 0);
+    short CrdStart(short mask, short option = 0);
+    short CrdStatus(short crd, out short run, out int segment, short fifo = 0);
 }
 
 /// <summary>
@@ -77,4 +90,16 @@ public sealed class NativeGtsApi : IGtsApi
     public short GetDi(short diType, out int value) => GtsNativeBridge.GT_GetDi(diType, out value);
     public short GetDo(short doType, out int value) => GtsNativeBridge.GT_GetDo(doType, out value);
     public short SetDoBit(short doType, short doIndex, short value) => GtsNativeBridge.GT_SetDoBit(doType, doIndex, value);
+
+    public short SetCrdPrm(short crd, ref GtsNativeBridge.TCrdPrm crdPrm) => GtsNativeBridge.GT_SetCrdPrm(crd, ref crdPrm);
+    public short CrdClear(short crd, short fifo = 0) => GtsNativeBridge.GT_CrdClear(crd, fifo);
+    public short CrdSpace(short crd, out int space, short fifo = 0) => GtsNativeBridge.GT_CrdSpace(crd, out space, fifo);
+    public short InitLookAhead(short crd, short fifo, double t, double accMax, short n) => GtsNativeBridge.GT_InitLookAhead(crd, fifo, t, accMax, n, IntPtr.Zero);
+    public short CrdDataFlush(short crd, short fifo = 0) => GtsNativeBridge.GT_CrdData(crd, IntPtr.Zero, fifo);
+    public short LnXY(short crd, int x, int y, double synVel, double synAcc, double velEnd = 0, short fifo = 0) => GtsNativeBridge.GT_LnXY(crd, x, y, synVel, synAcc, velEnd, fifo);
+    public short LnXYZ(short crd, int x, int y, int z, double synVel, double synAcc, double velEnd = 0, short fifo = 0) => GtsNativeBridge.GT_LnXYZ(crd, x, y, z, synVel, synAcc, velEnd, fifo);
+    public short BufIO(short crd, ushort doType, ushort doMask, ushort doValue, short fifo = 0) => GtsNativeBridge.GT_BufIO(crd, doType, doMask, doValue, fifo);
+    public short BufDelay(short crd, ushort delayMs, short fifo = 0) => GtsNativeBridge.GT_BufDelay(crd, delayMs, fifo);
+    public short CrdStart(short mask, short option = 0) => GtsNativeBridge.GT_CrdStart(mask, option);
+    public short CrdStatus(short crd, out short run, out int segment, short fifo = 0) => GtsNativeBridge.GT_CrdStatus(crd, out run, out segment, fifo);
 }

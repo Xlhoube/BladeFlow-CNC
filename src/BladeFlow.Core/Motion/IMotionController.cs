@@ -42,6 +42,22 @@ public sealed class HardwareSafetyOptions
     };
 }
 
+public sealed class JobExecutionOptions
+{
+    public bool DryRun { get; set; } = false;
+    public bool ApplyHeightMap { get; set; } = false;
+    public int RepeatCount { get; set; } = 1;
+    public double ConveyorAdvanceMm { get; set; } = 0.0;
+
+    public JobExecutionOptions Normalize() => new()
+    {
+        DryRun = DryRun,
+        ApplyHeightMap = ApplyHeightMap,
+        RepeatCount = Math.Clamp(RepeatCount, 1, 999),
+        ConveyorAdvanceMm = Math.Max(0.0, ConveyorAdvanceMm)
+    };
+}
+
 public sealed class DigitalIoSnapshot
 {
     public bool EStopActive { get; set; }
@@ -74,6 +90,10 @@ public sealed class ControllerState
     public bool EStopActiveLow { get; set; } = true;
     public bool OutputsActiveLow { get; set; } = true;
     public string? GtsDllPath { get; set; }
+
+    // Phase 3 calibration & dry-run state
+    public double CalibratedToolZ { get; set; }
+    public bool DryRunActive { get; set; }
 
     public double X { get; set; }
     public double Y { get; set; }
@@ -112,6 +132,7 @@ public interface IMotionController : IDisposable
     void SetSpindle(bool enabled, int rpm);
     Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default);
     Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default);
+    Task<bool> ExecutePlanAsync(CutPlan plan, JobExecutionOptions? options, CancellationToken ct = default);
     void Pause();
     void Resume();
     void SetDigitalOutput(int bit, bool value);
