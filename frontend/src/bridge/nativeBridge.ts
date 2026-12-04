@@ -101,6 +101,8 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     tableWidthMm: 2500,
     tableHeightMm: 1600,
     originPosition: 'RightBottom',
+    factoryOriginPosition: 'RightBottom',
+    originIsManualOverride: false,
     cutterMode: 'TripleHead',
     autoToolHeightX: 10,
     autoToolHeightY: -40,
@@ -151,6 +153,8 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     tableWidthMm: 900,
     tableHeightMm: 620,
     originPosition: 'RightBottom',
+    factoryOriginPosition: 'RightBottom',
+    originIsManualOverride: false,
     cutterMode: 'DualHead',
     autoToolHeightX: 10,
     autoToolHeightY: -42,
@@ -196,7 +200,9 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     isCatalogPreset: true,
     tableWidthMm: 2500,
     tableHeightMm: 1300,
-    originPosition: 'RightBottom',
+    originPosition: 'LeftBottom',
+    factoryOriginPosition: 'LeftBottom',
+    originIsManualOverride: false,
     cutterMode: 'TripleHead',
     autoToolHeightX: 10,
     autoToolHeightY: -40,
@@ -665,7 +671,7 @@ class NativeBridge {
     switch (method) {
       case 'app.init':
         return {
-          appVersion: '0.7.3',
+          appVersion: '0.7.4',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -741,12 +747,33 @@ class NativeBridge {
         if (!this.mockAdminUnlocked) {
           throw new Error('Acesso técnico (S3M) necessário para alterar o ponto zero da máquina.');
         }
-        const originPosition = String(params.originPosition || 'RightBottom');
-        this.mockActiveProfile = { ...this.mockActiveProfile, originPosition };
+        const useFactory = Boolean(params.useFactory);
+        const factory =
+          this.mockActiveProfile.factoryOriginPosition ||
+          (this.mockActiveProfile.modelFamily === 'CZ' ? 'LeftBottom' : 'RightBottom');
+        const originPosition = useFactory
+          ? factory
+          : String(params.originPosition || factory);
+        const isManual = !useFactory && originPosition !== factory;
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          originPosition,
+          factoryOriginPosition: factory,
+          originIsManualOverride: isManual,
+        };
         this.mockProfiles = this.mockProfiles.map((p) =>
-          p.id === this.mockActiveProfile.id ? { ...p, originPosition } : p
+          p.id === this.mockActiveProfile.id
+            ? {
+                ...p,
+                originPosition,
+                factoryOriginPosition: factory,
+                originIsManualOverride: isManual,
+              }
+            : p
         );
-        this.mockState.statusMessage = `Ponto zero alterado para ${originPosition}`;
+        this.mockState.statusMessage = useFactory
+          ? `Ponto zero reposto de fábrica (${originPosition})`
+          : `Ponto zero alterado para ${originPosition}`;
         this.emitMock();
         return {
           profiles: this.mockProfiles,

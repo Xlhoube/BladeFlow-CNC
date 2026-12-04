@@ -316,6 +316,7 @@ public static class TpsMachineCatalog
         TableWidthMm = 2500,
         TableHeightMm = 1600,
         OriginPosition = "RightBottom",
+        FactoryOriginPosition = "RightBottom",
         CutterMode = CutterMode.TripleHead,
         AutoToolHeightX = 10,
         AutoToolHeightY = -40,
@@ -373,6 +374,7 @@ public static class TpsMachineCatalog
         TableWidthMm = 900,
         TableHeightMm = 600,
         OriginPosition = "RightBottom",
+        FactoryOriginPosition = "RightBottom",
         CutterMode = CutterMode.DualHead,
         AutoToolHeightX = 10,
         AutoToolHeightY = -42,
@@ -429,6 +431,8 @@ public static class TpsMachineCatalog
         cz.ModelFamily = "CZ";
         cz.TableWidthMm = 2500;
         cz.TableHeightMm = 1300;
+        cz.OriginPosition = "LeftBottom";
+        cz.FactoryOriginPosition = "LeftBottom";
         cz.CutterMode = CutterMode.TripleHead;
         cz.Features = new MachineFeatures
         {
@@ -490,6 +494,10 @@ public static class TpsMachineCatalog
             TableWidthMm = src.TableWidthMm,
             TableHeightMm = src.TableHeightMm,
             OriginPosition = src.OriginPosition,
+            FactoryOriginPosition = string.IsNullOrWhiteSpace(src.FactoryOriginPosition)
+                ? NormalizeOriginPosition(src.OriginPosition)
+                : NormalizeOriginPosition(src.FactoryOriginPosition),
+            OriginIsManualOverride = src.OriginIsManualOverride,
             CutterMode = src.CutterMode,
             AutoToolHeightX = src.AutoToolHeightX,
             AutoToolHeightY = src.AutoToolHeightY,

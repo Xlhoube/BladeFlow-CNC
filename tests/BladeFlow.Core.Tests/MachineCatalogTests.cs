@@ -326,4 +326,39 @@ public class MachineCatalogTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void BuildBuiltInProfilesSetsCorrectFactoryOriginForAllThreeFamilies()
+    {
+        var fallbackProfiles = TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot: "nonexistent", parameterLibraryRoot: "nonexistent");
+        var fbX9 = fallbackProfiles.Single(p => p.Id == "x9-2516");
+        var fbS2 = fallbackProfiles.Single(p => p.Id == "s2-9062");
+        var fbCz = fallbackProfiles.Single(p => p.Id == "cz-2513");
+
+        Assert.Equal("RightBottom", fbX9.OriginPosition);
+        Assert.Equal("RightBottom", fbX9.FactoryOriginPosition);
+        Assert.Equal("RightBottom", fbS2.OriginPosition);
+        Assert.Equal("RightBottom", fbS2.FactoryOriginPosition);
+        Assert.Equal("LeftBottom", fbCz.OriginPosition);
+        Assert.Equal("LeftBottom", fbCz.FactoryOriginPosition);
+
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? paramLibRoot = null;
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Parameter Library");
+            if (Directory.Exists(candidate))
+            {
+                paramLibRoot = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(paramLibRoot);
+        var realProfiles = TpsMachineCatalog.BuildBuiltInProfiles(null, paramLibRoot);
+        Assert.Equal("RightBottom", realProfiles.Single(p => p.Id == "x9-2516").FactoryOriginPosition);
+        Assert.Equal("RightBottom", realProfiles.Single(p => p.Id == "s2-9062").FactoryOriginPosition);
+        Assert.Equal("LeftBottom", realProfiles.Single(p => p.Id == "cz-2513").FactoryOriginPosition);
+    }
 }

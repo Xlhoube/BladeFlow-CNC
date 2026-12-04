@@ -68,6 +68,8 @@ public static class TpsParametersParser
             TableWidthMm = tableW,
             TableHeightMm = tableH,
             OriginPosition = originPos,
+            FactoryOriginPosition = originPos,
+            OriginIsManualOverride = false,
             CutterMode = cutterMode,
             AutoToolHeightX = GetDouble(userData, "m_dAutoDuidaoPtX", 10.0),
             AutoToolHeightY = GetDouble(userData, "m_dAutoDuidaoPtY", -40.0),

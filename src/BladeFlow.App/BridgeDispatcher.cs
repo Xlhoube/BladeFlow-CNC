@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.3";
+    public const string AppVersion = "0.7.4";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -526,18 +526,61 @@ public sealed class BridgeDispatcher : IDisposable
         if (!_adminUnlocked)
             throw new InvalidOperationException("Acesso técnico (S3M) necessário para alterar o ponto zero da máquina.");
 
-        string rawOrigin = GetStr(p, "originPosition");
-        string normalized = TpsMachineCatalog.NormalizeOriginPosition(rawOrigin, _activeProfile.OriginPosition);
-        _activeProfile.OriginPosition = normalized;
-        _settings.OriginOverridesByProfile[_activeProfile.Id] = normalized;
+        bool useFactory = GetBool(p, "useFactory");
+        if (useFactory)
+        {
+            if (!string.IsNullOrWhiteSpace(_activeProfile.SourceFolderPath) &&
+                File.Exists(Path.Combine(_activeProfile.SourceFolderPath, "EightAxis.ini")))
+            {
+                try
+                {
+                    var reloaded = TpsParametersParser.LoadFromDirectory(_activeProfile.SourceFolderPath);
+                    _activeProfile.FactoryOriginPosition = TpsMachineCatalog.NormalizeOriginPosition(
+                        reloaded.FactoryOriginPosition, _activeProfile.FactoryOriginPosition);
+                }
+                catch
+                {
+                    // Keep existing FactoryOriginPosition if folder is temporarily unavailable
+                }
+            }
 
-        var customRec = _settings.CustomMachinePresets.FirstOrDefault(c =>
-            string.Equals(c.Id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase));
-        if (customRec != null)
-            customRec.OriginPosition = normalized;
+            _settings.OriginOverridesByProfile.Remove(_activeProfile.Id);
+            _activeProfile.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(
+                _activeProfile.FactoryOriginPosition, _activeProfile.OriginPosition);
+            _activeProfile.OriginIsManualOverride = false;
 
-        SaveSettings();
-        AppendLog($"Ponto zero de '{_activeProfile.Name}' alterado para {normalized}.");
+            var customRec = _settings.CustomMachinePresets.FirstOrDefault(c =>
+                string.Equals(c.Id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase));
+            if (customRec != null)
+                customRec.OriginPosition = null;
+
+            SaveSettings();
+            AppendLog($"Ponto zero de '{_activeProfile.Name}' reposto para o padrão de fábrica ({_activeProfile.OriginPosition}).");
+        }
+        else
+        {
+            string factory = TpsMachineCatalog.NormalizeOriginPosition(_activeProfile.FactoryOriginPosition, _activeProfile.OriginPosition);
+            string rawOrigin = GetStr(p, "originPosition");
+            string normalized = TpsMachineCatalog.NormalizeOriginPosition(rawOrigin, factory);
+            bool isManual = !string.Equals(normalized, factory, StringComparison.OrdinalIgnoreCase);
+
+            _activeProfile.OriginPosition = normalized;
+            _activeProfile.OriginIsManualOverride = isManual;
+
+            if (isManual)
+                _settings.OriginOverridesByProfile[_activeProfile.Id] = normalized;
+            else
+                _settings.OriginOverridesByProfile.Remove(_activeProfile.Id);
+
+            var customRec = _settings.CustomMachinePresets.FirstOrDefault(c =>
+                string.Equals(c.Id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase));
+            if (customRec != null)
+                customRec.OriginPosition = isManual ? normalized : null;
+
+            SaveSettings();
+            AppendLog($"Ponto zero de '{_activeProfile.Name}' alterado para {normalized}.");
+        }
+
         return new
         {
             profiles = _profiles.Select(MapProfileDto).ToList(),
@@ -1123,6 +1166,7 @@ public sealed class BridgeDispatcher : IDisposable
                     var loaded = TpsParametersParser.LoadFromDirectory(selectedDir);
                     loaded.Id = BuildStableFolderId(selectedDir);
                     loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
+                    _settings.OriginOverridesByProfile.Remove(loaded.Id);
                     EnsureCuttersAndOverrides(loaded);
                     int idx = _profiles.FindIndex(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
                     if (idx >= 0)
@@ -1326,14 +1370,20 @@ public sealed class BridgeDispatcher : IDisposable
             }
         }
 
+        profile.FactoryOriginPosition = TpsMachineCatalog.NormalizeOriginPosition(
+            profile.FactoryOriginPosition, profile.OriginPosition);
+
         if (_settings.OriginOverridesByProfile.TryGetValue(profile.Id, out var savedOrigin) &&
             !string.IsNullOrWhiteSpace(savedOrigin))
         {
-            profile.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(savedOrigin, profile.OriginPosition);
+            string normalized = TpsMachineCatalog.NormalizeOriginPosition(savedOrigin, profile.FactoryOriginPosition);
+            profile.OriginPosition = normalized;
+            profile.OriginIsManualOverride = !string.Equals(normalized, profile.FactoryOriginPosition, StringComparison.OrdinalIgnoreCase);
         }
         else
         {
-            profile.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(profile.OriginPosition);
+            profile.OriginPosition = profile.FactoryOriginPosition;
+            profile.OriginIsManualOverride = false;
         }
     }
 
@@ -1499,6 +1549,8 @@ public sealed class BridgeDispatcher : IDisposable
         p.TableWidthMm,
         p.TableHeightMm,
         p.OriginPosition,
+        p.FactoryOriginPosition,
+        p.OriginIsManualOverride,
         p.CutterMode,
         p.AutoToolHeightX,
         p.AutoToolHeightY,

@@ -201,6 +201,8 @@ public sealed class MachineProfile
     public double TableWidthMm { get; set; } = 2500.0;
     public double TableHeightMm { get; set; } = 1600.0;
     public string OriginPosition { get; set; } = "RightBottom";
+    public string FactoryOriginPosition { get; set; } = "RightBottom";
+    public bool OriginIsManualOverride { get; set; }
     public CutterMode CutterMode { get; set; } = CutterMode.TripleHead;
     public double AutoToolHeightX { get; set; } = 10.0;
     public double AutoToolHeightY { get; set; } = -40.0;

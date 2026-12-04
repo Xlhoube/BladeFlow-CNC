@@ -30,7 +30,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.3');
+  const [appVersion, setAppVersion] = useState<string>('0.7.4');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -227,11 +227,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSetOriginPosition = async (originPosition: string) => {
+  const handleSetOriginPosition = async (originPosition: string | null, useFactory = false) => {
     const res = await bridge.invoke<{
       profiles: MachineProfile[];
       activeProfile: MachineProfile;
-    }>('profile.setOrigin', { originPosition });
+    }>('profile.setOrigin', useFactory ? { useFactory: true } : { originPosition });
     if (res?.activeProfile) {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);

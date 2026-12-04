@@ -53,7 +53,7 @@ interface MachineLibraryModalProps {
   productionReady: boolean;
   onSelectProfile: (id: string) => void;
   onConfigureCustom: (familyCode: string, widthMm: number, heightMm: number, name: string) => Promise<void>;
-  onSetOriginPosition: (originPosition: string) => Promise<void>;
+  onSetOriginPosition: (originPosition: string | null, useFactory?: boolean) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onImportTpsFolder: () => void;
   onSetProductionReady: (ready: boolean) => Promise<void>;
@@ -86,6 +86,9 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   const [customName, setCustomName] = useState<string>('');
   const [busyCustom, setBusyCustom] = useState(false);
   const [busyOrigin, setBusyOrigin] = useState(false);
+  const [manualOriginEdit, setManualOriginEdit] = useState<boolean>(
+    Boolean(activeProfile.originIsManualOverride)
+  );
   const [busyReady, setBusyReady] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
@@ -94,6 +97,13 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
     setCustomW(String(Math.round(activeProfile.tableWidthMm)));
     setCustomH(String(Math.round(activeProfile.tableHeightMm)));
   }, [activeProfile.id, activeProfile.tableWidthMm, activeProfile.tableHeightMm]);
+
+  useEffect(() => {
+    setManualOriginEdit(Boolean(activeProfile.originIsManualOverride));
+  }, [activeProfile.id, activeProfile.originIsManualOverride]);
+
+  const factoryOrigin =
+    activeProfile.factoryOriginPosition || activeProfile.originPosition || 'RightBottom';
 
   const activeFamilyObj =
     catalog.find((f) => f.familyCode === selectedFamily) || catalog[0];
@@ -309,43 +319,108 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
 
           {/* 4. Origin Corner Selector (0,0) */}
           <div className="bg-[#161f30] border border-[#263248] rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
                 <Compass size={14} className="text-cyan-400" />
-                <span>4. Ponto Zero da Mesa (0, 0) — Máquina Activa</span>
+                <span>4. Ponto Zero da Mesa (0, 0) — {activeProfile.name}</span>
               </div>
-              <span className="text-[11px] text-cyan-300 font-medium">
-                Actual: {formatOriginCornerLabel(activeProfile.originPosition)}
-              </span>
-            </div>
-
-            <div className="relative bg-[#0b0f17] border border-[#2d3b55] rounded-lg p-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                {ORIGIN_CORNERS.map((corner) => {
-                  const isActiveOrigin = activeProfile.originPosition === corner.id;
-                  return (
+              <div className="flex items-center gap-2">
+                {activeProfile.originIsManualOverride ? (
+                  <>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                      Ajuste Manual
+                    </span>
                     <button
-                      key={corner.id}
                       type="button"
                       disabled={busyOrigin}
                       onClick={async () => {
                         setBusyOrigin(true);
                         try {
-                          await onSetOriginPosition(corner.id);
+                          await onSetOriginPosition(null, true);
+                          setManualOriginEdit(false);
                         } finally {
                           setBusyOrigin(false);
                         }
                       }}
-                      className={`text-left rounded-md px-3 py-2 border transition flex items-center justify-between gap-2 disabled:opacity-60 ${
+                      className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1a2234] hover:bg-emerald-500/20 border border-[#2d3b55] hover:border-emerald-400/60 text-emerald-300 transition disabled:opacity-50"
+                    >
+                      Usar de Fábrica
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+                    De Fábrica ({formatOriginCornerLabel(factoryOrigin)})
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 bg-[#0e1420] border border-[#263248] rounded-md px-3 py-2 cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-slate-200">
+                  Seguir automaticamente os parâmetros de fábrica (EightAxis.ini)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Padrão desta máquina: <span className="text-cyan-300 font-medium">{formatOriginCornerLabel(factoryOrigin)}</span>. Desactiva apenas se esta mesa tiver sensores montados noutro canto.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={!manualOriginEdit}
+                disabled={busyOrigin}
+                onChange={async (e) => {
+                  const followFactory = e.target.checked;
+                  if (followFactory) {
+                    setBusyOrigin(true);
+                    try {
+                      await onSetOriginPosition(null, true);
+                      setManualOriginEdit(false);
+                    } finally {
+                      setBusyOrigin(false);
+                    }
+                  } else {
+                    setManualOriginEdit(true);
+                  }
+                }}
+                className="accent-emerald-500 w-4 h-4 shrink-0 cursor-pointer"
+              />
+            </label>
+
+            <div className="relative bg-[#0b0f17] border border-[#2d3b55] rounded-lg p-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                {ORIGIN_CORNERS.map((corner) => {
+                  const isActiveOrigin = activeProfile.originPosition === corner.id;
+                  const isFactoryCorner = factoryOrigin === corner.id;
+                  return (
+                    <button
+                      key={corner.id}
+                      type="button"
+                      disabled={busyOrigin || !manualOriginEdit}
+                      onClick={async () => {
+                        setBusyOrigin(true);
+                        try {
+                          await onSetOriginPosition(corner.id, false);
+                        } finally {
+                          setBusyOrigin(false);
+                        }
+                      }}
+                      className={`text-left rounded-md px-3 py-2 border transition flex items-center justify-between gap-2 ${
+                        !manualOriginEdit ? 'cursor-default opacity-85' : 'hover:border-cyan-500/60'
+                      } ${
                         isActiveOrigin
                           ? 'bg-cyan-500/15 border-cyan-400/80 text-cyan-100 shadow-sm shadow-cyan-950/50'
-                          : 'bg-[#121a28] border-[#263248] hover:border-cyan-500/50 text-slate-300'
+                          : 'bg-[#121a28] border-[#263248] text-slate-300'
                       }`}
                     >
                       <div>
-                        <div className="text-xs font-bold flex items-center gap-1.5">
+                        <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
                           <span>{corner.label}</span>
                           <span className="text-[10px] font-mono text-slate-400">(#{corner.code})</span>
+                          {isFactoryCorner && (
+                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-200 border border-slate-600/70">
+                              Fábrica
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] font-mono text-slate-400 mt-0.5">{corner.axes}</div>
                       </div>
@@ -358,10 +433,6 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                   );
                 })}
               </div>
-            </div>
-
-            <div className="text-[11px] text-slate-400 leading-relaxed">
-              Pré-preenchido automaticamente pelos parâmetros da máquina (X9/S2: Inf. Direito · CZ: Inf. Esquerdo). Em Modo Técnico (S3M) podes ajustar o canto conforme os sensores da mesa.
             </div>
           </div>
 

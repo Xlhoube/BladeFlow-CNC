@@ -102,6 +102,8 @@ export interface MachineProfile {
   tableWidthMm: number;
   tableHeightMm: number;
   originPosition: string;
+  factoryOriginPosition?: string;
+  originIsManualOverride?: boolean;
   cutterMode: string;
   autoToolHeightX: number;
   autoToolHeightY: number;
