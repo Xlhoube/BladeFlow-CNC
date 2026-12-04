@@ -13,6 +13,7 @@ using BladeFlow.Core.Models;
 using BladeFlow.Core.Motion;
 using BladeFlow.Core.Planning;
 using BladeFlow.Core.Spindle;
+using BladeFlow.Core.Vision;
 
 namespace BladeFlow.App;
 
@@ -29,12 +30,15 @@ public sealed class BridgeDispatcher : IDisposable
     private readonly Action<string> _emitEventJson;
     private readonly List<MachineProfile> _profiles = new();
     private MachineProfile _activeProfile;
+    private VectorDocument _originalDocument;
     private VectorDocument _document;
     private CutPlan _plan;
     private HardwareSafetyOptions _hardwareSafety = new();
     private JobExecutionOptions _jobOptions = new();
     private readonly ModbusSpindleController _spindleController = new();
     private IMotionController _controller;
+    private ICameraService _camera = new SimulatedCameraService { SimulatedShiftX = 1.8, SimulatedShiftY = -1.2 };
+    private AlignmentResult? _lastAlignment;
 
     public BridgeDispatcher(Form ownerForm, Action<string> emitEventJson)
     {
@@ -44,12 +48,31 @@ public sealed class BridgeDispatcher : IDisposable
         LoadDefaultProfiles();
         _activeProfile = _profiles[0];
         _document = LoadInitialDocument();
+        _originalDocument = CloneDoc(_document);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
 
         _controller = new SimulatedMotionController();
         _controller.StateChanged += OnControllerStateChanged;
         _ = _controller.ConnectAsync(_activeProfile);
+        _ = ConnectDefaultCameraAsync();
     }
+
+    private async Task ConnectDefaultCameraAsync()
+    {
+        var camParams = BuildCameraParamsFromProfile(_activeProfile);
+        await _camera.ConnectAsync(camParams);
+        if (_camera is SimulatedCameraService simCam)
+            simCam.SetNominalMarks(_document.RegistrationMarks);
+    }
+
+    private static CameraParameters BuildCameraParamsFromProfile(MachineProfile p) => new()
+    {
+        Exposure = p.Camera.Exposure > 0 ? p.Camera.Exposure : 17800.0,
+        Gain = p.Camera.Gain,
+        Threshold = p.Camera.Threshold0 > 0 ? p.Camera.Threshold0 : 80,
+        MmPerPixel = Math.Abs(p.Camera.ScaleB) > 1e-4 ? Math.Abs(p.Camera.ScaleB) : 0.0525,
+        ExpectedMarkRadiusMm = 3.0
+    };
 
     private void LoadDefaultProfiles()
     {
@@ -157,7 +180,13 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.stop" => await StopJobAsync(),
                 "motion.estop" => CallVoid(() => _controller.EmergencyStop()),
                 "motion.reset" => _controller.ResetAlarm(),
-                "ccd.detectMarks" => DetectMarksStub(),
+                "ccd.connect" => await SwitchCameraModeAsync(GetBool(p, "hardware")),
+                "ccd.setParams" => UpdateCameraParams(p),
+                "ccd.captureFrame" => await CaptureFrameDtoAsync(),
+                "ccd.generateMarks" => GenerateMarks(),
+                "ccd.scanAndAlign" => await ScanAndAlignAsync(),
+                "ccd.resetAlignment" => ResetAlignment(),
+                "ccd.detectMarks" => _document.RegistrationMarks,
                 _ => throw new InvalidOperationException($"Unknown bridge method: {method}")
             };
 
@@ -178,7 +207,8 @@ public sealed class BridgeDispatcher : IDisposable
         state = _controller.GetState(),
         jobOptions = _jobOptions,
         spindleConfig = _spindleController.Config,
-        gtsAvailable = GtsNativeBridge.IsGtsDllAvailable(_activeProfile.SourceFolderPath)
+        gtsAvailable = GtsNativeBridge.IsGtsDllAvailable(_activeProfile.SourceFolderPath),
+        mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath)
     };
 
     private async Task<object> SelectProfileAsync(string profileId)
@@ -186,9 +216,132 @@ public sealed class BridgeDispatcher : IDisposable
         var found = _profiles.FirstOrDefault(x => x.Id == profileId) ?? _activeProfile;
         _activeProfile = found;
         await _controller.ConnectAsync(_activeProfile);
+        _camera.UpdateParameters(BuildCameraParamsFromProfile(_activeProfile));
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return MapProfileDto(_activeProfile);
     }
+
+    private async Task<object> SwitchCameraModeAsync(bool hardware)
+    {
+        if (hardware)
+        {
+            var cam = new HikvisionCameraService(_activeProfile.SourceFolderPath);
+            bool ok = await cam.ConnectAsync(_camera.Parameters);
+            if (!ok)
+            {
+                string msg = cam.StatusMessage;
+                cam.Dispose();
+                throw new InvalidOperationException(msg);
+            }
+            await SwapCameraAsync(cam);
+        }
+        else
+        {
+            var sim = new SimulatedCameraService { SimulatedShiftX = 1.8, SimulatedShiftY = -1.2 };
+            sim.SetNominalMarks(_document.RegistrationMarks);
+            await sim.ConnectAsync(_camera.Parameters);
+            await SwapCameraAsync(sim);
+        }
+
+        return new
+        {
+            isHardware = _camera.IsHardware,
+            isConnected = _camera.IsConnected,
+            statusMessage = _camera.StatusMessage,
+            parameters = _camera.Parameters,
+            mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath)
+        };
+    }
+
+    private async Task SwapCameraAsync(ICameraService next)
+    {
+        var old = _camera;
+        await old.DisconnectAsync();
+        old.Dispose();
+        _camera = next;
+    }
+
+    private CameraParameters UpdateCameraParams(JsonElement p)
+    {
+        var cur = _camera.Parameters;
+        var next = new CameraParameters
+        {
+            Exposure = p.TryGetProperty("exposure", out var ex) && ex.TryGetDouble(out double ev) ? ev : cur.Exposure,
+            Gain = p.TryGetProperty("gain", out var gn) && gn.TryGetDouble(out double gv) ? gv : cur.Gain,
+            Threshold = GetInt(p, "threshold", cur.Threshold),
+            MmPerPixel = p.TryGetProperty("mmPerPixel", out var mp) && mp.TryGetDouble(out double mv) ? mv : cur.MmPerPixel,
+            ExpectedMarkRadiusMm = cur.ExpectedMarkRadiusMm
+        };
+        _camera.UpdateParameters(next);
+        return _camera.Parameters;
+    }
+
+    private async Task<object> CaptureFrameDtoAsync()
+    {
+        if (!_camera.IsConnected)
+            await _camera.ConnectAsync(BuildCameraParamsFromProfile(_activeProfile));
+
+        var st = _controller.GetState();
+        var frame = await _camera.CaptureFrameAsync(st.X, st.Y);
+        var detected = frame != null
+            ? RegistrationMarkDetector.DetectBestMark(frame, _camera.Parameters)
+            : new DetectedMarkResult { Found = false };
+
+        return new
+        {
+            width = frame?.Width ?? 320,
+            height = frame?.Height ?? 240,
+            grayBase64 = frame != null ? Convert.ToBase64String(frame.GrayPixels) : "",
+            detectedMark = detected,
+            isHardware = _camera.IsHardware,
+            statusMessage = _camera.StatusMessage,
+            mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
+            parameters = _camera.Parameters
+        };
+    }
+
+    private object GenerateMarks()
+    {
+        RegistrationScanCoordinator.EnsureFourCornerMarks(_originalDocument);
+        RegistrationScanCoordinator.EnsureFourCornerMarks(_document);
+        if (_camera is SimulatedCameraService simCam)
+            simCam.SetNominalMarks(_document.RegistrationMarks);
+        return new { document = _document };
+    }
+
+    private async Task<object> ScanAndAlignAsync()
+    {
+        var (res, aligned) = await RegistrationScanCoordinator.ScanAndAlignAsync(
+            _originalDocument,
+            _activeProfile,
+            _controller,
+            _camera);
+
+        _lastAlignment = res;
+        if (res.Success)
+        {
+            _document = aligned;
+            _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        }
+
+        return new
+        {
+            document = _document,
+            plan = _plan,
+            alignment = res
+        };
+    }
+
+    private object ResetAlignment()
+    {
+        _lastAlignment = null;
+        _document = CloneDoc(_originalDocument);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        return new { document = _document, plan = _plan, alignment = _lastAlignment };
+    }
+
+    private static VectorDocument CloneDoc(VectorDocument src)
+        => ContourAlignmentSolver.ApplyToDocument(src, new AffineTransform2D());
 
     private async Task<ControllerState> SwitchControllerModeAsync(string modeStr)
     {
@@ -289,6 +442,7 @@ public sealed class BridgeDispatcher : IDisposable
         {
             gtsAvailable = dllPath != null,
             gtsDllPath = dllPath,
+            mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
             cardConnected = st.Mode == ControllerMode.GtsHardware && st.RunState != MachineRunState.Disconnected,
             mode = st.Mode,
             safetyOptions = _hardwareSafety,
@@ -349,6 +503,8 @@ public sealed class BridgeDispatcher : IDisposable
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
                 {
                     _document = FileImporterRegistry.ImportFile(dlg.FileName);
+                    _originalDocument = CloneDoc(_document);
+                    _lastAlignment = null;
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new { document = _document, plan = _plan });
                 }
@@ -370,6 +526,8 @@ public sealed class BridgeDispatcher : IDisposable
         byte[] bytes = Convert.FromBase64String(contentBase64);
         using var ms = new MemoryStream(bytes);
         _document = FileImporterRegistry.ImportStream(ms, fileName);
+        _originalDocument = CloneDoc(_document);
+        _lastAlignment = null;
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
@@ -381,6 +539,8 @@ public sealed class BridgeDispatcher : IDisposable
         {
             int idx = _document.Layers.FindIndex(l => l.Id == updated.Id);
             if (idx >= 0) _document.Layers[idx] = updated;
+            int origIdx = _originalDocument.Layers.FindIndex(l => l.Id == updated.Id);
+            if (origIdx >= 0) _originalDocument.Layers[origIdx] = updated;
         }
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
@@ -433,6 +593,8 @@ public sealed class BridgeDispatcher : IDisposable
                     GetDouble(p, "gapY", 10));
                 break;
         }
+        _originalDocument = CloneDoc(_document);
+        _lastAlignment = null;
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
@@ -484,12 +646,6 @@ public sealed class BridgeDispatcher : IDisposable
     {
         await _controller.StopAsync();
         return true;
-    }
-
-    private List<RegistrationMark> DetectMarksStub()
-    {
-        foreach (var m in _document.RegistrationMarks) m.Detected = true;
-        return _document.RegistrationMarks;
     }
 
     private static bool CallVoid(Action fn)
@@ -544,6 +700,7 @@ public sealed class BridgeDispatcher : IDisposable
     {
         _controller.StateChanged -= OnControllerStateChanged;
         _controller.Dispose();
+        _camera.Dispose();
         _spindleController.Dispose();
     }
 }

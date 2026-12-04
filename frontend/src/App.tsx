@@ -6,6 +6,7 @@ import { BedCanvas } from './components/BedCanvas';
 import { CameraPip } from './components/CameraPip';
 import { RightPanel } from './components/RightPanel';
 import type {
+  AlignmentResultDto,
   ControllerState,
   CutPlan,
   JobExecutionOptions,
@@ -28,6 +29,8 @@ export const App: React.FC = () => {
   });
   const [state, setState] = useState<ControllerState | null>(null);
   const [gtsAvailable, setGtsAvailable] = useState(false);
+  const [mvAvailable, setMvAvailable] = useState(false);
+  const [alignment, setAlignment] = useState<AlignmentResultDto | null>(null);
   const [jobOptions, setJobOptions] = useState<JobExecutionOptions>({
     dryRun: false,
     applyHeightMap: false,
@@ -59,6 +62,7 @@ export const App: React.FC = () => {
         jobOptions?: JobExecutionOptions;
         spindleConfig?: SpindleConfig;
         gtsAvailable: boolean;
+        mvAvailable?: boolean;
       }>('app.init');
 
       setProfiles(init.profiles);
@@ -71,6 +75,7 @@ export const App: React.FC = () => {
       if (init.jobOptions) setJobOptions(init.jobOptions);
       if (init.spindleConfig) setSpindleConfig(init.spindleConfig);
       setGtsAvailable(init.gtsAvailable);
+      setMvAvailable(Boolean(init.mvAvailable));
 
       unsub = bridge.subscribeTelemetry((st) => setState(st));
     })();
@@ -108,6 +113,7 @@ export const App: React.FC = () => {
       if (res?.document) {
         setDoc(res.document);
         setPlan(res.plan);
+        setAlignment(null);
       }
       return;
     }
@@ -126,6 +132,7 @@ export const App: React.FC = () => {
       });
       setDoc(res.document);
       setPlan(res.plan);
+      setAlignment(null);
     };
     input.click();
   };
@@ -138,6 +145,7 @@ export const App: React.FC = () => {
     if (res?.document) {
       setDoc(res.document);
       setPlan(res.plan);
+      setAlignment(null);
     }
   };
 
@@ -171,6 +179,7 @@ export const App: React.FC = () => {
     });
     setDoc(res.document);
     setPlan(res.plan);
+    setAlignment(null);
   };
 
   const handleUpdateJobOptions = async (opts: Partial<JobExecutionOptions>) => {
@@ -191,6 +200,33 @@ export const App: React.FC = () => {
       if (next) setState(next);
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Não foi possível ligar à placa Googoltech GTS.');
+    }
+  };
+
+  const handleGenerateMarks = async () => {
+    const res = await bridge.invoke<{ document: VectorDocument }>('ccd.generateMarks');
+    if (res?.document) setDoc(res.document);
+  };
+
+  const handleScanAndAlign = async () => {
+    const res = await bridge.invoke<{
+      document: VectorDocument;
+      plan: CutPlan;
+      alignment: AlignmentResultDto;
+    }>('ccd.scanAndAlign');
+    if (res?.document) {
+      setDoc(res.document);
+      setPlan(res.plan);
+      setAlignment(res.alignment);
+    }
+  };
+
+  const handleResetAlignment = async () => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('ccd.resetAlignment');
+    if (res?.document) {
+      setDoc(res.document);
+      setPlan(res.plan);
+      setAlignment(null);
     }
   };
 
@@ -255,12 +291,11 @@ export const App: React.FC = () => {
             <CameraPip
               camera={activeProfile.camera}
               marks={doc.registrationMarks}
-              headX={state.x}
-              headY={state.y}
-              onDetectMarks={async () => {
-                const marks = await bridge.invoke<VectorDocument['registrationMarks']>('ccd.detectMarks');
-                if (marks) setDoc((prev) => ({ ...prev, registrationMarks: marks }));
-              }}
+              mvAvailable={mvAvailable}
+              alignment={alignment}
+              onGenerateMarks={handleGenerateMarks}
+              onScanAndAlign={handleScanAndAlign}
+              onResetAlignment={handleResetAlignment}
               onClose={() => setShowCameraPip(false)}
             />
           )}

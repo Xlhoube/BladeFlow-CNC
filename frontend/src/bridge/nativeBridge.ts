@@ -1,4 +1,7 @@
 import type {
+  AlignmentResultDto,
+  CameraFrameDto,
+  CameraParametersDto,
   ControllerState,
   CutOperationType,
   CutPlan,
@@ -271,9 +274,17 @@ class NativeBridge {
   private telemetryListeners = new Set<TelemetryListener>();
   private mockProfiles = [...SAMPLE_PROFILES];
   private mockActiveProfile = SAMPLE_PROFILES[0];
+  private mockOrigDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
   private mockDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
   private mockSimTimer: number | null = null;
   private mockPaused = false;
+  private mockCamParams: CameraParametersDto = {
+    exposure: 17800,
+    gain: 5,
+    threshold: 80,
+    mmPerPixel: 0.0525,
+    expectedMarkRadiusMm: 3,
+  };
   private mockJobOptions: JobExecutionOptions = {
     dryRun: false,
     applyHeightMap: false,
@@ -382,6 +393,43 @@ class NativeBridge {
     return JSON.parse(JSON.stringify(this.mockState));
   }
 
+  private buildMockFrame(): CameraFrameDto {
+    const w = 160;
+    const h = 120;
+    const arr = new Uint8Array(w * h);
+    const cx = w / 2 + 12;
+    const cy = h / 2 - 8;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        arr[y * w + x] = d <= 11 ? 24 : 165;
+      }
+    }
+    let bin = '';
+    arr.forEach((b) => (bin += String.fromCharCode(b)));
+    return {
+      width: w,
+      height: h,
+      grayBase64: btoa(bin),
+      detectedMark: {
+        found: true,
+        centerX: cx,
+        centerY: cy,
+        radiusPx: 11,
+        offsetXPx: 12,
+        offsetYPx: 8,
+        offsetXMm: 1.8,
+        offsetYMm: -1.2,
+        circularity: 0.96,
+        confidence: 0.96,
+      },
+      isHardware: false,
+      statusMessage: 'Câmara CCD simulada ligada',
+      mvAvailable: false,
+      parameters: this.mockCamParams,
+    };
+  }
+
   private async handleMock(method: string, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
       case 'app.init':
@@ -394,6 +442,7 @@ class NativeBridge {
           jobOptions: this.mockJobOptions,
           spindleConfig: this.mockSpindleConfig,
           gtsAvailable: false,
+          mvAvailable: false,
         };
       case 'profile.select': {
         const found = this.mockProfiles.find((p) => p.id === params.profileId);
@@ -407,11 +456,8 @@ class NativeBridge {
       case 'file.importContent': {
         const fileName = String(params.fileName || 'trabalho.dxf');
         const ext = fileName.split('.').pop()?.toUpperCase() || 'DXF';
-        this.mockDoc = {
-          ...JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC)),
-          fileName,
-          format: ext,
-        };
+        this.mockDoc = { ...JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC)), fileName, format: ext };
+        this.mockOrigDoc = JSON.parse(JSON.stringify(this.mockDoc));
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
       case 'layer.update': {
@@ -461,42 +507,51 @@ class NativeBridge {
           this.mockDoc.layers.forEach((l) => l.paths.forEach((p) => p.points.forEach((pt) => { minX = Math.min(minX, pt.x); minY = Math.min(minY, pt.y); maxX = Math.max(maxX, pt.x); maxY = Math.max(maxY, pt.y); })));
           const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
           this.mockDoc.layers.forEach((l) => l.paths.forEach((p) => (p.points = p.points.map((pt) => ({ x: action === 'mirrorH' ? 2 * cx - pt.x : pt.x, y: action === 'mirrorV' ? 2 * cy - pt.y : pt.y })))));
-        } else if (action === 'array') {
-          const cols = Math.max(1, Number(params.cols || 2));
-          const rows = Math.max(1, Number(params.rows || 1));
-          const gapX = Number(params.gapX ?? 10);
-          const gapY = Number(params.gapY ?? 10);
-          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-          this.mockDoc.layers.forEach((l) => l.paths.forEach((p) => p.points.forEach((pt) => { minX = Math.min(minX, pt.x); minY = Math.min(minY, pt.y); maxX = Math.max(maxX, pt.x); maxY = Math.max(maxY, pt.y); })));
-          const stepX = maxX - minX + gapX;
-          const stepY = maxY - minY + gapY;
-          this.mockDoc.layers.forEach((l) => {
-            const orig = [...l.paths];
-            for (let r = 0; r < rows; r++) {
-              for (let c = 0; c < cols; c++) {
-                if (r === 0 && c === 0) continue;
-                orig.forEach((p) => l.paths.push({ isClosed: p.isClosed, points: p.points.map((pt) => ({ x: pt.x + c * stepX, y: pt.y + r * stepY })) }));
-              }
-            }
-          });
         }
+        this.mockOrigDoc = JSON.parse(JSON.stringify(this.mockDoc));
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
-      case 'spindle.configure':
-        this.mockSpindleConfig = {
-          ...this.mockSpindleConfig,
-          ...(params as Partial<SpindleConfig>),
+      case 'ccd.connect':
+        if (params.hardware) throw new Error('MvCameraControl.dll não encontrada neste PC.');
+        return { isHardware: false, isConnected: true, statusMessage: 'Simulador CCD ligado', parameters: this.mockCamParams, mvAvailable: false };
+      case 'ccd.setParams':
+        this.mockCamParams = { ...this.mockCamParams, ...(params as Partial<CameraParametersDto>) };
+        return this.mockCamParams;
+      case 'ccd.captureFrame':
+        return this.buildMockFrame();
+      case 'ccd.generateMarks':
+        return { document: this.mockDoc };
+      case 'ccd.scanAndAlign': {
+        this.mockDoc = JSON.parse(JSON.stringify(this.mockOrigDoc));
+        this.mockDoc.layers.forEach((l) =>
+          l.paths.forEach((p) => (p.points = p.points.map((pt) => ({ x: pt.x + 1.8, y: pt.y - 1.2 }))))
+        );
+        this.mockDoc.registrationMarks = this.mockDoc.registrationMarks.map((m) => ({ ...m, detected: true }));
+        const alignment: AlignmentResultDto = {
+          success: true,
+          rotationDeg: 0.0,
+          scaleX: 1.0,
+          scaleY: 1.0,
+          translationXMm: 1.8,
+          translationYMm: -1.2,
+          maxResidualMm: 0.01,
+          rmsErrorMm: 0.005,
+          marksUsed: this.mockDoc.registrationMarks.length,
+          message: 'Alinhamento concluído (4 marcas · erro máx. 0.010 mm)',
         };
+        return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc), alignment };
+      }
+      case 'ccd.resetAlignment':
+        this.mockDoc = JSON.parse(JSON.stringify(this.mockOrigDoc));
+        return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc), alignment: null };
+      case 'spindle.configure':
+        this.mockSpindleConfig = { ...this.mockSpindleConfig, ...(params as Partial<SpindleConfig>) };
         return this.mockSpindleConfig;
       case 'job.setOptions':
-        this.mockJobOptions = {
-          ...this.mockJobOptions,
-          ...(params as Partial<JobExecutionOptions>),
-        };
+        this.mockJobOptions = { ...this.mockJobOptions, ...(params as Partial<JobExecutionOptions>) };
         return { jobOptions: this.mockJobOptions, plan: buildMockCutPlan(this.mockDoc) };
       case 'motion.setServo':
         this.mockState.servoEnabled = Boolean(params.enabled);
-        this.mockState.statusMessage = this.mockState.servoEnabled ? 'Servos activos' : 'Servos desligados';
         this.emitMock();
         return this.mockState.servoEnabled;
       case 'motion.setSafetyOptions':
@@ -519,45 +574,30 @@ class NativeBridge {
         return true;
       }
       case 'motion.home':
-        if (this.mockState.monitorOnly || !this.mockState.servoEnabled) return false;
-        this.mockState.x = 0;
-        this.mockState.y = 0;
-        this.mockState.z = 10;
-        this.mockState.angleDeg = 0;
-        this.mockState.isHomed = true;
-        this.mockState.statusMessage = 'Homing concluído (0, 0)';
+        this.mockState.x = 0; this.mockState.y = 0; this.mockState.z = 10; this.mockState.isHomed = true;
         this.emitMock();
         return true;
       case 'motion.jog': {
-        if (this.mockState.monitorOnly || !this.mockState.servoEnabled) return false;
         const axis = String(params.axis || 'X');
         const delta = Number(params.deltaMm || 0);
         if (axis === 'X') this.mockState.x = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.x + delta));
         if (axis === 'Y') this.mockState.y = Math.max(0, Math.min(this.mockActiveProfile.tableHeightMm, this.mockState.y + delta));
         if (axis === 'Z') this.mockState.z = Math.max(-50, Math.min(60, this.mockState.z + delta));
-        this.mockState.statusMessage = `Jog ${axis} → X:${this.mockState.x.toFixed(1)} Y:${this.mockState.y.toFixed(1)}`;
         this.emitMock();
         return true;
       }
       case 'motion.setOrigin':
         this.mockState.workOriginX = this.mockState.x;
         this.mockState.workOriginY = this.mockState.y;
-        this.mockState.statusMessage = `Origem definida em (${this.mockState.x.toFixed(1)}, ${this.mockState.y.toFixed(1)})`;
         this.emitMock();
         return true;
       case 'motion.measureHeight':
         this.mockState.calibratedToolZ = -2.5;
-        this.mockState.z = 10;
-        this.mockState.statusMessage = 'Altura calibrada (AKI Z = -2.50 mm)';
         this.emitMock();
         return true;
       case 'motion.vacuum':
-        if (params.zoneIndex !== undefined) {
-          const zIdx = Number(params.zoneIndex);
-          this.mockState.io.vacuumZonesOn[zIdx] = Boolean(params.enabled);
-        } else {
-          this.mockState.io.vacuumMasterOn = Boolean(params.enabled);
-        }
+        if (params.zoneIndex !== undefined) this.mockState.io.vacuumZonesOn[Number(params.zoneIndex)] = Boolean(params.enabled);
+        else this.mockState.io.vacuumMasterOn = Boolean(params.enabled);
         this.emitMock();
         return true;
       case 'motion.spindle':
@@ -567,49 +607,27 @@ class NativeBridge {
         return true;
       case 'motion.conveyor':
         this.mockState.conveyorPosMm += Number(params.distanceMm || 0);
-        this.mockState.statusMessage = `Tapete deslocado para ${this.mockState.conveyorPosMm.toFixed(1)} mm`;
         this.emitMock();
         return true;
       case 'motion.estop':
         if (this.mockSimTimer) window.clearInterval(this.mockSimTimer);
         this.mockState.runState = 'EmergencyStop';
-        this.mockState.servoEnabled = false;
-        this.mockState.dryRunActive = false;
         this.mockState.io.eStopActive = true;
-        this.mockState.io.vacuumMasterOn = false;
-        this.mockState.io.spindleOn = false;
-        this.mockState.io.penDown = false;
-        this.mockState.statusMessage = 'PARAGEM DE EMERGÊNCIA ACTIVA';
         this.emitMock();
         return true;
       case 'motion.reset':
         this.mockState.io.eStopActive = false;
         this.mockState.runState = 'Idle';
-        this.mockState.statusMessage = 'Alarme limpo — pronto';
         this.emitMock();
         return true;
       case 'motion.pause':
-        this.mockPaused = true;
-        this.mockState.runState = 'Paused';
-        this.mockState.statusMessage = 'Trabalho em pausa';
-        this.emitMock();
-        return true;
+        this.mockPaused = true; this.mockState.runState = 'Paused'; this.emitMock(); return true;
       case 'motion.resume':
-        this.mockPaused = false;
-        this.mockState.runState = 'Running';
-        this.mockState.statusMessage = 'A retomar trabalho...';
-        this.emitMock();
-        return true;
+        this.mockPaused = false; this.mockState.runState = 'Running'; this.emitMock(); return true;
       case 'motion.stop':
         if (this.mockSimTimer) window.clearInterval(this.mockSimTimer);
-        this.mockState.runState = 'Idle';
-        this.mockState.dryRunActive = false;
-        this.mockState.io.penDown = false;
-        this.mockState.statusMessage = 'Parado';
-        this.emitMock();
-        return true;
+        this.mockState.runState = 'Idle'; this.emitMock(); return true;
       case 'motion.startJob': {
-        if (this.mockState.io.eStopActive) return false;
         const dryRun = Boolean(params.dryRun);
         const plan = buildMockCutPlan(this.mockDoc);
         if (plan.segments.length === 0) return false;
@@ -619,7 +637,6 @@ class NativeBridge {
         this.mockState.runState = 'Running';
         this.mockState.dryRunActive = dryRun;
         this.mockState.totalSegments = plan.segments.length;
-        this.mockState.statusMessage = dryRun ? 'Corte no Ar (Z +10 mm)...' : 'A executar simulação visual...';
         this.emitMock();
         this.mockSimTimer = window.setInterval(() => {
           if (this.mockPaused) return;
@@ -627,32 +644,18 @@ class NativeBridge {
             window.clearInterval(this.mockSimTimer!);
             this.mockSimTimer = null;
             this.mockState.runState = 'Idle';
-            this.mockState.dryRunActive = false;
             this.mockState.jobProgress = 1;
-            this.mockState.io.penDown = false;
-            this.mockState.z = 10;
-            this.mockState.statusMessage = 'Simulação concluída';
             this.emitMock();
             return;
           }
-          const seg = plan.segments[idx];
-          this.mockState.x = seg.x2;
-          this.mockState.y = seg.y2;
-          this.mockState.z = dryRun ? 10 : seg.z;
+          const seg = plan.segments[idx++];
+          this.mockState.x = seg.x2; this.mockState.y = seg.y2; this.mockState.z = dryRun ? 10 : seg.z;
           this.mockState.angleDeg = seg.tangentialAngleDeg;
-          this.mockState.activeSegmentIndex = idx;
-          this.mockState.jobProgress = (idx + 1) / plan.segments.length;
-          this.mockState.io.penDown = !dryRun && (seg.type === 'Cut' || seg.type === 'ToolDown');
-          idx++;
+          this.mockState.jobProgress = idx / plan.segments.length;
           this.emitMock();
         }, 55);
         return true;
       }
-      case 'ccd.detectMarks':
-        this.mockDoc.registrationMarks = this.mockDoc.registrationMarks.map((m) => ({ ...m, detected: true }));
-        this.mockState.statusMessage = `CCD: ${this.mockDoc.registrationMarks.length} marcas detectadas`;
-        this.emitMock();
-        return this.mockDoc.registrationMarks;
       default:
         return null;
     }

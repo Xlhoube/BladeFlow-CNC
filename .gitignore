@@ -7,3 +7,4 @@ src/BladeFlow.App/wwwroot/
 .vs/
 *.user
 *.suo
+release/

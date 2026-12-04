@@ -78,7 +78,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.3.0</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Googoltech GTS · v0.4.0</div>
           </div>
         </div>
 

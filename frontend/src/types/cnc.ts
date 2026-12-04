@@ -116,6 +116,8 @@ export interface RegistrationMark {
   y: number;
   radiusMm: number;
   detected: boolean;
+  measuredX?: number;
+  measuredY?: number;
 }
 
 export interface VectorDocument {
@@ -160,6 +162,51 @@ export interface SpindleConfig {
   baudRate: number;
   slaveAddress: number;
   maxRpm: number;
+}
+
+export interface CameraParametersDto {
+  exposure: number;
+  gain: number;
+  threshold: number;
+  mmPerPixel: number;
+  expectedMarkRadiusMm: number;
+}
+
+export interface DetectedMarkDto {
+  found: boolean;
+  centerX: number;
+  centerY: number;
+  radiusPx: number;
+  offsetXPx: number;
+  offsetYPx: number;
+  offsetXMm: number;
+  offsetYMm: number;
+  circularity: number;
+  confidence: number;
+}
+
+export interface CameraFrameDto {
+  width: number;
+  height: number;
+  grayBase64: string;
+  detectedMark: DetectedMarkDto;
+  isHardware: boolean;
+  statusMessage: string;
+  mvAvailable: boolean;
+  parameters: CameraParametersDto;
+}
+
+export interface AlignmentResultDto {
+  success: boolean;
+  rotationDeg: number;
+  scaleX: number;
+  scaleY: number;
+  translationXMm: number;
+  translationYMm: number;
+  maxResidualMm: number;
+  rmsErrorMm: number;
+  marksUsed: number;
+  message: string;
 }
 
 export interface ControllerState {
