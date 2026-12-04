@@ -19,6 +19,7 @@ OutputBaseFilename=BladeFlow_CNC_v{#MyAppVersion}_Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\src\BladeFlow.App\Assets\bladeflow.ico
 
 [Languages]
 Name: "portuguese"; MessagesFile: "compiler:Languages\Portuguese.isl"

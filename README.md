@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/bladeflow-logo.png" alt="BladeFlow CNC Logo" width="96" />
+</p>
+
 # BladeFlow CNC
 
 **BladeFlow CNC** is an open-source, standalone Windows 64-bit desktop CNC studio built with C# (.NET 8 + WebView2) and React/Tailwind CSS to control **TPS X9 2516** and **TPS S2** flatbed cutters via **Googoltech GTS-PCIe** (`gts.dll`) and **Hikvision Industrial CCD** (`MvCameraControl.dll`).

@@ -17,6 +17,7 @@
     <Copyright>Copyright (c) 2026 Xlhoube and BladeFlow CNC Contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/Xlhoube/BladeFlow-CNC</RepositoryUrl>
+    <ApplicationIcon>Assets\bladeflow.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />

@@ -24,6 +24,15 @@ public sealed class MainForm : Form
         BackColor = Color.FromArgb(11, 15, 23);
         StartPosition = FormStartPosition.CenterScreen;
 
+        try
+        {
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        }
+        catch
+        {
+            // Ignore icon extraction errors in headless or custom hosts.
+        }
+
         _webView = new WebView2
         {
             Dock = DockStyle.Fill,

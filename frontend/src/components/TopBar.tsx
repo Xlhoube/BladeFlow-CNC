@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Cpu,
   FolderOpen,
   FileUp,
   Play,
@@ -85,9 +84,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Brand + Machine Profile */}
       <div className="flex items-center gap-2">
         <div className="flex items-center gap-2 pr-2 border-r border-[#263248]">
-          <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
-            <Cpu size={18} />
-          </div>
+          <img
+            src="./bladeflow-icon.png"
+            alt="BladeFlow CNC"
+            className="w-8 h-8 rounded-lg border border-cyan-500/40 object-cover shadow-sm"
+          />
           <div>
             <div className="text-sm font-bold tracking-wide text-slate-100 leading-none">
               BladeFlow <span className="text-cyan-400">CNC</span>
