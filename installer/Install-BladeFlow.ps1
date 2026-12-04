@@ -25,6 +25,7 @@ Get-ChildItem -Path $SourceDir -Force | Where-Object {
     Copy-Item -Path $_.FullName -Destination $dest -Recurse -Force
 }
 Copy-Item -Path (Join-Path $SourceDir 'Uninstall-BladeFlow.ps1') -Destination (Join-Path $InstallDir 'Uninstall-BladeFlow.ps1') -Force -ErrorAction SilentlyContinue
+Get-ChildItem -Path $InstallDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 
 Write-Host ''
 Write-Host '==> A verificar WebView2 Runtime...' -ForegroundColor Cyan
