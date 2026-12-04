@@ -227,6 +227,17 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSetOriginPosition = async (originPosition: string) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+    }>('profile.setOrigin', { originPosition });
+    if (res?.activeProfile) {
+      setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile);
+    }
+  };
+
   const handleOpenMachineLibrary = () => {
     if (adminUnlocked) {
       setShowMachineLibrary(true);
@@ -642,6 +653,7 @@ export const App: React.FC = () => {
           productionReady={productionReady}
           onSelectProfile={(id) => void handleSelectProfile(id)}
           onConfigureCustom={handleConfigureCustomMachine}
+          onSetOriginPosition={handleSetOriginPosition}
           onDeleteProfile={handleDeleteProfile}
           onImportTpsFolder={() => void handleImportTpsFolder()}
           onSetProductionReady={handleSetProductionReady}

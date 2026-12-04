@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Compass,
   Cpu,
   FolderOpen,
   Lock,
@@ -12,6 +13,38 @@ import {
 } from 'lucide-react';
 import type { CatalogFamilyDto, MachineProfile } from '../types/cnc';
 
+const ORIGIN_CORNERS = [
+  {
+    id: 'LeftTop',
+    label: 'Sup. Esquerdo',
+    code: '2',
+    axes: 'X+ Dir · Y+ Baixo',
+  },
+  {
+    id: 'RightTop',
+    label: 'Sup. Direito',
+    code: '3',
+    axes: 'X+ Esq · Y+ Baixo',
+  },
+  {
+    id: 'LeftBottom',
+    label: 'Inf. Esquerdo',
+    code: '0',
+    axes: 'X+ Dir · Y+ Cima',
+  },
+  {
+    id: 'RightBottom',
+    label: 'Inf. Direito',
+    code: '1',
+    axes: 'X+ Esq · Y+ Cima',
+  },
+] as const;
+
+function formatOriginCornerLabel(originPosition?: string): string {
+  const found = ORIGIN_CORNERS.find((c) => c.id === originPosition);
+  return found ? found.label : originPosition || 'Inf. Direito';
+}
+
 interface MachineLibraryModalProps {
   catalog: CatalogFamilyDto[];
   profiles: MachineProfile[];
@@ -20,6 +53,7 @@ interface MachineLibraryModalProps {
   productionReady: boolean;
   onSelectProfile: (id: string) => void;
   onConfigureCustom: (familyCode: string, widthMm: number, heightMm: number, name: string) => Promise<void>;
+  onSetOriginPosition: (originPosition: string) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onImportTpsFolder: () => void;
   onSetProductionReady: (ready: boolean) => Promise<void>;
@@ -35,6 +69,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   productionReady,
   onSelectProfile,
   onConfigureCustom,
+  onSetOriginPosition,
   onDeleteProfile,
   onImportTpsFolder,
   onSetProductionReady,
@@ -50,6 +85,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   const [customH, setCustomH] = useState<string>(String(Math.round(activeProfile.tableHeightMm)));
   const [customName, setCustomName] = useState<string>('');
   const [busyCustom, setBusyCustom] = useState(false);
+  const [busyOrigin, setBusyOrigin] = useState(false);
   const [busyReady, setBusyReady] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
@@ -103,7 +139,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                 Biblioteca de Máquinas TPS — Modelo &amp; Tamanho de Mesa
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Máquina activa: <span className="text-cyan-300 font-semibold">{activeProfile.name}</span> ({activeProfile.tableWidthMm} × {activeProfile.tableHeightMm} mm)
+                Máquina activa: <span className="text-cyan-300 font-semibold">{activeProfile.name}</span> ({activeProfile.tableWidthMm} × {activeProfile.tableHeightMm} mm · Zero: <span className="text-emerald-300 font-medium">{formatOriginCornerLabel(activeProfile.originPosition)}</span>)
               </p>
             </div>
           </div>
@@ -271,12 +307,70 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
             </div>
           </form>
 
-          {/* 4. Auto-detected / Imported TPSParameters & Custom Saved Presets */}
+          {/* 4. Origin Corner Selector (0,0) */}
+          <div className="bg-[#161f30] border border-[#263248] rounded-lg p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                <Compass size={14} className="text-cyan-400" />
+                <span>4. Ponto Zero da Mesa (0, 0) — Máquina Activa</span>
+              </div>
+              <span className="text-[11px] text-cyan-300 font-medium">
+                Actual: {formatOriginCornerLabel(activeProfile.originPosition)}
+              </span>
+            </div>
+
+            <div className="relative bg-[#0b0f17] border border-[#2d3b55] rounded-lg p-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                {ORIGIN_CORNERS.map((corner) => {
+                  const isActiveOrigin = activeProfile.originPosition === corner.id;
+                  return (
+                    <button
+                      key={corner.id}
+                      type="button"
+                      disabled={busyOrigin}
+                      onClick={async () => {
+                        setBusyOrigin(true);
+                        try {
+                          await onSetOriginPosition(corner.id);
+                        } finally {
+                          setBusyOrigin(false);
+                        }
+                      }}
+                      className={`text-left rounded-md px-3 py-2 border transition flex items-center justify-between gap-2 disabled:opacity-60 ${
+                        isActiveOrigin
+                          ? 'bg-cyan-500/15 border-cyan-400/80 text-cyan-100 shadow-sm shadow-cyan-950/50'
+                          : 'bg-[#121a28] border-[#263248] hover:border-cyan-500/50 text-slate-300'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-bold flex items-center gap-1.5">
+                          <span>{corner.label}</span>
+                          <span className="text-[10px] font-mono text-slate-400">(#{corner.code})</span>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">{corner.axes}</div>
+                      </div>
+                      {isActiveOrigin && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-mono font-bold shrink-0">
+                          0, 0
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="text-[11px] text-slate-400 leading-relaxed">
+              Pré-preenchido automaticamente pelos parâmetros da máquina (X9/S2: Inf. Direito · CZ: Inf. Esquerdo). Em Modo Técnico (S3M) podes ajustar o canto conforme os sensores da mesa.
+            </div>
+          </div>
+
+          {/* 5. Auto-detected / Imported TPSParameters & Custom Saved Presets */}
           <div className="bg-[#161f30] border border-[#263248] rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-bold text-slate-200">
-                  4. Perfis da Máquina Real (TPSParameters) &amp; Medidas Guardadas
+                  5. Perfis da Máquina Real (TPSParameters) &amp; Medidas Guardadas
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   O BladeFlow detecta automaticamente pastas locais (ex: C:\TPS\TPSParameters) no arranque para carregar o HeightMap e desvios exactos da mesa.

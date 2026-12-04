@@ -225,6 +225,8 @@ public sealed class BridgeDispatcher : IDisposable
                     paramLibRoot);
                 if (!string.IsNullOrWhiteSpace(custom.Id))
                     built.Id = custom.Id;
+                if (!string.IsNullOrWhiteSpace(custom.OriginPosition))
+                    built.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(custom.OriginPosition, built.OriginPosition);
 
                 if (!_profiles.Any(p => string.Equals(p.Id, built.Id, StringComparison.OrdinalIgnoreCase)))
                     _profiles.Add(built);
@@ -303,6 +305,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "profile.configureCustom" => await ConfigureCustomProfileAsync(p),
                 "profile.delete" => await DeleteProfileAsync(GetStr(p, "profileId")),
                 "profile.setProductionReady" => SetProductionReady(p),
+                "profile.setOrigin" => SetProfileOrigin(p),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
                 "file.openDialog" => await OpenFileOnUiAsync(),
                 "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
@@ -448,6 +451,8 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.CustomMachinePresets.RemoveAll(c => string.Equals(c.Id, target.Id, StringComparison.OrdinalIgnoreCase));
         _settings.ProductionApprovedProfiles.RemoveAll(id => string.Equals(id, target.Id, StringComparison.OrdinalIgnoreCase));
         _settings.CommissioningByProfile.Remove(target.Id);
+        _settings.OriginOverridesByProfile.Remove(target.Id);
+        _settings.CutterOverridesByProfile.Remove(target.Id);
 
         if (!string.IsNullOrWhiteSpace(target.SourceFolderPath))
         {
@@ -516,6 +521,30 @@ public sealed class BridgeDispatcher : IDisposable
         };
     }
 
+    private object SetProfileOrigin(JsonElement p)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico (S3M) necessário para alterar o ponto zero da máquina.");
+
+        string rawOrigin = GetStr(p, "originPosition");
+        string normalized = TpsMachineCatalog.NormalizeOriginPosition(rawOrigin, _activeProfile.OriginPosition);
+        _activeProfile.OriginPosition = normalized;
+        _settings.OriginOverridesByProfile[_activeProfile.Id] = normalized;
+
+        var customRec = _settings.CustomMachinePresets.FirstOrDefault(c =>
+            string.Equals(c.Id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase));
+        if (customRec != null)
+            customRec.OriginPosition = normalized;
+
+        SaveSettings();
+        AppendLog($"Ponto zero de '{_activeProfile.Name}' alterado para {normalized}.");
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile)
+        };
+    }
+
     private async Task<object> SelectProfileAsync(string profileId)
     {
         var found = _profiles.FirstOrDefault(x => string.Equals(x.Id, profileId, StringComparison.OrdinalIgnoreCase)) ?? _activeProfile;
@@ -556,6 +585,7 @@ public sealed class BridgeDispatcher : IDisposable
         double widthMm = GetDouble(p, "widthMm", _activeProfile.TableWidthMm);
         double heightMm = GetDouble(p, "heightMm", _activeProfile.TableHeightMm);
         string customName = GetStr(p, "name");
+        string rawOrigin = GetStr(p, "originPosition");
 
         string? samplesRoot = LocateSamplesRoot(AppContext.BaseDirectory);
         string? paramLibRoot = LocateParameterLibraryRoot(AppContext.BaseDirectory);
@@ -566,6 +596,12 @@ public sealed class BridgeDispatcher : IDisposable
             string.IsNullOrWhiteSpace(customName) ? null : customName,
             samplesRoot,
             paramLibRoot);
+
+        if (!string.IsNullOrWhiteSpace(rawOrigin))
+        {
+            profile.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(rawOrigin, profile.OriginPosition);
+            _settings.OriginOverridesByProfile[profile.Id] = profile.OriginPosition;
+        }
 
         int existingIdx = _profiles.FindIndex(x => string.Equals(x.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
         EnsureCuttersAndOverrides(profile);
@@ -581,7 +617,8 @@ public sealed class BridgeDispatcher : IDisposable
             Name = profile.Name,
             FamilyCode = profile.ModelFamily,
             TableWidthMm = profile.TableWidthMm,
-            TableHeightMm = profile.TableHeightMm
+            TableHeightMm = profile.TableHeightMm,
+            OriginPosition = profile.OriginPosition
         });
 
         await SelectProfileAsync(profile.Id);
@@ -1298,6 +1335,16 @@ public sealed class BridgeDispatcher : IDisposable
                     target.Active = ov.Active;
                 }
             }
+        }
+
+        if (_settings.OriginOverridesByProfile.TryGetValue(profile.Id, out var savedOrigin) &&
+            !string.IsNullOrWhiteSpace(savedOrigin))
+        {
+            profile.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(savedOrigin, profile.OriginPosition);
+        }
+        else
+        {
+            profile.OriginPosition = TpsMachineCatalog.NormalizeOriginPosition(profile.OriginPosition);
         }
     }
 

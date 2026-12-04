@@ -83,6 +83,30 @@ public static class TpsMachineCatalog
         _ => "X9"
     };
 
+    public static string NormalizeOriginPosition(string? raw, string fallback = "RightBottom")
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return NormalizeOriginFallback(fallback);
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "0" or "leftbottom" or "bottomleft" => "LeftBottom",
+            "1" or "rightbottom" or "bottomright" => "RightBottom",
+            "2" or "lefttop" or "topleft" => "LeftTop",
+            "3" or "righttop" or "topright" => "RightTop",
+            _ => NormalizeOriginFallback(fallback)
+        };
+    }
+
+    private static string NormalizeOriginFallback(string? fallback) =>
+        (fallback ?? "RightBottom").Trim().ToLowerInvariant() switch
+        {
+            "0" or "leftbottom" or "bottomleft" => "LeftBottom",
+            "2" or "lefttop" or "topleft" => "LeftTop",
+            "3" or "righttop" or "topright" => "RightTop",
+            _ => "RightBottom"
+        };
+
     public static List<MachineProfile> BuildBuiltInProfiles(string? samplesRoot = null, string? parameterLibraryRoot = null)
     {
         var x9Template = LoadBaseTemplate("X9", samplesRoot, parameterLibraryRoot);

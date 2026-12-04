@@ -263,4 +263,67 @@ public class MachineCatalogTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void NormalizeOriginPosition_MapsAllFourCornersAndNumericIniCodes()
+    {
+        Assert.Equal("LeftBottom", TpsMachineCatalog.NormalizeOriginPosition("0"));
+        Assert.Equal("RightBottom", TpsMachineCatalog.NormalizeOriginPosition("1"));
+        Assert.Equal("LeftTop", TpsMachineCatalog.NormalizeOriginPosition("2"));
+        Assert.Equal("RightTop", TpsMachineCatalog.NormalizeOriginPosition("3"));
+
+        Assert.Equal("LeftBottom", TpsMachineCatalog.NormalizeOriginPosition("leftbottom"));
+        Assert.Equal("RightBottom", TpsMachineCatalog.NormalizeOriginPosition("BottomRight"));
+        Assert.Equal("LeftTop", TpsMachineCatalog.NormalizeOriginPosition("TopLeft"));
+        Assert.Equal("RightTop", TpsMachineCatalog.NormalizeOriginPosition("righttop"));
+
+        Assert.Equal("LeftTop", TpsMachineCatalog.NormalizeOriginPosition(null, "LeftTop"));
+        Assert.Equal("RightBottom", TpsMachineCatalog.NormalizeOriginPosition("unknown"));
+    }
+
+    [Fact]
+    public void AppSettingsStore_PersistsOriginOverridesAndCustomPresetOrigin()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowOriginSettings_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings
+            {
+                CustomMachinePresets = new List<CustomMachinePresetRecord>
+                {
+                    new()
+                    {
+                        Id = "custom-x9-2000x1500",
+                        Name = "X9 Especial",
+                        FamilyCode = "X9",
+                        TableWidthMm = 2000,
+                        TableHeightMm = 1500,
+                        OriginPosition = "LeftTop"
+                    }
+                },
+                OriginOverridesByProfile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["x9-2516"] = "RightTop",
+                    ["cz-2513"] = "LeftBottom"
+                }
+            };
+
+            store.Save(settings);
+            var reloaded = store.Load();
+
+            Assert.Single(reloaded.CustomMachinePresets);
+            Assert.Equal("LeftTop", reloaded.CustomMachinePresets[0].OriginPosition);
+            Assert.Equal("RightTop", reloaded.OriginOverridesByProfile["x9-2516"]);
+            Assert.Equal("LeftBottom", reloaded.OriginOverridesByProfile["cz-2513"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

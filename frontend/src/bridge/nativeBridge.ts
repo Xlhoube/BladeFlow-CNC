@@ -736,6 +736,22 @@ class NativeBridge {
         this.emitMock();
         return { productionReady: ready, state: this.cloneMockState() };
       }
+      case 'profile.setOrigin': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico (S3M) necessário para alterar o ponto zero da máquina.');
+        }
+        const originPosition = String(params.originPosition || 'RightBottom');
+        this.mockActiveProfile = { ...this.mockActiveProfile, originPosition };
+        this.mockProfiles = this.mockProfiles.map((p) =>
+          p.id === this.mockActiveProfile.id ? { ...p, originPosition } : p
+        );
+        this.mockState.statusMessage = `Ponto zero alterado para ${originPosition}`;
+        this.emitMock();
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+        };
+      }
       case 'profile.configureCustom': {
         const fam = String(params.familyCode || 'X9').toUpperCase();
         const w = Math.max(200, Math.min(6000, Number(params.widthMm) || 2500));

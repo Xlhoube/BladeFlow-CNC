@@ -31,6 +31,7 @@ public sealed class CustomMachinePresetRecord
     public string FamilyCode { get; set; } = "X9";
     public double TableWidthMm { get; set; } = 2500.0;
     public double TableHeightMm { get; set; } = 1600.0;
+    public string? OriginPosition { get; set; }
 }
 
 public sealed class AppSettings
@@ -42,6 +43,7 @@ public sealed class AppSettings
     public List<CustomMachinePresetRecord> CustomMachinePresets { get; set; } = new();
     public List<string> HiddenAutoDetectedFolders { get; set; } = new();
     public Dictionary<string, List<CutterHeadConfig>> CutterOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> OriginOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = true;
     public bool OutputsActiveLow { get; set; } = true;
@@ -99,6 +101,7 @@ public sealed class AppSettingsStore
             loaded.CustomMachinePresets ??= new List<CustomMachinePresetRecord>();
             loaded.HiddenAutoDetectedFolders ??= new List<string>();
             loaded.CutterOverridesByProfile ??= new Dictionary<string, List<CutterHeadConfig>>(StringComparer.OrdinalIgnoreCase);
+            loaded.OriginOverridesByProfile ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             loaded.Spindle ??= new SpindleConfig();
             loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);
             return loaded;

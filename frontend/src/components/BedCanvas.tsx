@@ -27,7 +27,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ width: 900, height: 600 });
-  const [view, setView] = useState({ scale: 0.35, offsetX: 80, offsetY: 540 });
+  const [view, setView] = useState({ scale: 0.35, offsetX: 80, offsetY: 80 });
   const [cursorMm, setCursorMm] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
@@ -42,13 +42,19 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   const [vacuumPaintMode, setVacuumPaintMode] = useState<'on' | 'off' | null>(null);
   const [hoveredZone, setHoveredZone] = useState<number | null>(null);
 
+  const originPos = profile.originPosition || 'RightBottom';
+  const isRight = originPos === 'RightBottom' || originPos === 'RightTop';
+  const isTop = originPos === 'LeftTop' || originPos === 'RightTop';
+  const xSign = isRight ? -1 : 1;
+  const ySign = isTop ? 1 : -1;
+
   const fitBed = useCallback(() => {
     const pad = 48;
     const availW = Math.max(200, size.width - pad * 2);
     const availH = Math.max(200, size.height - pad * 2);
     const scale = Math.min(availW / profile.tableWidthMm, availH / profile.tableHeightMm);
     const ox = (size.width - profile.tableWidthMm * scale) * 0.5;
-    const oy = (size.height + profile.tableHeightMm * scale) * 0.5;
+    const oy = (size.height - profile.tableHeightMm * scale) * 0.5;
     setView({ scale, offsetX: ox, offsetY: oy });
   }, [profile.tableWidthMm, profile.tableHeightMm, size.width, size.height]);
 
@@ -71,21 +77,25 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     fitBed();
   }, [fitBed, fitSignal, profile.id]);
 
-  // Coordinate conversions: machine mm (0,0 bottom-left -> Y+ up) <-> canvas px
+  // Coordinate conversions: machine mm (anchored at profile.originPosition) <-> canvas px (view.offset = bed top-left)
   const toScreen = useCallback(
     (mx: number, my: number) => ({
-      sx: view.offsetX + mx * view.scale,
-      sy: view.offsetY - my * view.scale,
+      sx: view.offsetX + (isRight ? profile.tableWidthMm - mx : mx) * view.scale,
+      sy: view.offsetY + (isTop ? my : profile.tableHeightMm - my) * view.scale,
     }),
-    [view]
+    [view, isRight, isTop, profile.tableWidthMm, profile.tableHeightMm]
   );
 
   const toMachine = useCallback(
-    (sx: number, sy: number) => ({
-      mx: (sx - view.offsetX) / view.scale,
-      my: (view.offsetY - sy) / view.scale,
-    }),
-    [view]
+    (sx: number, sy: number) => {
+      const u = (sx - view.offsetX) / view.scale;
+      const v = (sy - view.offsetY) / view.scale;
+      return {
+        mx: isRight ? profile.tableWidthMm - u : u,
+        my: isTop ? v : profile.tableHeightMm - v,
+      };
+    },
+    [view, isRight, isTop, profile.tableWidthMm, profile.tableHeightMm]
   );
 
   useEffect(() => {
@@ -101,30 +111,30 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.fillStyle = '#090d14';
     ctx.fillRect(0, 0, size.width, size.height);
 
-    const bedTL = toScreen(0, profile.tableHeightMm);
+    const bedLeft = view.offsetX;
+    const bedTop = view.offsetY;
     const bedW = profile.tableWidthMm * view.scale;
     const bedH = profile.tableHeightMm * view.scale;
 
     // Machine bed surface
     ctx.fillStyle = '#111927';
-    ctx.fillRect(bedTL.sx, bedTL.sy, bedW, bedH);
+    ctx.fillRect(bedLeft, bedTop, bedW, bedH);
 
-    // Vacuum zones (2x2 clickable grid across bed)
+    // Vacuum zones (2x2 physical quadrants across bed: Frente-Esq, Frente-Dir, Trás-Esq, Trás-Dir)
     if (showVacuumZones || vacuumPaintMode !== null) {
       const zoneLabels = ['Z1 Frente-Esq', 'Z2 Frente-Dir', 'Z3 Trás-Esq', 'Z4 Trás-Dir'];
+      const zw = bedW * 0.5;
+      const zh = bedH * 0.5;
       for (let idx = 0; idx < 4; idx++) {
         const col = idx % 2;
         const row = Math.floor(idx / 2);
-        const zx = col * (profile.tableWidthMm / 2);
-        const zy = (row + 1) * (profile.tableHeightMm / 2);
-        const p = toScreen(zx, zy);
-        const zw = (profile.tableWidthMm / 2) * view.scale;
-        const zh = (profile.tableHeightMm / 2) * view.scale;
+        const zx = bedLeft + col * zw;
+        const zy = bedTop + (1 - row) * zh;
         const active = state.io.vacuumZonesOn[idx];
         const isHoveredDuringPaint = vacuumPaintMode !== null && hoveredZone === idx;
 
         ctx.fillStyle = active ? 'rgba(16, 185, 129, 0.14)' : 'rgba(30, 41, 59, 0.25)';
-        ctx.fillRect(p.sx + 2, p.sy + 2, zw - 4, zh - 4);
+        ctx.fillRect(zx + 2, zy + 2, zw - 4, zh - 4);
         ctx.strokeStyle = isHoveredDuringPaint
           ? vacuumPaintMode === 'on'
             ? '#34d399'
@@ -133,15 +143,15 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
             ? 'rgba(16, 185, 129, 0.5)'
             : 'rgba(51, 65, 85, 0.5)';
         ctx.lineWidth = isHoveredDuringPaint ? 2 : 1;
-        ctx.strokeRect(p.sx + 2, p.sy + 2, zw - 4, zh - 4);
+        ctx.strokeRect(zx + 2, zy + 2, zw - 4, zh - 4);
 
         ctx.fillStyle = active ? '#34d399' : '#64748b';
         ctx.font = '11px Inter, system-ui, sans-serif';
-        ctx.fillText(`${zoneLabels[idx]} ${active ? '● ON' : '○ OFF'}`, p.sx + 10, p.sy + 20);
+        ctx.fillText(`${zoneLabels[idx]} ${active ? '● ON' : '○ OFF'}`, zx + 10, zy + 20);
       }
     }
 
-    // Dynamic grid (100mm or 50mm)
+    // Dynamic grid (100mm or 50mm) anchored at machine (0,0)
     const stepMm = view.scale > 0.7 ? 50 : 100;
     ctx.strokeStyle = 'rgba(51, 65, 85, 0.38)';
     ctx.lineWidth = 1;
@@ -163,13 +173,80 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     // Bed border
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(bedTL.sx, bedTL.sy, bedW, bedH);
+    ctx.strokeRect(bedLeft, bedTop, bedW, bedH);
 
-    // Bed labels (mm)
+    // Table dimensions centered above top edge
     ctx.fillStyle = '#94a3b8';
     ctx.font = '11px monospace';
-    ctx.fillText(`0, 0 (${profile.originPosition})`, bedTL.sx, bedTL.sy + bedH + 16);
-    ctx.fillText(`${profile.tableWidthMm} × ${profile.tableHeightMm} mm`, bedTL.sx, bedTL.sy - 8);
+    ctx.textAlign = 'center';
+    ctx.fillText(`${profile.tableWidthMm} × ${profile.tableHeightMm} mm`, bedLeft + bedW * 0.5, bedTop - 10);
+    ctx.textAlign = 'left';
+
+    // Real (0,0) Origin Corner Marker + X+ / Y+ Axis Arrows
+    const originPt = toScreen(0, 0);
+    const axisLen = 40;
+    const xEnd = originPt.sx + xSign * axisLen;
+    const yEnd = originPt.sy + ySign * axisLen;
+
+    // X+ axis (red)
+    ctx.strokeStyle = '#ef4444';
+    ctx.fillStyle = '#ef4444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(originPt.sx, originPt.sy);
+    ctx.lineTo(xEnd, originPt.sy);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(xEnd, originPt.sy);
+    ctx.lineTo(xEnd - xSign * 7, originPt.sy - 3.5);
+    ctx.lineTo(xEnd - xSign * 7, originPt.sy + 3.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText('X+', xEnd + xSign * 6 - (isRight ? 12 : 0), originPt.sy + (isTop ? 13 : -6));
+
+    // Y+ axis (emerald)
+    ctx.strokeStyle = '#10b981';
+    ctx.fillStyle = '#10b981';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(originPt.sx, originPt.sy);
+    ctx.lineTo(originPt.sx, yEnd);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(originPt.sx, yEnd);
+    ctx.lineTo(originPt.sx - 3.5, yEnd - ySign * 7);
+    ctx.lineTo(originPt.sx + 3.5, yEnd - ySign * 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillText('Y+', originPt.sx + (isRight ? -18 : 6), yEnd + ySign * 10);
+
+    // Origin bullseye dot
+    ctx.fillStyle = '#22d3ee';
+    ctx.beginPath();
+    ctx.arc(originPt.sx, originPt.sy, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#090d14';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const originCornerLabel =
+      originPos === 'LeftBottom'
+        ? 'Inf. Esq.'
+        : originPos === 'RightBottom'
+          ? 'Inf. Dir.'
+          : originPos === 'LeftTop'
+            ? 'Sup. Esq.'
+            : 'Sup. Dir.';
+    ctx.fillStyle = '#22d3ee';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = isRight ? 'right' : 'left';
+    ctx.fillText(
+      `0, 0 (${originCornerLabel})`,
+      originPt.sx,
+      isTop ? originPt.sy - 10 : originPt.sy + 18
+    );
+    ctx.textAlign = 'left';
 
     // Draw Vector Layers
     for (const layer of document.layers) {
@@ -236,7 +313,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
           // Midpoint tangential arrow
           const mx = (a.sx + b.sx) * 0.5;
           const my = (a.sy + b.sy) * 0.5;
-          const rad = (-seg.tangentialAngleDeg * Math.PI) / 180;
+          const rad = Math.atan2(b.sy - a.sy, b.sx - a.sx);
           ctx.save();
           ctx.translate(mx, my);
           ctx.rotate(rad);
@@ -274,25 +351,27 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         const by0 = Math.max(0, Math.min(profile.tableHeightMm, state.workOriginY + minY));
         const bx1 = Math.max(0, Math.min(profile.tableWidthMm, state.workOriginX + maxX));
         const by1 = Math.max(0, Math.min(profile.tableHeightMm, state.workOriginY + maxY));
-        const pTL = toScreen(bx0, by1);
-        const pBR = toScreen(bx1, by0);
-        const rectW = Math.max(2, pBR.sx - pTL.sx);
-        const rectH = Math.max(2, pBR.sy - pTL.sy);
+        const p0 = toScreen(bx0, by0);
+        const p1 = toScreen(bx1, by1);
+        const rx = Math.min(p0.sx, p1.sx);
+        const ry = Math.min(p0.sy, p1.sy);
+        const rectW = Math.max(2, Math.abs(p1.sx - p0.sx));
+        const rectH = Math.max(2, Math.abs(p1.sy - p0.sy));
 
         ctx.save();
         ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
-        ctx.fillRect(pTL.sx, pTL.sy, rectW, rectH);
+        ctx.fillRect(rx, ry, rectW, rectH);
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 2;
         ctx.setLineDash([7, 4]);
-        ctx.strokeRect(pTL.sx, pTL.sy, rectW, rectH);
+        ctx.strokeRect(rx, ry, rectW, rectH);
         ctx.setLineDash([]);
         ctx.fillStyle = '#fca5a5';
         ctx.font = 'bold 11px Inter, sans-serif';
         ctx.fillText(
           `Área Laser: ${(bx1 - bx0).toFixed(0)} × ${(by1 - by0).toFixed(0)} mm`,
-          pTL.sx + 4,
-          Math.max(14, pTL.sy - 6)
+          rx + 4,
+          Math.max(14, ry - 6)
         );
         ctx.restore();
       }
@@ -326,8 +405,10 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.lineTo(0, 15);
     ctx.stroke();
 
-    // Blade angle indicator
-    ctx.rotate((-state.angleDeg * Math.PI) / 180);
+    // Blade angle indicator aligned with machine origin orientation
+    const theta = (state.angleDeg * Math.PI) / 180;
+    const bladeScreenRad = Math.atan2(ySign * Math.sin(theta), xSign * Math.cos(theta));
+    ctx.rotate(bladeScreenRad);
     ctx.fillStyle = '#ef4444';
     ctx.beginPath();
     ctx.moveTo(14, 0);
@@ -336,25 +417,27 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, toScreen]);
+  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, toScreen, originPos, isRight, isTop, xSign, ySign]);
 
-  const getVacuumZoneAt = useCallback(
-    (mx: number, my: number): number | null => {
-      if (mx < 0 || mx > profile.tableWidthMm || my < 0 || my > profile.tableHeightMm) {
+  const getVacuumZoneAtScreen = useCallback(
+    (sx: number, sy: number): number | null => {
+      const u = (sx - view.offsetX) / view.scale;
+      const v = (sy - view.offsetY) / view.scale;
+      if (u < 0 || u > profile.tableWidthMm || v < 0 || v > profile.tableHeightMm) {
         return null;
       }
-      const col = mx < profile.tableWidthMm / 2 ? 0 : 1;
-      const row = my < profile.tableHeightMm / 2 ? 0 : 1;
+      const col = u < profile.tableWidthMm / 2 ? 0 : 1;
+      const row = v >= profile.tableHeightMm / 2 ? 0 : 1;
       return row * 2 + col;
     },
-    [profile.tableWidthMm, profile.tableHeightMm]
+    [view, profile.tableWidthMm, profile.tableHeightMm]
   );
 
   const applyVacuumPaintAt = useCallback(
-    (mx: number, my: number) => {
+    (sx: number, sy: number) => {
       const paint = vacuumPaintRef.current;
       if (!paint.active) return;
-      const zone = getVacuumZoneAt(mx, my);
+      const zone = getVacuumZoneAtScreen(sx, sy);
       if (zone === null || paint.visited.has(zone)) return;
 
       const currentOn = Boolean(vacuumZonesOnRef.current[zone]);
@@ -367,7 +450,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         onSetVacuumZone(zone, target);
       }
     },
-    [getVacuumZoneAt, onSetVacuumZone]
+    [getVacuumZoneAtScreen, onSetVacuumZone]
   );
 
   const endPointerGestures = useCallback(() => {
@@ -392,11 +475,12 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     const sy = e.clientY - rect.top;
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
     const nextScale = Math.max(0.08, Math.min(8, view.scale * factor));
-    const { mx, my } = toMachine(sx, sy);
+    const u = (sx - view.offsetX) / view.scale;
+    const v = (sy - view.offsetY) / view.scale;
     setView({
       scale: nextScale,
-      offsetX: sx - mx * nextScale,
-      offsetY: sy + my * nextScale,
+      offsetX: sx - u * nextScale,
+      offsetY: sy - v * nextScale,
     });
   };
 
@@ -404,9 +488,10 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     if (e.button === 2) {
       e.preventDefault();
       const rect = e.currentTarget.getBoundingClientRect();
-      const { mx, my } = toMachine(e.clientX - rect.left, e.clientY - rect.top);
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
       vacuumPaintRef.current = { active: true, targetState: null, visited: new Set() };
-      applyVacuumPaintAt(mx, my);
+      applyVacuumPaintAt(sx, sy);
       return;
     }
 
@@ -418,10 +503,12 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const { mx, my } = toMachine(e.clientX - rect.left, e.clientY - rect.top);
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const { mx, my } = toMachine(sx, sy);
     setCursorMm({ x: mx, y: my });
 
-    const hovered = getVacuumZoneAt(mx, my);
+    const hovered = getVacuumZoneAtScreen(sx, sy);
     setHoveredZone((prev) => (prev === hovered ? prev : hovered));
 
     if (vacuumPaintRef.current.active) {
@@ -429,7 +516,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         endPointerGestures();
         return;
       }
-      applyVacuumPaintAt(mx, my);
+      applyVacuumPaintAt(sx, sy);
       return;
     }
 
