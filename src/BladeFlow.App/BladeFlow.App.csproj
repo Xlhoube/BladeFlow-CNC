@@ -38,6 +38,7 @@
       <ParameterLibraryFiles Include="..\..\Parameter Library\**\*.*" />
     </ItemGroup>
     <Copy SourceFiles="@(ParameterLibraryFiles)" DestinationFiles="@(ParameterLibraryFiles->'$(OutDir)Parameter Library\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\Parameter Library')" />
+    <Copy SourceFiles="..\..\Parameter Library\gts.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('..\..\Parameter Library\gts.dll')" />
   </Target>
   <Target Name="CopyFrontendAssetsOnPublish" AfterTargets="Publish">
     <ItemGroup>
@@ -52,5 +53,6 @@
       <PublishParameterLibraryFiles Include="..\..\Parameter Library\**\*.*" />
     </ItemGroup>
     <Copy SourceFiles="@(PublishParameterLibraryFiles)" DestinationFiles="@(PublishParameterLibraryFiles->'$(PublishDir)Parameter Library\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('..\..\Parameter Library')" />
+    <Copy SourceFiles="..\..\Parameter Library\gts.dll" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" Condition="Exists('..\..\Parameter Library\gts.dll')" />
   </Target>
 </Project>

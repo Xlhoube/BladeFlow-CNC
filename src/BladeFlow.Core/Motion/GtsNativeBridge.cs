@@ -109,6 +109,9 @@ public static class GtsNativeBridge
         string local = Path.Combine(AppContext.BaseDirectory, DllName);
         if (File.Exists(local)) return local;
 
+        string paramLibLocal = Path.Combine(AppContext.BaseDirectory, "Parameter Library", DllName);
+        if (File.Exists(paramLibLocal)) return paramLibLocal;
+
         string? hit = ProbeTpsFolderAndParent(profileSourceFolder);
         if (hit != null) return hit;
 

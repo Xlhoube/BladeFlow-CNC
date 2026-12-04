@@ -88,6 +88,7 @@ $checks = @(
     @{ Name = 'Parameter Library/X9/EightAxis.ini'; Ok = (Test-Path (Join-Path $releaseDir 'Parameter Library\TPSParameters_X9\EightAxis.ini')) },
     @{ Name = 'Parameter Library/S2/EightAxis.ini'; Ok = (Test-Path (Join-Path $releaseDir 'Parameter Library\TPSParameters_S2\EightAxis.ini')) },
     @{ Name = 'Parameter Library/CZ/EightAxis.ini'; Ok = (Test-Path (Join-Path $releaseDir 'Parameter Library\TPSParameters_CZ\EightAxis.ini')) },
+    @{ Name = 'gts.dll (64-bit motion)'; Ok = (Test-Path (Join-Path $releaseDir 'gts.dll')) },
     @{ Name = 'Instalar_BladeFlow.bat'; Ok = (Test-Path (Join-Path $releaseDir 'Instalar_BladeFlow.bat')) },
     @{ Name = 'GUIA_INSTALACAO_VALIDACAO.md'; Ok = (Test-Path (Join-Path $releaseDir 'GUIA_INSTALACAO_VALIDACAO.md')) },
     @{ Name = 'ZIP Archive'; Ok = (Test-Path $zipPath) }
