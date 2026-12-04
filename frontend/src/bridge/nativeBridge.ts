@@ -46,6 +46,8 @@ interface RpcEvent {
 type TelemetryListener = (state: ControllerState) => void;
 type UpdateProgressListener = (progress: UpdateProgressDto) => void;
 
+const EXPECTED_TECH_HASH = 'eeb2d2bec53a678e3b7bc11d3cc9d2fe09822f46e7eb6077283fcbcfff67cc17';
+
 const MOCK_CATALOG: CatalogFamilyDto[] = [
   {
     familyCode: 'X9',
@@ -403,6 +405,7 @@ class NativeBridge {
   };
   private mockCommissioningStatus: Record<string, Record<string, { status: CommissioningStepStatus; operatorNote: string; verifiedAtUtc: string | null }>> = {};
   private mockAlignmentDone = false;
+  private mockAdminUnlocked = false;
   private mockTechnicianMode = false;
   private mockProductionReady = new Set<string>();
   private mockState: ControllerState = {
@@ -663,7 +666,8 @@ class NativeBridge {
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
-          technicianMode: this.mockTechnicianMode,
+          adminUnlocked: this.mockAdminUnlocked,
+          technicianMode: this.mockAdminUnlocked && this.mockTechnicianMode,
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
@@ -676,9 +680,52 @@ class NativeBridge {
         };
       case 'catalog.get':
         return MOCK_CATALOG;
-      case 'app.setTechnicianMode':
-        this.mockTechnicianMode = Boolean(params.enabled);
+      case 'auth.unlock': {
+        const raw = String(params.password || '').trim().toUpperCase();
+        if (!raw) return { unlocked: false, error: 'Palavra-passe incorrecta.' };
+        const buf = new TextEncoder().encode(raw);
+        const digest = await window.crypto.subtle.digest('SHA-256', buf);
+        const hex = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        if (hex === EXPECTED_TECH_HASH) {
+          this.mockAdminUnlocked = true;
+          return { unlocked: true };
+        }
+        return { unlocked: false, error: 'Palavra-passe incorrecta.' };
+      }
+      case 'auth.lock':
+        this.mockAdminUnlocked = false;
+        this.mockTechnicianMode = false;
+        return { unlocked: false, technicianMode: false };
+      case 'app.setTechnicianMode': {
+        const enabled = Boolean(params.enabled);
+        if (enabled && !this.mockAdminUnlocked) {
+          throw new Error('Introduza a palavra-passe técnica para activar o Modo Técnico.');
+        }
+        this.mockTechnicianMode = enabled;
         return { technicianMode: this.mockTechnicianMode };
+      }
+      case 'profile.delete': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico necessário para eliminar máquinas.');
+        }
+        const id = String(params.profileId || '');
+        const target = this.mockProfiles.find((p) => p.id === id);
+        if (!target) throw new Error('Máquina não encontrada.');
+        if (target.isCatalogPreset) throw new Error('Não é possível eliminar modelos standard do catálogo TPS.');
+        this.mockProfiles = this.mockProfiles.filter((p) => p.id !== id);
+        if (this.mockActiveProfile.id === id) {
+          this.mockActiveProfile = this.mockProfiles[0];
+          this.mockState.monitorOnly = !this.mockProductionReady.has(this.mockActiveProfile.id);
+          this.emitMock();
+        }
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+        };
+      }
       case 'profile.setProductionReady': {
         const ready = Boolean(params.ready);
         if (ready) this.mockProductionReady.add(this.mockActiveProfile.id);

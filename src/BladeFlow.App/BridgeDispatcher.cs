@@ -48,6 +48,7 @@ public sealed class BridgeDispatcher : IDisposable
     private ICameraService _camera = new SimulatedCameraService { SimulatedShiftX = 1.8, SimulatedShiftY = -1.2 };
     private AlignmentResult? _lastAlignment;
     private UpdateCheckResult? _lastUpdateCheck;
+    private bool _adminUnlocked;
 
     public BridgeDispatcher(Form ownerForm, Action<string> emitEventJson)
     {
@@ -179,6 +180,11 @@ public sealed class BridgeDispatcher : IDisposable
         {
             try
             {
+                string normFolder = Path.GetFullPath(folder.Trim()).TrimEnd('\\', '/');
+                if (_settings.HiddenAutoDetectedFolders.Any(h =>
+                        string.Equals(h.Trim().TrimEnd('\\', '/'), normFolder, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
                 if (_profiles.Any(p => string.Equals(p.SourceFolderPath, folder, StringComparison.OrdinalIgnoreCase)))
                     continue;
 
@@ -286,11 +292,14 @@ public sealed class BridgeDispatcher : IDisposable
             object? result = method switch
             {
                 "app.init" => BuildInitPayload(),
+                "auth.unlock" => UnlockAdmin(p),
+                "auth.lock" => LockAdmin(),
                 "app.setTechnicianMode" => SetTechnicianMode(p),
                 "catalog.get" => TpsMachineCatalog.GetFamilies(),
                 "profile.list" => _profiles.Select(MapProfileDto).ToList(),
                 "profile.select" => await SelectProfileAsync(GetStr(p, "profileId")),
                 "profile.configureCustom" => await ConfigureCustomProfileAsync(p),
+                "profile.delete" => await DeleteProfileAsync(GetStr(p, "profileId")),
                 "profile.setProductionReady" => SetProductionReady(p),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
                 "file.openDialog" => await OpenFileOnUiAsync(),
@@ -352,7 +361,8 @@ public sealed class BridgeDispatcher : IDisposable
         profiles = _profiles.Select(MapProfileDto).ToList(),
         catalog = TpsMachineCatalog.GetFamilies(),
         activeProfileId = _activeProfile.Id,
-        technicianMode = _settings.TechnicianMode,
+        adminUnlocked = _adminUnlocked,
+        technicianMode = _adminUnlocked && _settings.TechnicianMode,
         productionReady = IsProfileProductionReady(_activeProfile.Id),
         document = _document,
         plan = _plan,
@@ -382,12 +392,92 @@ public sealed class BridgeDispatcher : IDisposable
         return false;
     }
 
+    private object UnlockAdmin(JsonElement p)
+    {
+        string password = GetStr(p, "password");
+        if (TechnicianAuthService.VerifyPassword(password))
+        {
+            _adminUnlocked = true;
+            AppendLog("Acesso técnico desbloqueado.");
+            return new { unlocked = true };
+        }
+
+        AppendLog("Tentativa de acesso técnico com palavra-passe incorrecta.");
+        return new { unlocked = false, error = "Palavra-passe incorrecta." };
+    }
+
+    private object LockAdmin()
+    {
+        _adminUnlocked = false;
+        _settings.TechnicianMode = false;
+        SaveSettings();
+        AppendLog("Acesso técnico bloqueado.");
+        return new { unlocked = false, technicianMode = false };
+    }
+
     private object SetTechnicianMode(JsonElement p)
     {
-        _settings.TechnicianMode = GetBool(p, "enabled");
+        bool enabled = GetBool(p, "enabled");
+        if (enabled && !_adminUnlocked)
+            throw new InvalidOperationException("Introduza a palavra-passe técnica para activar o Modo Técnico.");
+
+        _settings.TechnicianMode = enabled;
         SaveSettings();
         AppendLog($"Modo alterado para {(_settings.TechnicianMode ? "Técnico" : "Operador")}.");
         return new { technicianMode = _settings.TechnicianMode };
+    }
+
+    private async Task<object> DeleteProfileAsync(string profileId)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico necessário para eliminar máquinas.");
+
+        var target = _profiles.FirstOrDefault(x => string.Equals(x.Id, profileId, StringComparison.OrdinalIgnoreCase));
+        if (target == null)
+            throw new InvalidOperationException("Máquina não encontrada.");
+
+        if (target.IsCatalogPreset)
+            throw new InvalidOperationException("Não é possível eliminar modelos standard do catálogo TPS.");
+
+        _profiles.Remove(target);
+        _settings.CustomMachinePresets.RemoveAll(c => string.Equals(c.Id, target.Id, StringComparison.OrdinalIgnoreCase));
+        _settings.ProductionApprovedProfiles.RemoveAll(id => string.Equals(id, target.Id, StringComparison.OrdinalIgnoreCase));
+        _settings.CommissioningByProfile.Remove(target.Id);
+
+        if (!string.IsNullOrWhiteSpace(target.SourceFolderPath))
+        {
+            string normSource = Path.GetFullPath(target.SourceFolderPath.Trim()).TrimEnd('\\', '/');
+            _settings.ImportedTpsFolders.RemoveAll(f =>
+                string.Equals(f.Trim().TrimEnd('\\', '/'), normSource, StringComparison.OrdinalIgnoreCase));
+
+            if (target.IsAutoDetected && !_settings.HiddenAutoDetectedFolders.Any(h =>
+                    string.Equals(h.Trim().TrimEnd('\\', '/'), normSource, StringComparison.OrdinalIgnoreCase)))
+            {
+                _settings.HiddenAutoDetectedFolders.Add(normSource);
+            }
+        }
+
+        if (string.Equals(_activeProfile.Id, target.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            var fallback = _profiles.FirstOrDefault(x => string.Equals(x.Id, "x9-2516", StringComparison.OrdinalIgnoreCase))
+                           ?? _profiles.FirstOrDefault()
+                           ?? TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "TPS X9-2516 (2500×1600)");
+            if (!_profiles.Contains(fallback))
+                _profiles.Add(fallback);
+            await SelectProfileAsync(fallback.Id);
+        }
+        else
+        {
+            SaveSettings();
+        }
+
+        AppendLog($"Máquina eliminada: {target.Name}.");
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            productionReady = IsProfileProductionReady(_activeProfile.Id)
+        };
     }
 
     private object SetProductionReady(JsonElement p)
@@ -998,6 +1088,9 @@ public sealed class BridgeDispatcher : IDisposable
                     _activeProfile = loaded;
                     if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f, selectedDir, StringComparison.OrdinalIgnoreCase)))
                         _settings.ImportedTpsFolders.Add(selectedDir);
+                    string normSelected = Path.GetFullPath(selectedDir.Trim()).TrimEnd('\\', '/');
+                    _settings.HiddenAutoDetectedFolders.RemoveAll(h =>
+                        string.Equals(h.Trim().TrimEnd('\\', '/'), normSelected, StringComparison.OrdinalIgnoreCase));
                     _settings.ActiveProfileId = _activeProfile.Id;
                     SaveSettings();
                     AppendLog($"Pasta TPS importada: {selectedDir} ({loaded.Name}).");

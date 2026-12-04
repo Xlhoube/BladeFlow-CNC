@@ -3,9 +3,11 @@ import {
   Check,
   Cpu,
   FolderOpen,
+  Lock,
   Maximize2,
   Ruler,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { CatalogFamilyDto, MachineProfile } from '../types/cnc';
@@ -18,8 +20,10 @@ interface MachineLibraryModalProps {
   productionReady: boolean;
   onSelectProfile: (id: string) => void;
   onConfigureCustom: (familyCode: string, widthMm: number, heightMm: number, name: string) => Promise<void>;
+  onDeleteProfile: (id: string) => Promise<void>;
   onImportTpsFolder: () => void;
   onSetProductionReady: (ready: boolean) => Promise<void>;
+  onLockAdmin: () => void;
   onClose: () => void;
 }
 
@@ -31,8 +35,10 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   productionReady,
   onSelectProfile,
   onConfigureCustom,
+  onDeleteProfile,
   onImportTpsFolder,
   onSetProductionReady,
+  onLockAdmin,
   onClose,
 }) => {
   const initialFamily =
@@ -45,6 +51,8 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   const [customName, setCustomName] = useState<string>('');
   const [busyCustom, setBusyCustom] = useState(false);
   const [busyReady, setBusyReady] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     setCustomW(String(Math.round(activeProfile.tableWidthMm)));
@@ -100,13 +108,24 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1e293b] transition"
-            title="Fechar"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onLockAdmin}
+              title="Bloquear acesso técnico com palavra-passe"
+              className="flex items-center gap-1 bg-[#1a2234] hover:bg-amber-500/15 border border-[#2d3b55] hover:border-amber-400/50 text-slate-300 hover:text-amber-200 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
+            >
+              <Lock size={13} />
+              <span>Bloquear</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1e293b] transition"
+              title="Fechar"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -281,26 +300,70 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {customOrImportedProfiles.map((p) => {
                   const isCurrent = p.id === activeProfile.id;
+                  const isConfirming = confirmDeleteId === p.id;
+                  const isDeleting = busyDeleteId === p.id;
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      onClick={() => onSelectProfile(p.id)}
-                      className={`flex items-center justify-between gap-2 rounded-md px-3 py-2 border text-left transition ${
+                      className={`flex items-center justify-between gap-2 rounded-md px-3 py-2 border transition ${
                         isCurrent
                           ? 'bg-emerald-500/15 border-emerald-400/70 text-emerald-100'
                           : 'bg-[#0e1420] border-[#263248] hover:border-cyan-500/50 text-slate-200'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">{p.name}</div>
-                        <div className="text-[11px] text-slate-400 truncate">
-                          {p.tableWidthMm} × {p.tableHeightMm} mm
-                          {p.isAutoDetected ? ' · Auto-detectada' : p.sourceFolderPath ? ' · Importada' : ' · Medida Personalizada'}
+                      <button
+                        type="button"
+                        onClick={() => onSelectProfile(p.id)}
+                        className="flex-1 min-w-0 text-left flex items-center gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate">{p.name}</div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {p.tableWidthMm} × {p.tableHeightMm} mm
+                            {p.isAutoDetected ? ' · Auto-detectada' : p.sourceFolderPath ? ' · Importada' : ' · Medida Personalizada'}
+                          </div>
                         </div>
-                      </div>
-                      {isCurrent && <Check size={14} className="text-emerald-400 shrink-0" />}
-                    </button>
+                        {isCurrent && <Check size={14} className="text-emerald-400 shrink-0" />}
+                      </button>
+
+                      {isConfirming ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={async () => {
+                              setBusyDeleteId(p.id);
+                              try {
+                                await onDeleteProfile(p.id);
+                                setConfirmDeleteId(null);
+                              } finally {
+                                setBusyDeleteId(null);
+                              }
+                            }}
+                            className="px-2 py-1 rounded text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white transition"
+                          >
+                            {isDeleting ? '...' : 'Sim'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 rounded text-[11px] bg-[#1a2234] hover:bg-[#243049] text-slate-300 transition"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(p.id)}
+                          title={`Eliminar ${p.name}`}
+                          className="p-1.5 rounded text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition shrink-0"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

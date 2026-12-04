@@ -8,6 +8,7 @@ import { RightPanel } from './components/RightPanel';
 import { CommissioningModal } from './components/CommissioningModal';
 import { UpdateModal } from './components/UpdateModal';
 import { MachineLibraryModal } from './components/MachineLibraryModal';
+import { PasswordModal } from './components/PasswordModal';
 import type {
   AlignmentResultDto,
   CatalogFamilyDto,
@@ -31,6 +32,8 @@ export const App: React.FC = () => {
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
+  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
+  const [pendingAuthAction, setPendingAuthAction] = useState<'machineLibrary' | 'technicianMode' | null>(null);
   const [technicianMode, setTechnicianMode] = useState<boolean>(false);
   const [productionReady, setProductionReady] = useState<boolean>(false);
   const [showMachineLibrary, setShowMachineLibrary] = useState<boolean>(false);
@@ -110,6 +113,7 @@ export const App: React.FC = () => {
         profiles: MachineProfile[];
         catalog?: CatalogFamilyDto[];
         activeProfileId: string;
+        adminUnlocked?: boolean;
         technicianMode?: boolean;
         productionReady?: boolean;
         document: VectorDocument;
@@ -124,6 +128,7 @@ export const App: React.FC = () => {
 
       if (init.appVersion) setAppVersion(init.appVersion);
       if (init.catalog) setCatalog(init.catalog);
+      setAdminUnlocked(Boolean(init.adminUnlocked));
       setTechnicianMode(Boolean(init.technicianMode));
       setProductionReady(Boolean(init.productionReady));
       setProfiles(init.profiles);
@@ -204,12 +209,69 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleDeleteProfile = async (profileId: string) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      productionReady: boolean;
+    }>('profile.delete', { profileId });
+    if (res?.profiles) {
+      setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile);
+      setProductionReady(Boolean(res.productionReady));
+      await refreshCommissioning();
+    }
+  };
+
+  const handleOpenMachineLibrary = () => {
+    if (adminUnlocked) {
+      setShowMachineLibrary(true);
+    } else {
+      setPendingAuthAction('machineLibrary');
+    }
+  };
+
   const handleToggleTechnicianMode = async () => {
-    const next = !technicianMode;
+    if (technicianMode) {
+      const res = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', {
+        enabled: false,
+      });
+      setTechnicianMode(Boolean(res?.technicianMode));
+      return;
+    }
+
+    if (!adminUnlocked) {
+      setPendingAuthAction('technicianMode');
+      return;
+    }
+
     const res = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', {
-      enabled: next,
+      enabled: true,
     });
-    setTechnicianMode(Boolean(res?.technicianMode ?? next));
+    setTechnicianMode(Boolean(res?.technicianMode ?? true));
+  };
+
+  const handleUnlockAdmin = async (password: string) => {
+    const res = await bridge.invoke<{ unlocked: boolean; error?: string }>('auth.unlock', { password });
+    if (res?.unlocked) {
+      setAdminUnlocked(true);
+      const action = pendingAuthAction;
+      setPendingAuthAction(null);
+      if (action === 'machineLibrary') {
+        setShowMachineLibrary(true);
+      } else if (action === 'technicianMode') {
+        const tm = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', { enabled: true });
+        setTechnicianMode(Boolean(tm?.technicianMode ?? true));
+      }
+    }
+    return res ?? { unlocked: false, error: 'Palavra-passe incorrecta.' };
+  };
+
+  const handleLockAdmin = async () => {
+    await bridge.invoke('auth.lock');
+    setAdminUnlocked(false);
+    setTechnicianMode(false);
+    setShowMachineLibrary(false);
   };
 
   const handleSetProductionReady = async (ready: boolean) => {
@@ -417,7 +479,7 @@ export const App: React.FC = () => {
         commissioningTotal={commissioning?.totalCount ?? 8}
         updateAvailable={Boolean(updateInfo?.updateAvailable)}
         latestVersion={updateInfo?.latestVersion}
-        onOpenMachineLibrary={() => setShowMachineLibrary(true)}
+        onOpenMachineLibrary={handleOpenMachineLibrary}
         onToggleTechnicianMode={() => void handleToggleTechnicianMode()}
         onImportTpsFolder={handleImportTpsFolder}
         onImportFile={handleImportFile}
@@ -540,9 +602,18 @@ export const App: React.FC = () => {
           productionReady={productionReady}
           onSelectProfile={(id) => void handleSelectProfile(id)}
           onConfigureCustom={handleConfigureCustomMachine}
+          onDeleteProfile={handleDeleteProfile}
           onImportTpsFolder={() => void handleImportTpsFolder()}
           onSetProductionReady={handleSetProductionReady}
+          onLockAdmin={() => void handleLockAdmin()}
           onClose={() => setShowMachineLibrary(false)}
+        />
+      )}
+
+      {pendingAuthAction && (
+        <PasswordModal
+          onUnlock={handleUnlockAdmin}
+          onClose={() => setPendingAuthAction(null)}
         />
       )}
 

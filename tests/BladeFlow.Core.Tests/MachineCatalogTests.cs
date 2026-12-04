@@ -221,4 +221,46 @@ public class MachineCatalogTests
                 Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void TechnicianAuthServiceVerifiesS3MPasswordCaseInsensitiveAndRejectsInvalid()
+    {
+        Assert.True(TechnicianAuthService.VerifyPassword("S3M"));
+        Assert.True(TechnicianAuthService.VerifyPassword("s3m"));
+        Assert.True(TechnicianAuthService.VerifyPassword(" S3M "));
+
+        Assert.False(TechnicianAuthService.VerifyPassword(null));
+        Assert.False(TechnicianAuthService.VerifyPassword(""));
+        Assert.False(TechnicianAuthService.VerifyPassword("   "));
+        Assert.False(TechnicianAuthService.VerifyPassword("1234"));
+        Assert.False(TechnicianAuthService.VerifyPassword("S3M2"));
+        Assert.False(TechnicianAuthService.VerifyPassword("admin"));
+    }
+
+    [Fact]
+    public void AppSettingsStorePersistsHiddenAutoDetectedFolders()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowHiddenDirs_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings
+            {
+                HiddenAutoDetectedFolders = new List<string> { @"C:\TPS\TPSParameters" }
+            };
+            store.Save(settings);
+
+            var reloaded = store.Load();
+            Assert.Single(reloaded.HiddenAutoDetectedFolders);
+            Assert.Equal(@"C:\TPS\TPSParameters", reloaded.HiddenAutoDetectedFolders[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
