@@ -23,6 +23,7 @@ public sealed class MainForm : Form
         MinimumSize = new Size(1100, 720);
         BackColor = Color.FromArgb(11, 15, 23);
         StartPosition = FormStartPosition.CenterScreen;
+        WindowState = FormWindowState.Maximized;
 
         try
         {
