@@ -28,6 +28,7 @@ public sealed class VectorLayer
     public string Name { get; set; } = "Default";
     public string ColorHex { get; set; } = "#38bdf8";
     public CutOperationType Operation { get; set; } = CutOperationType.OscillatingKnife;
+    public int? ToolCode { get; set; }
     public int HeadIndex { get; set; } = 0;
     public double SpeedMmPerSec { get; set; } = 30.0;
     public double DepthMm { get; set; } = 1.0;

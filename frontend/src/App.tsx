@@ -30,7 +30,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.5');
+  const [appVersion, setAppVersion] = useState<string>('0.7.6');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -177,12 +177,14 @@ export const App: React.FC = () => {
 
   const handleSelectProfile = async (id: string) => {
     const res = await bridge.invoke<
-      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean }
+      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean; document?: VectorDocument; plan?: CutPlan }
     >('profile.select', { profileId: id });
     if (!res) return;
     if ('activeProfile' in res) {
       setActiveProfile(res.activeProfile);
       setProductionReady(Boolean(res.productionReady));
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
     } else {
       setActiveProfile(res);
     }
@@ -199,6 +201,8 @@ export const App: React.FC = () => {
       profiles: MachineProfile[];
       activeProfile: MachineProfile;
       productionReady: boolean;
+      document?: VectorDocument;
+      plan?: CutPlan;
     }>('profile.configureCustom', {
       familyCode,
       widthMm,
@@ -209,6 +213,8 @@ export const App: React.FC = () => {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
       setProductionReady(Boolean(res.productionReady));
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
       await refreshCommissioning();
     }
   };
@@ -218,11 +224,15 @@ export const App: React.FC = () => {
       profiles: MachineProfile[];
       activeProfile: MachineProfile;
       productionReady: boolean;
+      document?: VectorDocument;
+      plan?: CutPlan;
     }>('profile.delete', { profileId });
     if (res?.profiles) {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
       setProductionReady(Boolean(res.productionReady));
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
       await refreshCommissioning();
     }
   };
@@ -289,16 +299,45 @@ export const App: React.FC = () => {
     setShowMachineLibrary(false);
   };
 
-  const handleSaveToolParams = async (headIndex: number, updated: CutterHeadConfig) => {
-    const res = await bridge.invoke<{ activeProfile: MachineProfile; plan: CutPlan }>('tool.update', {
+  const handleSaveToolParams = async (
+    headIndex: number,
+    updated: CutterHeadConfig,
+    toolColors: Record<number, string>
+  ) => {
+    const res = await bridge.invoke<{
+      activeProfile: MachineProfile;
+      document?: VectorDocument;
+      plan: CutPlan;
+    }>('tool.update', {
       headIndex,
       cutter: updated,
+      toolColors,
     });
     if (res?.activeProfile) {
       setActiveProfile(res.activeProfile);
       setProfiles((prev) =>
         prev.map((p) => (p.id === res.activeProfile.id ? res.activeProfile : p))
       );
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
+    }
+  };
+
+  const handleSetToolColor = async (toolCode: number, colorHex: string) => {
+    const res = await bridge.invoke<{
+      activeProfile: MachineProfile;
+      document?: VectorDocument;
+      plan: CutPlan;
+    }>('tool.setColor', {
+      toolCode,
+      colorHex,
+    });
+    if (res?.activeProfile) {
+      setActiveProfile(res.activeProfile);
+      setProfiles((prev) =>
+        prev.map((p) => (p.id === res.activeProfile.id ? res.activeProfile : p))
+      );
+      if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
     }
   };
@@ -335,10 +374,17 @@ export const App: React.FC = () => {
       alert('Na aplicação desktop (.exe), abre a pasta TPSParameters da máquina.');
       return;
     }
-    const res = await bridge.invoke<{ profiles: MachineProfile[]; activeProfile: MachineProfile }>('profile.importFolder');
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      document?: VectorDocument;
+      plan?: CutPlan;
+    }>('profile.importFolder');
     if (res?.activeProfile) {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
       await refreshCommissioning();
     }
   };
@@ -557,6 +603,7 @@ export const App: React.FC = () => {
       <div className="flex-1 flex min-h-0 relative">
         <LeftToolbar
           cutters={activeProfile.cutters}
+          toolColors={activeProfile.toolColors}
           activeToolHead={activeToolHead}
           showToolpath={showToolpath}
           showVacuumZones={showVacuumZones}
@@ -612,6 +659,8 @@ export const App: React.FC = () => {
           technicianMode={technicianMode}
           onUpdateLayer={handleUpdateLayer}
           onReorderLayer={handleReorderLayer}
+          onOpenToolParams={(idx) => setEditingToolIndex(idx)}
+          onSetToolColor={(toolCode, hex) => void handleSetToolColor(toolCode, hex)}
           onApplyMaterial={handleApplyMaterial}
           onUpdateJobOptions={handleUpdateJobOptions}
           onConfigureSpindle={handleConfigureSpindle}
@@ -673,6 +722,7 @@ export const App: React.FC = () => {
         <ToolParamsModal
           headIndex={editingToolIndex}
           cutters={activeProfile.cutters}
+          toolColors={activeProfile.toolColors}
           onSelectHead={(idx) => {
             setActiveToolHead(idx);
             setEditingToolIndex(idx);

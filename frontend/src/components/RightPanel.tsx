@@ -19,14 +19,24 @@ import {
 } from 'lucide-react';
 import type {
   ControllerState,
-  CutOperationType,
   CutPlan,
+  CutterHeadConfig,
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
   VectorDocument,
   VectorLayer,
 } from '../types/cnc';
+import {
+  getContrastText,
+  getToolColor,
+  getToolShortLabel,
+  IGNORE_COLOR_HEX,
+  IGNORE_TOOL_CODE,
+  resolveLayerTool,
+  toolCodeToOperation,
+  TPS_TOOLS,
+} from '../constants/tools';
 
 interface RightPanelProps {
   profile: MachineProfile;
@@ -38,6 +48,8 @@ interface RightPanelProps {
   technicianMode: boolean;
   onUpdateLayer: (layer: VectorLayer) => void;
   onReorderLayer: (layerId: string, dir: -1 | 1) => void;
+  onOpenToolParams?: (headIndex: number) => void;
+  onSetToolColor?: (toolCode: number, colorHex: string) => void;
   onApplyMaterial: (materialName: string) => void;
   onUpdateJobOptions: (opts: Partial<JobExecutionOptions>) => void;
   onConfigureSpindle: (cfg: SpindleConfig) => void;
@@ -60,15 +72,6 @@ interface RightPanelProps {
   onSetOutputBit: (bit: number, enabled: boolean) => void;
 }
 
-const OP_LABELS: { value: CutOperationType; label: string }[] = [
-  { value: 'OscillatingKnife', label: 'Faca Oscilante' },
-  { value: 'CreasingWheel', label: 'Vinco' },
-  { value: 'KissCut', label: 'Kiss-Cut' },
-  { value: 'Router', label: 'Fresa / Router' },
-  { value: 'Pen', label: 'Caneta' },
-  { value: 'Ignore', label: 'Ignorar' },
-];
-
 export const RightPanel: React.FC<RightPanelProps> = ({
   profile,
   document,
@@ -79,6 +82,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   technicianMode,
   onUpdateLayer,
   onReorderLayer,
+  onOpenToolParams,
+  onSetToolColor,
   onApplyMaterial,
   onUpdateJobOptions,
   onConfigureSpindle,
@@ -109,6 +114,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   }, [technicianMode, tab]);
 
   const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
+  const mountedSlots = [0, 1, 2]
+    .map((idx) => profile.cutters.find((c) => c.index === idx))
+    .filter((c): c is CutterHeadConfig => Boolean(c));
+  const mountedToolCodes = new Set(mountedSlots.map((c) => c.currentTool));
 
   const isOutputActive = (bitIndex0: number) => {
     const bitHigh = (state.io.rawDoMask & (1 << bitIndex0)) !== 0;
@@ -246,7 +255,20 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1">
                 Camadas & Ferramentas ({sortedLayers.length})
               </div>
-              {sortedLayers.map((layer, idx) => (
+              {sortedLayers.map((layer, idx) => {
+                const resolved = resolveLayerTool(layer, profile);
+                const selectValue =
+                  resolved.operation === 'Ignore'
+                    ? 'ignore'
+                    : resolved.mountedHeadIndex >= 0
+                      ? `slot:${resolved.mountedHeadIndex}:${resolved.toolCode}`
+                      : `tool:${resolved.toolCode}`;
+                const hasUnknownTool =
+                  resolved.operation !== 'Ignore' &&
+                  resolved.mountedHeadIndex < 0 &&
+                  !TPS_TOOLS.some((t) => t.code === resolved.toolCode);
+
+                return (
                 <div
                   key={layer.id}
                   className={`bg-[#1a2234] border rounded-lg p-2.5 space-y-2 ${
@@ -255,10 +277,43 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0 border border-white/20"
-                        style={{ backgroundColor: layer.colorHex }}
-                      />
+                      {resolved.toolCode >= 0 && onSetToolColor ? (
+                        <label
+                          className="relative flex items-center cursor-pointer shrink-0"
+                          title={`Cor de ${resolved.shortLabel} (${resolved.colorHex}) · Clique para alterar a cor desta ferramenta`}
+                        >
+                          <input
+                            type="color"
+                            aria-label={`Cor da ferramenta ${resolved.shortLabel}`}
+                            value={resolved.colorHex}
+                            onChange={(e) => onSetToolColor(resolved.toolCode, e.target.value)}
+                            className="sr-only"
+                          />
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-white/30 block hover:scale-110 transition"
+                            style={{ backgroundColor: resolved.colorHex }}
+                          />
+                        </label>
+                      ) : (
+                        <span
+                          className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/20"
+                          style={{ backgroundColor: resolved.colorHex }}
+                        />
+                      )}
+                      {resolved.mountedHeadIndex >= 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenToolParams?.(resolved.mountedHeadIndex)}
+                          title={`Cabeça T${resolved.mountedHeadIndex + 1} (${resolved.shortLabel}) · Clique para abrir parâmetros`}
+                          style={{
+                            backgroundColor: resolved.colorHex,
+                            color: getContrastText(resolved.colorHex),
+                          }}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-bold leading-none shrink-0 border border-white/25 hover:brightness-110 transition"
+                        >
+                          T{resolved.mountedHeadIndex + 1}
+                        </button>
+                      )}
                       <span className="text-xs font-semibold text-slate-100 truncate">{layer.name}</span>
                       <span className="text-[10px] text-slate-400">({layer.paths.length})</span>
                     </div>
@@ -292,18 +347,79 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   {/* Inline Operation & Parameters */}
                   <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                     <select
-                      aria-label={`Operação ${layer.name}`}
-                      value={layer.operation}
-                      onChange={(e) =>
-                        onUpdateLayer({ ...layer, operation: e.target.value as CutOperationType })
-                      }
+                      aria-label={`Ferramenta ${layer.name}`}
+                      value={selectValue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'ignore') {
+                          onUpdateLayer({
+                            ...layer,
+                            toolCode: IGNORE_TOOL_CODE,
+                            headIndex: -1,
+                            operation: 'Ignore',
+                            colorHex: IGNORE_COLOR_HEX,
+                          });
+                          return;
+                        }
+                        if (val.startsWith('slot:')) {
+                          const [, headStr, codeStr] = val.split(':');
+                          const nextHead = Number(headStr);
+                          const nextCode = Number(codeStr);
+                          const slotColor = getToolColor(
+                            profile.toolColors,
+                            nextCode,
+                            mountedSlots.find((c) => c.index === nextHead)?.colorHex
+                          );
+                          onUpdateLayer({
+                            ...layer,
+                            toolCode: nextCode,
+                            headIndex: nextHead,
+                            operation: toolCodeToOperation(nextCode),
+                            colorHex: slotColor,
+                          });
+                          return;
+                        }
+                        if (val.startsWith('tool:')) {
+                          const nextCode = Number(val.slice(5));
+                          onUpdateLayer({
+                            ...layer,
+                            toolCode: nextCode,
+                            headIndex: -1,
+                            operation: toolCodeToOperation(nextCode),
+                            colorHex: getToolColor(profile.toolColors, nextCode),
+                          });
+                        }
+                      }}
                       className="col-span-2 bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-xs text-slate-100"
                     >
-                      {OP_LABELS.map((op) => (
-                        <option key={op.value} value={op.value}>
-                          {op.label}
-                        </option>
-                      ))}
+                      {mountedSlots.length > 0 && (
+                        <optgroup label="Cabeças Montadas (T1–T3)">
+                          {mountedSlots.map((slot) => (
+                            <option
+                              key={`slot:${slot.index}:${slot.currentTool}`}
+                              value={`slot:${slot.index}:${slot.currentTool}`}
+                            >
+                              T{slot.index + 1} · {getToolShortLabel(slot.currentTool)}
+                              {!slot.active ? ' (Inactiva)' : ''}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Outras Ferramentas TPS">
+                        {TPS_TOOLS.filter((t) => !mountedToolCodes.has(t.code)).map((t) => (
+                          <option key={`tool:${t.code}`} value={`tool:${t.code}`}>
+                            {t.shortLabel}
+                          </option>
+                        ))}
+                        {hasUnknownTool && (
+                          <option value={`tool:${resolved.toolCode}`}>
+                            Ferramenta {resolved.toolCode}
+                          </option>
+                        )}
+                      </optgroup>
+                      <optgroup label="Estado">
+                        <option value="ignore">Ignorar</option>
+                      </optgroup>
                     </select>
 
                     <label className="text-slate-400">
@@ -362,7 +478,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     </label>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Job Summary & Progress */}

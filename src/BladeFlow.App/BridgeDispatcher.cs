@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.5";
+    public const string AppVersion = "0.7.6";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -76,6 +76,7 @@ public sealed class BridgeDispatcher : IDisposable
         _spindleController.Configure(_settings.Spindle);
 
         _document = LoadInitialDocument();
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
         _originalDocument = CloneDoc(_document);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
 
@@ -315,6 +316,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "document.transform" => TransformDocument(p),
                 "plan.generate" => RebuildPlan(),
                 "tool.update" => UpdateToolHead(p),
+                "tool.setColor" => SetToolColor(p),
                 "motion.connect" => await SwitchControllerModeAsync(GetStr(p, "mode")),
                 "motion.setServo" => _controller.SetServoEnabled(GetBool(p, "enabled")),
                 "motion.setSafetyOptions" => ApplySafetyOptions(p),
@@ -453,6 +455,7 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.CommissioningByProfile.Remove(target.Id);
         _settings.OriginOverridesByProfile.Remove(target.Id);
         _settings.CutterOverridesByProfile.Remove(target.Id);
+        _settings.ToolColorsByProfile.Remove(target.Id);
 
         if (!string.IsNullOrWhiteSpace(target.SourceFolderPath))
         {
@@ -486,7 +489,9 @@ public sealed class BridgeDispatcher : IDisposable
         {
             profiles = _profiles.Select(MapProfileDto).ToList(),
             activeProfile = MapProfileDto(_activeProfile),
-            productionReady = IsProfileProductionReady(_activeProfile.Id)
+            productionReady = IsProfileProductionReady(_activeProfile.Id),
+            document = _document,
+            plan = _plan
         };
     }
 
@@ -608,12 +613,16 @@ public sealed class BridgeDispatcher : IDisposable
         SaveSettings();
         await _controller.ConnectAsync(_activeProfile);
         _camera.UpdateParameters(_settings.Camera ?? BuildCameraParamsFromProfile(_activeProfile));
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog($"Perfil alterado para '{_activeProfile.Name}'.");
         return new
         {
             activeProfile = MapProfileDto(_activeProfile),
-            productionReady = ready
+            productionReady = ready,
+            document = _document,
+            plan = _plan
         };
     }
 
@@ -669,7 +678,9 @@ public sealed class BridgeDispatcher : IDisposable
         {
             profiles = _profiles.Select(MapProfileDto).ToList(),
             activeProfile = MapProfileDto(_activeProfile),
-            productionReady = IsProfileProductionReady(_activeProfile.Id)
+            productionReady = IsProfileProductionReady(_activeProfile.Id),
+            document = _document,
+            plan = _plan
         };
     }
 
@@ -1183,11 +1194,15 @@ public sealed class BridgeDispatcher : IDisposable
                     SaveSettings();
                     AppendLog($"Pasta TPS importada: {selectedDir} ({loaded.Name}).");
                     await _controller.ConnectAsync(_activeProfile);
+                    TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
+                    TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new
                     {
                         profiles = _profiles.Select(MapProfileDto).ToList(),
-                        activeProfile = MapProfileDto(_activeProfile)
+                        activeProfile = MapProfileDto(_activeProfile),
+                        document = _document,
+                        plan = _plan
                     });
                 }
                 else
@@ -1218,6 +1233,7 @@ public sealed class BridgeDispatcher : IDisposable
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK)
                 {
                     _document = FileImporterRegistry.ImportFile(dlg.FileName);
+                    TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
                     _originalDocument = CloneDoc(_document);
                     _lastAlignment = null;
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
@@ -1241,6 +1257,7 @@ public sealed class BridgeDispatcher : IDisposable
         byte[] bytes = Convert.FromBase64String(contentBase64);
         using var ms = new MemoryStream(bytes);
         _document = FileImporterRegistry.ImportStream(ms, fileName);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
         _originalDocument = CloneDoc(_document);
         _lastAlignment = null;
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
@@ -1257,6 +1274,8 @@ public sealed class BridgeDispatcher : IDisposable
             int origIdx = _originalDocument.Layers.FindIndex(l => l.Id == updated.Id);
             if (origIdx >= 0) _originalDocument.Layers[origIdx] = updated;
         }
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
     }
@@ -1370,6 +1389,9 @@ public sealed class BridgeDispatcher : IDisposable
             }
         }
 
+        _settings.ToolColorsByProfile.TryGetValue(profile.Id, out var savedToolColors);
+        TpsToolCatalog.SyncProfileToolColors(profile, savedToolColors);
+
         profile.FactoryOriginPosition = TpsMachineCatalog.NormalizeOriginPosition(
             profile.FactoryOriginPosition, profile.OriginPosition);
 
@@ -1397,11 +1419,43 @@ public sealed class BridgeDispatcher : IDisposable
         var cutterEl = p.TryGetProperty("cutter", out var ce) ? ce : p;
         var target = _activeProfile.Cutters.FirstOrDefault(c => c.Index == headIndex) ?? _activeProfile.Cutters[headIndex];
 
+        if (!_settings.ToolColorsByProfile.TryGetValue(_activeProfile.Id, out var savedColors))
+        {
+            savedColors = new Dictionary<int, string>();
+            _settings.ToolColorsByProfile[_activeProfile.Id] = savedColors;
+        }
+
+        if (p.ValueKind == JsonValueKind.Object &&
+            p.TryGetProperty("toolColors", out var tcEl) &&
+            tcEl.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in tcEl.EnumerateObject())
+            {
+                if (int.TryParse(prop.Name, out int code) && code >= 0 && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    string? hex = prop.Value.GetString();
+                    if (TpsToolCatalog.IsValidHexColor(hex))
+                    {
+                        string normalized = TpsToolCatalog.NormalizeHexColor(hex);
+                        _activeProfile.ToolColors[code] = normalized;
+                        savedColors[code] = normalized;
+                    }
+                }
+            }
+        }
+
         target.CurrentTool = GetInt(cutterEl, "currentTool", target.CurrentTool);
         target.CurrentToolIndex = GetInt(cutterEl, "currentToolIndex", target.CurrentToolIndex);
         string rawColor = GetStr(cutterEl, "colorHex");
-        if (!string.IsNullOrWhiteSpace(rawColor) && rawColor.StartsWith("#", StringComparison.Ordinal) && rawColor.Length == 7)
-            target.ColorHex = rawColor;
+        if (TpsToolCatalog.IsValidHexColor(rawColor))
+        {
+            string normalized = TpsToolCatalog.NormalizeHexColor(rawColor);
+            if (target.CurrentTool >= 0)
+            {
+                _activeProfile.ToolColors[target.CurrentTool] = normalized;
+                savedColors[target.CurrentTool] = normalized;
+            }
+        }
         if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("rotationEnabled", out var rotEl))
             target.RotationEnabled = rotEl.ValueKind == JsonValueKind.True;
         if (cutterEl.ValueKind == JsonValueKind.Object && cutterEl.TryGetProperty("active", out var actEl))
@@ -1441,16 +1495,60 @@ public sealed class BridgeDispatcher : IDisposable
         target.DepthAdd = Math.Clamp(GetDouble(cutterEl, "depthAdd", target.DepthAdd), -20.0, 20.0);
         target.Sequence = Math.Clamp(GetInt(cutterEl, "sequence", target.Sequence), 1, 10);
 
+        TpsToolCatalog.SyncProfileToolColors(_activeProfile);
+
         _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters
             .Select(c => c.Clone())
             .ToList();
         SaveSettings();
 
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog($"Parâmetros da ferramenta T{headIndex + 1} guardados ({_activeProfile.Name}).");
         return new
         {
             activeProfile = MapProfileDto(_activeProfile),
+            document = _document,
+            plan = _plan
+        };
+    }
+
+    private object SetToolColor(JsonElement p)
+    {
+        int toolCode = GetInt(p, "toolCode", -1);
+        string rawColor = GetStr(p, "colorHex");
+        if (toolCode < 0)
+            throw new ArgumentOutOfRangeException(nameof(p), "Código de ferramenta inválido.");
+        if (!TpsToolCatalog.IsValidHexColor(rawColor))
+            throw new ArgumentException("Cor hexadecimal inválida (esperado #RRGGBB).", nameof(p));
+
+        EnsureCuttersAndOverrides(_activeProfile);
+        string normalized = TpsToolCatalog.NormalizeHexColor(rawColor);
+
+        if (!_settings.ToolColorsByProfile.TryGetValue(_activeProfile.Id, out var savedColors))
+        {
+            savedColors = new Dictionary<int, string>();
+            _settings.ToolColorsByProfile[_activeProfile.Id] = savedColors;
+        }
+
+        _activeProfile.ToolColors[toolCode] = normalized;
+        savedColors[toolCode] = normalized;
+
+        TpsToolCatalog.SyncProfileToolColors(_activeProfile);
+        _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters
+            .Select(c => c.Clone())
+            .ToList();
+        SaveSettings();
+
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Cor da ferramenta #{toolCode} alterada para {normalized}.");
+        return new
+        {
+            activeProfile = MapProfileDto(_activeProfile),
+            document = _document,
             plan = _plan
         };
     }
@@ -1558,6 +1656,7 @@ public sealed class BridgeDispatcher : IDisposable
         p.Features,
         p.Axes,
         p.Cutters,
+        p.ToolColors,
         p.Ports,
         p.Materials,
         p.Camera,

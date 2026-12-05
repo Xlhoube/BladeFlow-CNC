@@ -124,6 +124,7 @@ public static class ContourAlignmentSolver
                 Name = l.Name,
                 ColorHex = l.ColorHex,
                 Operation = l.Operation,
+                ToolCode = l.ToolCode,
                 HeadIndex = l.HeadIndex,
                 SpeedMmPerSec = l.SpeedMmPerSec,
                 DepthMm = l.DepthMm,

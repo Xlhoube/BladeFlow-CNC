@@ -43,6 +43,7 @@ public sealed class AppSettings
     public List<CustomMachinePresetRecord> CustomMachinePresets { get; set; } = new();
     public List<string> HiddenAutoDetectedFolders { get; set; } = new();
     public Dictionary<string, List<CutterHeadConfig>> CutterOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, Dictionary<int, string>> ToolColorsByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> OriginOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = true;
@@ -101,6 +102,7 @@ public sealed class AppSettingsStore
             loaded.CustomMachinePresets ??= new List<CustomMachinePresetRecord>();
             loaded.HiddenAutoDetectedFolders ??= new List<string>();
             loaded.CutterOverridesByProfile ??= new Dictionary<string, List<CutterHeadConfig>>(StringComparer.OrdinalIgnoreCase);
+            loaded.ToolColorsByProfile ??= new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
             loaded.OriginOverridesByProfile ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             loaded.Spindle ??= new SpindleConfig();
             loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);

@@ -112,6 +112,19 @@ public static class TpsParametersParser
             });
         }
 
+        // Parse tool colors from [ToolData] (colors belong to the TPS tool, not the cutter slot)
+        profile.ToolColors = TpsToolCatalog.BuildDefaultToolColors();
+        for (int code = 0; code <= 20; code++)
+        {
+            string colorKey = $"Tool{code}m_color_assign";
+            if (!toolData.ContainsKey(colorKey)) continue;
+            int rawColor = GetInt(toolData, colorKey, 0);
+            if (rawColor > 0)
+            {
+                profile.ToolColors[code] = ColorRefToHex(rawColor, TpsToolCatalog.GetDefaultColor(code));
+            }
+        }
+
         // Parse cutters 0..4 enriched with [ToolData], SlaveCutter, and [UserData] settings
         bool punchAtCenter = GetInt(userData, "m_bPunchAtcenter", 0) == 1;
         bool vCutRoundEnabled = GetInt(userData, "m_bRoundCurves", 0) == 1;
@@ -125,11 +138,7 @@ public static class TpsParametersParser
             string tp = $"Tool{toolCode}";
             string sp = $"SlaveCutter{i}";
             double depthAdd = GetDouble(cutterData, $"{p}m_CutterDepthAdd", 0.0);
-            string colorHex = cutterData.ContainsKey($"{p}m_clrDisplay")
-                ? ColorRefToHex(GetInt(cutterData, $"{p}m_clrDisplay", 0), "#22d3ee")
-                : toolData.ContainsKey($"{tp}m_color_assign")
-                    ? ColorRefToHex(GetInt(toolData, $"{tp}m_color_assign", 0), "#22d3ee")
-                    : "#22d3ee";
+            string colorHex = TpsToolCatalog.ResolveToolColor(profile.ToolColors, toolCode);
 
             profile.Cutters.Add(new CutterHeadConfig
             {
@@ -210,6 +219,8 @@ public static class TpsParametersParser
         var hmPath = Path.Combine(folderPath, "HeightMap.ini");
         if (File.Exists(hmPath))
             profile.HeightMap = ParseHeightMap(hmPath);
+
+        TpsToolCatalog.SyncProfileToolColors(profile);
 
         return profile;
     }

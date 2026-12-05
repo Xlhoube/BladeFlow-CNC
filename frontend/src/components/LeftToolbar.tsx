@@ -12,22 +12,11 @@ import {
   Camera,
 } from 'lucide-react';
 import type { CutterHeadConfig } from '../types/cnc';
-
-const DEFAULT_TOOL_COLORS = ['#22d3ee', '#f59e0b', '#10b981'];
-
-function getContrastText(hex: string): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#f8fafc';
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#f8fafc';
-  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-  return luma > 145 ? '#090d14' : '#f8fafc';
-}
+import { getContrastText, getToolColor, getToolShortLabel } from '../constants/tools';
 
 interface LeftToolbarProps {
   cutters: CutterHeadConfig[];
+  toolColors?: Record<string, string>;
   activeToolHead: number;
   showToolpath: boolean;
   showVacuumZones: boolean;
@@ -43,6 +32,7 @@ interface LeftToolbarProps {
 
 export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   cutters,
+  toolColors,
   activeToolHead,
   showToolpath,
   showVacuumZones,
@@ -66,24 +56,6 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
   const toolSlots = [0, 1, 2];
 
-  const getToolLabel = (code: number) => {
-    switch (code) {
-      case 0: return 'Faca Oscilante';
-      case 1: return 'Caneta';
-      case 2: return 'Vinco';
-      case 3: return 'Marcador / Caneta 2';
-      case 4: return 'Meio Corte';
-      case 5: return 'Furador (Punch)';
-      case 6: return 'Kiss-Cut';
-      case 7: return 'Fresa / Router';
-      case 8: return 'Cortador de Fita';
-      case 9: return 'Faca Pneumática';
-      case 10: return 'Faca Rotativa';
-      case 13: return 'V-Cut 45°';
-      default: return `Ferramenta ${code}`;
-    }
-  };
-
   return (
     <aside className="w-12 bg-[#111827] border-r border-[#263248] py-2 flex flex-col items-center gap-1.5 shrink-0 relative z-20">
       {/* 3 Tool Head Badges (Left-click select, Right-click parameters) */}
@@ -92,11 +64,9 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
         const cutter = cutters.find((c) => c.index === index);
         const isSelected = activeToolHead === index;
         const isEnabled = cutter ? cutter.active : index === 0;
-        const toolName = cutter ? getToolLabel(cutter.currentTool) : 'N/D';
-        const toolColor =
-          cutter?.colorHex && /^#[0-9a-fA-F]{6}$/.test(cutter.colorHex)
-            ? cutter.colorHex
-            : DEFAULT_TOOL_COLORS[index];
+        const toolCode = cutter?.currentTool ?? (index === 0 ? 0 : index === 1 ? 6 : 7);
+        const toolName = getToolShortLabel(toolCode);
+        const toolColor = getToolColor(toolColors, toolCode, cutter?.colorHex);
         return (
           <button
             key={label}

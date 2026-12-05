@@ -294,4 +294,120 @@ public class ToolAndLaserPreviewTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TpsParametersParserAssignsCutterColorFromToolDataNotSlotDisplay()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? x9Dir = null;
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Parameter Library", "TPSParameters_X9");
+            if (Directory.Exists(candidate))
+            {
+                x9Dir = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(x9Dir);
+
+        var profile = TpsParametersParser.LoadFromDirectory(x9Dir!);
+
+        Assert.Equal("#FFFF80", profile.ToolColors[0]);
+        Assert.Equal("#0080FF", profile.ToolColors[2]);
+        Assert.Equal("#8080FF", profile.ToolColors[7]);
+
+        var c0 = profile.Cutters.Single(c => c.Index == 0);
+        var c1 = profile.Cutters.Single(c => c.Index == 1);
+        var c2 = profile.Cutters.Single(c => c.Index == 2);
+
+        Assert.Equal(profile.ToolColors[c0.CurrentTool], c0.ColorHex);
+        Assert.Equal(profile.ToolColors[c1.CurrentTool], c1.ColorHex);
+        Assert.Equal(profile.ToolColors[c2.CurrentTool], c2.ColorHex);
+    }
+
+    [Fact]
+    public void ToolColorBelongsToToolNotSlotAndSyncsWithLayers()
+    {
+        var profile = new MachineProfile
+        {
+            Id = "test-tool-sync",
+            Cutters = new List<CutterHeadConfig>
+            {
+                new() { Index = 0, CurrentTool = 0, Active = true },
+                new() { Index = 1, CurrentTool = 6, Active = true },
+                new() { Index = 2, CurrentTool = 7, Active = true }
+            },
+            ToolColors = TpsToolCatalog.BuildDefaultToolColors()
+        };
+        profile.ToolColors[0] = "#12AB34";
+
+        var doc = new VectorDocument
+        {
+            FileName = "test.dxf",
+            Layers = new List<VectorLayer>
+            {
+                new() { Id = "L1", Name = "CUT", Operation = CutOperationType.OscillatingKnife, ToolCode = 0, HeadIndex = 0 }
+            }
+        };
+
+        TpsToolCatalog.SyncProfileToolColors(profile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(doc, profile);
+
+        Assert.Equal("#12AB34", profile.Cutters[0].ColorHex);
+        Assert.Equal("#12AB34", doc.Layers[0].ColorHex);
+        Assert.Equal(0, doc.Layers[0].HeadIndex);
+
+        // Switching slot 0 from tool 0 to tool 2 gives slot 0 tool 2's color, while tool 0 keeps #12AB34
+        profile.Cutters[0].CurrentTool = 2;
+        TpsToolCatalog.SyncProfileToolColors(profile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(doc, profile);
+
+        Assert.Equal(TpsToolCatalog.GetDefaultColor(2), profile.Cutters[0].ColorHex);
+        Assert.Equal("#12AB34", profile.ToolColors[0]);
+        Assert.Equal("#12AB34", doc.Layers[0].ColorHex);
+        Assert.Equal(-1, doc.Layers[0].HeadIndex);
+
+        // Mounting tool 0 into slot 2 transfers #12AB34 to slot 2 and binds layer L1 to headIndex 2
+        profile.Cutters[2].CurrentTool = 0;
+        TpsToolCatalog.SyncProfileToolColors(profile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(doc, profile);
+
+        Assert.Equal("#12AB34", profile.Cutters[2].ColorHex);
+        Assert.Equal("#12AB34", doc.Layers[0].ColorHex);
+        Assert.Equal(2, doc.Layers[0].HeadIndex);
+    }
+
+    [Fact]
+    public void AppSettingsStorePersistsToolColorsByProfile()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowToolColors_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings();
+            settings.ToolColorsByProfile["x9-2516"] = new Dictionary<int, string>
+            {
+                [0] = "#12AB34",
+                [2] = "#FF5500"
+            };
+
+            store.Save(settings);
+            var reloaded = store.Load();
+
+            Assert.True(reloaded.ToolColorsByProfile.ContainsKey("x9-2516"));
+            Assert.Equal("#12AB34", reloaded.ToolColorsByProfile["x9-2516"][0]);
+            Assert.Equal("#FF5500", reloaded.ToolColorsByProfile["x9-2516"][2]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

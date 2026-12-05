@@ -117,6 +117,7 @@ export interface MachineProfile {
   };
   axes: AxisConfig[];
   cutters: CutterHeadConfig[];
+  toolColors?: Record<string, string>;
   ports: {
     stopPort: number;
     collisionAvoidancePort: number;
@@ -153,6 +154,7 @@ export interface VectorLayer {
   name: string;
   colorHex: string;
   operation: CutOperationType;
+  toolCode?: number;
   headIndex: number;
   speedMmPerSec: number;
   depthMm: number;

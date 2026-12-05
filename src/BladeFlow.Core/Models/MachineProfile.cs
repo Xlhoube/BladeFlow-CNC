@@ -213,6 +213,7 @@ public sealed class MachineProfile
     public MachineFeatures Features { get; set; } = new();
     public List<AxisConfig> Axes { get; set; } = new();
     public List<CutterHeadConfig> Cutters { get; set; } = new();
+    public Dictionary<int, string> ToolColors { get; set; } = new();
     public PortMapping Ports { get; set; } = new();
     public List<MaterialPreset> Materials { get; set; } = new();
     public List<ToolInfoRecord> Tools { get; set; } = new();

@@ -1,29 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Save, Wrench, X } from 'lucide-react';
 import type { CutterHeadConfig } from '../types/cnc';
+import {
+  buildToolColorMap,
+  getDefaultToolColor,
+  normalizeHexColor,
+  TPS_TOOLS,
+} from '../constants/tools';
 
 interface ToolParamsModalProps {
   headIndex: number;
   cutters: CutterHeadConfig[];
+  toolColors?: Record<string, string>;
   onSelectHead: (headIndex: number) => void;
-  onSave: (headIndex: number, updated: CutterHeadConfig) => Promise<void>;
+  onSave: (headIndex: number, updated: CutterHeadConfig, toolColors: Record<number, string>) => Promise<void>;
   onClose: () => void;
 }
-
-const TOOL_TYPE_OPTIONS: { value: number; label: string }[] = [
-  { value: 0, label: 'Faca Oscilante (EOT)' },
-  { value: 1, label: 'Caneta / Traço (Pen)' },
-  { value: 2, label: 'Roda de Vinco (Creasing)' },
-  { value: 3, label: 'Marcador / Caneta 2' },
-  { value: 4, label: 'Meio Corte (Half Cut)' },
-  { value: 5, label: 'Furador (Punch)' },
-  { value: 6, label: 'Kiss-Cut / Arrasto' },
-  { value: 7, label: 'Fresa / Router' },
-  { value: 8, label: 'Cortador de Fita (Tape cutter)' },
-  { value: 9, label: 'Faca Pneumática (POT)' },
-  { value: 10, label: 'Faca Rotativa (DRT)' },
-  { value: 13, label: 'V-Cut 45°' },
-];
 
 const HEAD_OPTIONS = [
   { value: 0, label: '#1Cutter (T1)' },
@@ -72,11 +64,20 @@ function buildDefaultCutter(headIndex: number): CutterHeadConfig {
   };
 }
 
-function hydrateForm(headIndex: number, cutters: CutterHeadConfig[]): CutterHeadConfig {
-  const found = cutters.find((c) => c.index === headIndex) || buildDefaultCutter(headIndex);
-  return {
-    ...buildDefaultCutter(headIndex),
+function hydrateForm(
+  headIndex: number,
+  cutters: CutterHeadConfig[],
+  colorMap: Record<number, string>
+): CutterHeadConfig {
+  const base = buildDefaultCutter(headIndex);
+  const found = cutters.find((c) => c.index === headIndex) || base;
+  const merged = {
+    ...base,
     ...found,
+  };
+  return {
+    ...merged,
+    colorHex: colorMap[merged.currentTool] ?? getDefaultToolColor(merged.currentTool),
   };
 }
 
@@ -122,27 +123,37 @@ const ParamFieldRow: React.FC<ParamFieldRowProps> = ({
 export const ToolParamsModal: React.FC<ToolParamsModalProps> = ({
   headIndex,
   cutters,
+  toolColors,
   onSelectHead,
   onSave,
   onClose,
 }) => {
-  const [form, setForm] = useState<CutterHeadConfig>(() => hydrateForm(headIndex, cutters));
+  const [draftToolColors, setDraftToolColors] = useState<Record<number, string>>(() =>
+    buildToolColorMap(toolColors)
+  );
+  const [form, setForm] = useState<CutterHeadConfig>(() =>
+    hydrateForm(headIndex, cutters, buildToolColorMap(toolColors))
+  );
   const [saving, setSaving] = useState(false);
   const [appliedToast, setAppliedToast] = useState(false);
 
   useEffect(() => {
-    setForm(hydrateForm(headIndex, cutters));
+    const nextMap = buildToolColorMap(toolColors);
+    setDraftToolColors(nextMap);
+    setForm(hydrateForm(headIndex, cutters, nextMap));
     setAppliedToast(false);
-  }, [headIndex, cutters]);
+  }, [headIndex, cutters, toolColors]);
 
   const setNum = (key: keyof CutterHeadConfig, val: number) =>
     setForm((prev) => ({ ...prev, [key]: Number.isFinite(val) ? val : 0 }));
+
+  const activeColor = draftToolColors[form.currentTool] ?? getDefaultToolColor(form.currentTool);
 
   const handleApplyOnly = async () => {
     setSaving(true);
     setAppliedToast(false);
     try {
-      await onSave(headIndex, form);
+      await onSave(headIndex, { ...form, colorHex: activeColor }, draftToolColors);
       setAppliedToast(true);
     } finally {
       setSaving(false);
@@ -153,7 +164,7 @@ export const ToolParamsModal: React.FC<ToolParamsModalProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
-      await onSave(headIndex, form);
+      await onSave(headIndex, { ...form, colorHex: activeColor }, draftToolColors);
       onClose();
     } finally {
       setSaving(false);
@@ -215,25 +226,40 @@ export const ToolParamsModal: React.FC<ToolParamsModalProps> = ({
               <span className="font-medium text-slate-400">Ferramenta:</span>
               <select
                 value={form.currentTool}
-                onChange={(e) => setNum('currentTool', Number(e.target.value))}
+                onChange={(e) => {
+                  const nextTool = Number(e.target.value);
+                  const nextColor = draftToolColors[nextTool] ?? getDefaultToolColor(nextTool);
+                  setForm((prev) => ({
+                    ...prev,
+                    currentTool: Number.isFinite(nextTool) ? nextTool : 0,
+                    colorHex: nextColor,
+                  }));
+                }}
                 className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
               >
-                {TOOL_TYPE_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.value} · {o.label}
+                {TPS_TOOLS.map((o) => (
+                  <option key={o.code} value={o.code}>
+                    {o.code} · {o.label}
                   </option>
                 ))}
-                {!TOOL_TYPE_OPTIONS.some((o) => o.value === form.currentTool) && (
+                {!TPS_TOOLS.some((o) => o.code === form.currentTool) && (
                   <option value={form.currentTool}>Código {form.currentTool}</option>
                 )}
               </select>
             </label>
 
-            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Cor da ferramenta">
+            <label
+              className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer"
+              title="Cor da ferramenta seleccionada (guardada na ferramenta, não no slot)"
+            >
               <input
                 type="color"
-                value={form.colorHex || '#22d3ee'}
-                onChange={(e) => setForm((prev) => ({ ...prev, colorHex: e.target.value }))}
+                value={activeColor}
+                onChange={(e) => {
+                  const nextHex = normalizeHexColor(e.target.value, activeColor);
+                  setDraftToolColors((prev) => ({ ...prev, [form.currentTool]: nextHex }));
+                  setForm((prev) => ({ ...prev, colorHex: nextHex }));
+                }}
                 className="w-9 h-6 rounded border border-[#2d3b55] bg-[#0b0f17] cursor-pointer p-0.5"
               />
             </label>

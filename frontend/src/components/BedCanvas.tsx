@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControllerState, CutPlan, MachineProfile, VectorDocument } from '../types/cnc';
+import { resolveLayerTool } from '../constants/tools';
 
 interface BedCanvasProps {
   profile: MachineProfile;
@@ -251,7 +252,8 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     // Draw Vector Layers
     for (const layer of document.layers) {
       if (!layer.visible) continue;
-      ctx.strokeStyle = layer.operation === 'Ignore' ? '#475569' : layer.colorHex;
+      const resolvedColor = resolveLayerTool(layer, profile).colorHex;
+      ctx.strokeStyle = layer.operation === 'Ignore' ? '#475569' : resolvedColor;
       ctx.lineWidth = layer.operation === 'Ignore' ? 1 : 2;
       if (layer.operation === 'CreasingWheel') ctx.setLineDash([6, 4]);
       else ctx.setLineDash([]);

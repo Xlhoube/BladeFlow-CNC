@@ -19,6 +19,16 @@ import type {
   VectorDocument,
   VectorLayer,
 } from '../types/cnc';
+import {
+  buildToolColorMap,
+  defaultToolCodeForOperation,
+  getToolColor,
+  IGNORE_COLOR_HEX,
+  IGNORE_TOOL_CODE,
+  isValidHexColor,
+  normalizeHexColor,
+  toolCodeToOperation,
+} from '../constants/tools';
 
 declare global {
   interface Window {
@@ -122,10 +132,11 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       { index: 7, name: 'Conveyor', pulseStep: 10, maxTravel: 100000, minTravel: -100000, homingSpeed: 2, machiningSpeed: 40, manualAcc: 0.5, manualDec: 0.5 },
     ],
     cutters: [
-      { index: 0, currentTool: 0, offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 6.8, sequence: 4, active: true },
-      { index: 1, currentTool: 6, offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 20, maximalDepth: 12, sequence: 3, active: true },
-      { index: 2, currentTool: 13, offsetToLightX: -65.06, offsetToLightY: 28.94, cuttingSpeed: 15, maximalDepth: 19.97, sequence: 2, active: true },
+      { index: 0, currentTool: 0, colorHex: getToolColor(undefined, 0), offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 6.8, sequence: 4, active: true },
+      { index: 1, currentTool: 6, colorHex: getToolColor(undefined, 6), offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 20, maximalDepth: 12, sequence: 3, active: true },
+      { index: 2, currentTool: 13, colorHex: getToolColor(undefined, 13), offsetToLightX: -65.06, offsetToLightY: 28.94, cuttingSpeed: 15, maximalDepth: 19.97, sequence: 2, active: true },
     ],
+    toolColors: buildToolColorMap(),
     ports: {
       stopPort: 3,
       collisionAvoidancePort: 1,
@@ -173,9 +184,10 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       { index: 3, name: 'A (Rot)', pulseStep: 10, maxTravel: 36000, minTravel: -36000, homingSpeed: 5, machiningSpeed: 10, manualAcc: 0.5, manualDec: 0.5 },
     ],
     cutters: [
-      { index: 0, currentTool: 0, offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 6.8, sequence: 1, active: true },
-      { index: 1, currentTool: 6, offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 20, maximalDepth: 12, sequence: 2, active: true },
+      { index: 0, currentTool: 0, colorHex: getToolColor(undefined, 0), offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 6.8, sequence: 1, active: true },
+      { index: 1, currentTool: 6, colorHex: getToolColor(undefined, 6), offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 20, maximalDepth: 12, sequence: 2, active: true },
     ],
+    toolColors: buildToolColorMap(),
     ports: {
       stopPort: 3,
       collisionAvoidancePort: 1,
@@ -221,10 +233,11 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       { index: 3, name: 'A (Rot)', pulseStep: 10, maxTravel: 36000, minTravel: -36000, homingSpeed: 5, machiningSpeed: 10, manualAcc: 0.5, manualDec: 0.5 },
     ],
     cutters: [
-      { index: 0, currentTool: 0, offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 10, sequence: 3, active: true },
-      { index: 1, currentTool: 6, offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 24, maximalDepth: 20, sequence: 2, active: true },
-      { index: 2, currentTool: 13, offsetToLightX: -65.06, offsetToLightY: 28.94, cuttingSpeed: 18, maximalDepth: 30, sequence: 1, active: true },
+      { index: 0, currentTool: 0, colorHex: getToolColor(undefined, 0), offsetToLightX: -65.6, offsetToLightY: 186.2, cuttingSpeed: 30, maximalDepth: 10, sequence: 3, active: true },
+      { index: 1, currentTool: 6, colorHex: getToolColor(undefined, 6), offsetToLightX: -65.57, offsetToLightY: 111.01, cuttingSpeed: 24, maximalDepth: 20, sequence: 2, active: true },
+      { index: 2, currentTool: 13, colorHex: getToolColor(undefined, 13), offsetToLightX: -65.06, offsetToLightY: 28.94, cuttingSpeed: 18, maximalDepth: 30, sequence: 1, active: true },
     ],
+    toolColors: buildToolColorMap(),
     ports: {
       stopPort: 3,
       collisionAvoidancePort: 1,
@@ -257,8 +270,9 @@ export const SAMPLE_PACKAGING_DOC: VectorDocument = {
     {
       id: 'L1',
       name: 'CUT_OUTER',
-      colorHex: '#ef4444',
+      colorHex: getToolColor(undefined, 0),
       operation: 'OscillatingKnife',
+      toolCode: 0,
       headIndex: 0,
       speedMmPerSec: 30,
       depthMm: 1.5,
@@ -282,9 +296,10 @@ export const SAMPLE_PACKAGING_DOC: VectorDocument = {
     {
       id: 'L2',
       name: 'CREASE',
-      colorHex: '#22c55e',
+      colorHex: getToolColor(undefined, 2),
       operation: 'CreasingWheel',
-      headIndex: 1,
+      toolCode: 2,
+      headIndex: -1,
       speedMmPerSec: 40,
       depthMm: 0.8,
       passes: 1,
@@ -299,9 +314,10 @@ export const SAMPLE_PACKAGING_DOC: VectorDocument = {
     {
       id: 'L3',
       name: 'KISS_CUT',
-      colorHex: '#3b82f6',
+      colorHex: getToolColor(undefined, 6),
       operation: 'KissCut',
-      headIndex: 0,
+      toolCode: 6,
+      headIndex: 1,
       speedMmPerSec: 45,
       depthMm: 0.2,
       passes: 1,
@@ -667,11 +683,70 @@ class NativeBridge {
     };
   }
 
+  private syncMockProfileAndDoc() {
+    const colorMap = buildToolColorMap(this.mockActiveProfile.toolColors);
+    const serializedColors: Record<string, string> = {};
+    for (const [k, v] of Object.entries(colorMap)) {
+      serializedColors[k] = v;
+    }
+
+    const syncedCutters = this.mockActiveProfile.cutters.map((c) => {
+      const hex = getToolColor(serializedColors, c.currentTool);
+      serializedColors[String(c.currentTool)] = hex;
+      return { ...c, colorHex: hex };
+    });
+
+    this.mockActiveProfile = {
+      ...this.mockActiveProfile,
+      toolColors: serializedColors,
+      cutters: syncedCutters,
+    };
+    this.mockProfiles = this.mockProfiles.map((p) =>
+      p.id === this.mockActiveProfile.id ? this.mockActiveProfile : p
+    );
+
+    const mountedSlots = syncedCutters.filter((c) => c.index >= 0 && c.index <= 2).sort((a, b) => a.index - b.index);
+    const syncLayers = (doc: VectorDocument): VectorDocument => ({
+      ...doc,
+      layers: doc.layers.map((l) => {
+        if (l.operation === 'Ignore' || l.toolCode === IGNORE_TOOL_CODE) {
+          return {
+            ...l,
+            operation: 'Ignore',
+            toolCode: IGNORE_TOOL_CODE,
+            headIndex: -1,
+            colorHex: IGNORE_COLOR_HEX,
+          };
+        }
+        const toolCode =
+          typeof l.toolCode === 'number' && l.toolCode >= 0
+            ? l.toolCode
+            : defaultToolCodeForOperation(l.operation);
+        const exact = mountedSlots.find((c) => c.index === l.headIndex && c.currentTool === toolCode);
+        const match =
+          exact ||
+          mountedSlots.find((c) => c.active && c.currentTool === toolCode) ||
+          mountedSlots.find((c) => c.currentTool === toolCode);
+        return {
+          ...l,
+          toolCode,
+          operation: toolCodeToOperation(toolCode),
+          headIndex: match ? match.index : -1,
+          colorHex: getToolColor(serializedColors, toolCode),
+        };
+      }),
+    });
+
+    this.mockDoc = syncLayers(this.mockDoc);
+    this.mockOrigDoc = syncLayers(this.mockOrigDoc);
+  }
+
   private async handleMock(method: string, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
       case 'app.init':
+        this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.5',
+          appVersion: '0.7.6',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -726,6 +801,7 @@ class NativeBridge {
         this.mockProfiles = this.mockProfiles.filter((p) => p.id !== id);
         if (this.mockActiveProfile.id === id) {
           this.mockActiveProfile = this.mockProfiles[0];
+          this.syncMockProfileAndDoc();
           this.mockState.monitorOnly = !this.mockProductionReady.has(this.mockActiveProfile.id);
           this.emitMock();
         }
@@ -733,6 +809,8 @@ class NativeBridge {
           profiles: this.mockProfiles,
           activeProfile: this.mockActiveProfile,
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
         };
       }
       case 'profile.setProductionReady': {
@@ -798,18 +876,22 @@ class NativeBridge {
         };
         this.mockProfiles = [...this.mockProfiles.filter((p) => p.id !== id), customProf];
         this.mockActiveProfile = customProf;
+        this.syncMockProfileAndDoc();
         this.mockState.statusMessage = `Perfil activo: ${customProf.name}`;
         this.emitMock();
         return {
           profiles: this.mockProfiles,
-          activeProfile: customProf,
-          productionReady: this.mockProductionReady.has(customProf.id),
+          activeProfile: this.mockActiveProfile,
+          productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
         };
       }
       case 'profile.select': {
         const found = this.mockProfiles.find((p) => p.id === params.profileId);
         if (found) {
           this.mockActiveProfile = found;
+          this.syncMockProfileAndDoc();
           this.mockState.monitorOnly = !this.mockProductionReady.has(found.id);
           this.mockState.statusMessage = `Perfil activo: ${found.name}`;
           this.emitMock();
@@ -830,6 +912,7 @@ class NativeBridge {
             };
             this.mockProfiles = [...this.mockProfiles, created];
             this.mockActiveProfile = created;
+            this.syncMockProfileAndDoc();
             this.mockState.statusMessage = `Perfil activo: ${created.name}`;
             this.emitMock();
           }
@@ -837,6 +920,8 @@ class NativeBridge {
         return {
           activeProfile: this.mockActiveProfile,
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
         };
       }
       case 'file.importContent': {
@@ -844,28 +929,43 @@ class NativeBridge {
         const ext = fileName.split('.').pop()?.toUpperCase() || 'DXF';
         this.mockDoc = { ...JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC)), fileName, format: ext };
         this.mockOrigDoc = JSON.parse(JSON.stringify(this.mockDoc));
+        this.syncMockProfileAndDoc();
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
       case 'layer.update': {
         const layer = params.layer as VectorLayer;
         this.mockDoc.layers = this.mockDoc.layers.map((l) => (l.id === layer.id ? layer : l));
+        this.mockOrigDoc.layers = this.mockOrigDoc.layers.map((l) => (l.id === layer.id ? layer : l));
+        this.syncMockProfileAndDoc();
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
       }
       case 'tool.update': {
         const headIndex = Number(params.headIndex ?? 0);
         const cutter = params.cutter as Record<string, unknown> | undefined;
+        const incomingColors = params.toolColors as Record<string, string> | undefined;
+        const nextToolColors: Record<string, string> = { ...(this.mockActiveProfile.toolColors || {}) };
+        if (incomingColors) {
+          for (const [k, v] of Object.entries(incomingColors)) {
+            if (isValidHexColor(v)) nextToolColors[k] = normalizeHexColor(v);
+          }
+        }
         if (cutter) {
+          const nextTool = Number(cutter.currentTool ?? 0);
+          if (typeof cutter.colorHex === 'string' && isValidHexColor(cutter.colorHex)) {
+            nextToolColors[String(nextTool)] = normalizeHexColor(cutter.colorHex);
+          }
           const idx = this.mockActiveProfile.cutters.findIndex((c) => c.index === headIndex);
           if (idx >= 0) {
             this.mockActiveProfile.cutters[idx] = {
               ...this.mockActiveProfile.cutters[idx],
               ...cutter,
               index: headIndex,
+              currentTool: nextTool,
             };
           } else {
             this.mockActiveProfile.cutters.push({
               index: headIndex,
-              currentTool: Number(cutter.currentTool ?? 0),
+              currentTool: nextTool,
               offsetToLightX: Number(cutter.offsetToLightX ?? 0),
               offsetToLightY: Number(cutter.offsetToLightY ?? 0),
               cuttingSpeed: Number(cutter.cuttingSpeed ?? 25),
@@ -876,8 +976,28 @@ class NativeBridge {
             });
           }
         }
+        this.mockActiveProfile = { ...this.mockActiveProfile, toolColors: nextToolColors };
+        this.syncMockProfileAndDoc();
         return {
           activeProfile: this.mockActiveProfile,
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
+        };
+      }
+      case 'tool.setColor': {
+        const toolCode = Number(params.toolCode ?? -1);
+        const rawHex = String(params.colorHex || '');
+        if (toolCode >= 0 && isValidHexColor(rawHex)) {
+          const nextToolColors: Record<string, string> = {
+            ...(this.mockActiveProfile.toolColors || {}),
+            [String(toolCode)]: normalizeHexColor(rawHex),
+          };
+          this.mockActiveProfile = { ...this.mockActiveProfile, toolColors: nextToolColors };
+          this.syncMockProfileAndDoc();
+        }
+        return {
+          activeProfile: this.mockActiveProfile,
+          document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
         };
       }

@@ -340,10 +340,11 @@ public static class TpsMachineCatalog
         },
         Cutters = new List<CutterHeadConfig>
         {
-            new() { Index = 0, CurrentTool = 0, OffsetToLightX = -65.6, OffsetToLightY = 186.2, CuttingSpeed = 30, MaximalDepth = 6.8, Sequence = 4, Active = true },
-            new() { Index = 1, CurrentTool = 6, OffsetToLightX = -65.57, OffsetToLightY = 111.01, CuttingSpeed = 20, MaximalDepth = 12, Sequence = 3, Active = true },
-            new() { Index = 2, CurrentTool = 13, OffsetToLightX = -65.06, OffsetToLightY = 28.94, CuttingSpeed = 15, MaximalDepth = 19.97, Sequence = 2, Active = true }
+            new() { Index = 0, CurrentTool = 0, ColorHex = TpsToolCatalog.GetDefaultColor(0), OffsetToLightX = -65.6, OffsetToLightY = 186.2, CuttingSpeed = 30, MaximalDepth = 6.8, Sequence = 4, Active = true },
+            new() { Index = 1, CurrentTool = 6, ColorHex = TpsToolCatalog.GetDefaultColor(6), OffsetToLightX = -65.57, OffsetToLightY = 111.01, CuttingSpeed = 20, MaximalDepth = 12, Sequence = 3, Active = true },
+            new() { Index = 2, CurrentTool = 13, ColorHex = TpsToolCatalog.GetDefaultColor(13), OffsetToLightX = -65.06, OffsetToLightY = 28.94, CuttingSpeed = 15, MaximalDepth = 19.97, Sequence = 2, Active = true }
         },
+        ToolColors = TpsToolCatalog.BuildDefaultToolColors(),
         Ports = new PortMapping
         {
             StopPort = 3,
@@ -398,9 +399,10 @@ public static class TpsMachineCatalog
         },
         Cutters = new List<CutterHeadConfig>
         {
-            new() { Index = 0, CurrentTool = 0, OffsetToLightX = -58.2, OffsetToLightY = 142.0, CuttingSpeed = 35, MaximalDepth = 10.0, Sequence = 1, Active = true },
-            new() { Index = 1, CurrentTool = 1, OffsetToLightX = -58.0, OffsetToLightY = 72.5, CuttingSpeed = 25, MaximalDepth = 20.0, Sequence = 2, Active = true }
+            new() { Index = 0, CurrentTool = 0, ColorHex = TpsToolCatalog.GetDefaultColor(0), OffsetToLightX = -58.2, OffsetToLightY = 142.0, CuttingSpeed = 35, MaximalDepth = 10.0, Sequence = 1, Active = true },
+            new() { Index = 1, CurrentTool = 1, ColorHex = TpsToolCatalog.GetDefaultColor(1), OffsetToLightX = -58.0, OffsetToLightY = 72.5, CuttingSpeed = 25, MaximalDepth = 20.0, Sequence = 2, Active = true }
         },
+        ToolColors = TpsToolCatalog.BuildDefaultToolColors(),
         Ports = new PortMapping
         {
             StopPort = 3,
@@ -534,6 +536,7 @@ public static class TpsMachineCatalog
                 ManualDec = a.ManualDec
             }).ToList(),
             Cutters = src.Cutters.Select(c => c.Clone()).ToList(),
+            ToolColors = new Dictionary<int, string>(src.ToolColors),
             Ports = new PortMapping
             {
                 StopPort = src.Ports.StopPort,
