@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControllerState, CutPlan, MachineProfile, VectorDocument } from '../types/cnc';
 import { resolveLayerTool } from '../constants/tools';
+import { getVacuumZoneLabel, resolveProfileVacuumGrid } from '../constants/vacuum';
 
 interface BedCanvasProps {
   profile: MachineProfile;
@@ -48,6 +49,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   const isTop = originPos === 'LeftTop' || originPos === 'RightTop';
   const xSign = isRight ? -1 : 1;
   const ySign = isTop ? 1 : -1;
+  const { cols: vacCols, rows: vacRows } = resolveProfileVacuumGrid(profile);
 
   const fitBed = useCallback(() => {
     const pad = 48;
@@ -121,34 +123,40 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.fillStyle = '#111927';
     ctx.fillRect(bedLeft, bedTop, bedW, bedH);
 
-    // Vacuum zones (2x2 physical quadrants across bed: Frente-Esq, Frente-Dir, Trás-Esq, Trás-Dir)
+    // Vacuum zones (dynamic cols x rows across bed: row 0 = Frente, row vacRows-1 = Trás)
     if (showVacuumZones || vacuumPaintMode !== null) {
-      const zoneLabels = ['Z1 Frente-Esq', 'Z2 Frente-Dir', 'Z3 Trás-Esq', 'Z4 Trás-Dir'];
-      const zw = bedW * 0.5;
-      const zh = bedH * 0.5;
-      for (let idx = 0; idx < 4; idx++) {
-        const col = idx % 2;
-        const row = Math.floor(idx / 2);
-        const zx = bedLeft + col * zw;
-        const zy = bedTop + (1 - row) * zh;
-        const active = state.io.vacuumZonesOn[idx];
-        const isHoveredDuringPaint = vacuumPaintMode !== null && hoveredZone === idx;
+      const zw = bedW / vacCols;
+      const zh = bedH / vacRows;
+      const compactLabel = zw < 105;
+      for (let row = 0; row < vacRows; row++) {
+        for (let col = 0; col < vacCols; col++) {
+          const idx = row * vacCols + col;
+          const zx = bedLeft + col * zw;
+          const zy = bedTop + (vacRows - 1 - row) * zh;
+          const active = Boolean(state.io.vacuumZonesOn[idx]);
+          const isHoveredDuringPaint = vacuumPaintMode !== null && hoveredZone === idx;
 
-        ctx.fillStyle = active ? 'rgba(16, 185, 129, 0.14)' : 'rgba(30, 41, 59, 0.25)';
-        ctx.fillRect(zx + 2, zy + 2, zw - 4, zh - 4);
-        ctx.strokeStyle = isHoveredDuringPaint
-          ? vacuumPaintMode === 'on'
-            ? '#34d399'
-            : '#f59e0b'
-          : active
-            ? 'rgba(16, 185, 129, 0.5)'
-            : 'rgba(51, 65, 85, 0.5)';
-        ctx.lineWidth = isHoveredDuringPaint ? 2 : 1;
-        ctx.strokeRect(zx + 2, zy + 2, zw - 4, zh - 4);
+          ctx.fillStyle = active ? 'rgba(16, 185, 129, 0.14)' : 'rgba(30, 41, 59, 0.25)';
+          ctx.fillRect(zx + 2, zy + 2, Math.max(2, zw - 4), Math.max(2, zh - 4));
+          ctx.strokeStyle = isHoveredDuringPaint
+            ? vacuumPaintMode === 'on'
+              ? '#34d399'
+              : '#f59e0b'
+            : active
+              ? 'rgba(16, 185, 129, 0.5)'
+              : 'rgba(51, 65, 85, 0.5)';
+          ctx.lineWidth = isHoveredDuringPaint ? 2 : 1;
+          ctx.strokeRect(zx + 2, zy + 2, Math.max(2, zw - 4), Math.max(2, zh - 4));
 
-        ctx.fillStyle = active ? '#34d399' : '#64748b';
-        ctx.font = '11px Inter, system-ui, sans-serif';
-        ctx.fillText(`${zoneLabels[idx]} ${active ? '● ON' : '○ OFF'}`, zx + 10, zy + 20);
+          const label = getVacuumZoneLabel(idx, col, row, vacCols, vacRows, compactLabel);
+          ctx.fillStyle = active ? '#34d399' : '#64748b';
+          ctx.font = compactLabel ? '10px Inter, system-ui, sans-serif' : '11px Inter, system-ui, sans-serif';
+          ctx.fillText(
+            `${label} ${active ? (compactLabel ? '●' : '● ON') : (compactLabel ? '○' : '○ OFF')}`,
+            zx + 8,
+            zy + 18
+          );
+        }
       }
     }
 
@@ -419,7 +427,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, toScreen, originPos, isRight, isTop, xSign, ySign]);
+  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
 
   const getVacuumZoneAtScreen = useCallback(
     (sx: number, sy: number): number | null => {
@@ -428,11 +436,12 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
       if (u < 0 || u > profile.tableWidthMm || v < 0 || v > profile.tableHeightMm) {
         return null;
       }
-      const col = u < profile.tableWidthMm / 2 ? 0 : 1;
-      const row = v >= profile.tableHeightMm / 2 ? 0 : 1;
-      return row * 2 + col;
+      const col = Math.min(vacCols - 1, Math.max(0, Math.floor((u / profile.tableWidthMm) * vacCols)));
+      const screenRow = Math.min(vacRows - 1, Math.max(0, Math.floor((v / profile.tableHeightMm) * vacRows)));
+      const row = vacRows - 1 - screenRow;
+      return row * vacCols + col;
     },
-    [view, profile.tableWidthMm, profile.tableHeightMm]
+    [view, profile.tableWidthMm, profile.tableHeightMm, vacCols, vacRows]
   );
 
   const applyVacuumPaintAt = useCallback(

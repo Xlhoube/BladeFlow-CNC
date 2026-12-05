@@ -101,6 +101,9 @@ export interface MachineProfile {
   sourceFolderPath?: string;
   tableWidthMm: number;
   tableHeightMm: number;
+  vacuumZonesX?: number;
+  vacuumZonesY?: number;
+  vacuumZonesIsManualOverride?: boolean;
   originPosition: string;
   factoryOriginPosition?: string;
   originIsManualOverride?: boolean;

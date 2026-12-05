@@ -203,6 +203,24 @@ public static class TpsParametersParser
         }
         profile.Ports = ports;
 
+        (int vacCols, int vacRows) = TpsMachineCatalog.ComputeDefaultVacuumGrid(tableW, tableH);
+        int frontNum = GetInt(portData, "m_iFrontAreaNum", 0);
+        int backNum = GetInt(portData, "m_iBackAreaNum", 0);
+        if (ports.VacuumZonePorts.Count > 0)
+        {
+            if (frontNum > 0 && backNum > 0 && frontNum == backNum && frontNum * 2 == ports.VacuumZonePorts.Count)
+            {
+                (vacCols, vacRows) = TpsMachineCatalog.NormalizeVacuumGrid(frontNum, 2);
+            }
+            else if (frontNum > 0 && backNum == 0 && frontNum == ports.VacuumZonePorts.Count)
+            {
+                (vacCols, vacRows) = TpsMachineCatalog.NormalizeVacuumGrid(frontNum, 1);
+            }
+        }
+        profile.VacuumZonesX = vacCols;
+        profile.VacuumZonesY = vacRows;
+        profile.VacuumZonesIsManualOverride = false;
+
         // Parse optional companion files
         var matPath = Path.Combine(folderPath, "MaterialInfo.lib");
         if (File.Exists(matPath))

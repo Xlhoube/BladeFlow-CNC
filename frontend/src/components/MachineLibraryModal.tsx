@@ -9,9 +9,28 @@ import {
   Ruler,
   ShieldCheck,
   Trash2,
+  Wind,
   X,
 } from 'lucide-react';
 import type { CatalogFamilyDto, MachineProfile } from '../types/cnc';
+import {
+  computeDefaultVacuumGrid,
+  MAX_VACUUM_ZONES_X,
+  MAX_VACUUM_ZONES_Y,
+  MIN_VACUUM_ZONES_X,
+  MIN_VACUUM_ZONES_Y,
+  resolveProfileVacuumGrid,
+} from '../constants/vacuum';
+
+const VACUUM_QUICK_PRESETS: { cols: number; rows: number }[] = [
+  { cols: 1, rows: 1 },
+  { cols: 2, rows: 1 },
+  { cols: 2, rows: 2 },
+  { cols: 3, rows: 2 },
+  { cols: 4, rows: 2 },
+  { cols: 3, rows: 3 },
+  { cols: 4, rows: 3 },
+];
 
 const ORIGIN_CORNERS = [
   {
@@ -54,6 +73,7 @@ interface MachineLibraryModalProps {
   onSelectProfile: (id: string) => void;
   onConfigureCustom: (familyCode: string, widthMm: number, heightMm: number, name: string) => Promise<void>;
   onSetOriginPosition: (originPosition: string | null, useFactory?: boolean) => Promise<void>;
+  onSetVacuumZones: (cols: number, rows: number, useAuto?: boolean) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onImportTpsFolder: () => void;
   onSetProductionReady: (ready: boolean) => Promise<void>;
@@ -70,6 +90,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   onSelectProfile,
   onConfigureCustom,
   onSetOriginPosition,
+  onSetVacuumZones,
   onDeleteProfile,
   onImportTpsFolder,
   onSetProductionReady,
@@ -89,6 +110,14 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   const [manualOriginEdit, setManualOriginEdit] = useState<boolean>(
     Boolean(activeProfile.originIsManualOverride)
   );
+  const [busyVacuum, setBusyVacuum] = useState(false);
+  const [manualVacuumEdit, setManualVacuumEdit] = useState<boolean>(
+    Boolean(activeProfile.vacuumZonesIsManualOverride)
+  );
+  const resolvedVac = resolveProfileVacuumGrid(activeProfile);
+  const autoVac = computeDefaultVacuumGrid(activeProfile.tableWidthMm, activeProfile.tableHeightMm);
+  const [vacColsInput, setVacColsInput] = useState<number>(resolvedVac.cols);
+  const [vacRowsInput, setVacRowsInput] = useState<number>(resolvedVac.rows);
   const [busyReady, setBusyReady] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
@@ -101,6 +130,20 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   useEffect(() => {
     setManualOriginEdit(Boolean(activeProfile.originIsManualOverride));
   }, [activeProfile.id, activeProfile.originIsManualOverride]);
+
+  useEffect(() => {
+    const cur = resolveProfileVacuumGrid(activeProfile);
+    setVacColsInput(cur.cols);
+    setVacRowsInput(cur.rows);
+    setManualVacuumEdit(Boolean(activeProfile.vacuumZonesIsManualOverride));
+  }, [
+    activeProfile.id,
+    activeProfile.tableWidthMm,
+    activeProfile.tableHeightMm,
+    activeProfile.vacuumZonesX,
+    activeProfile.vacuumZonesY,
+    activeProfile.vacuumZonesIsManualOverride,
+  ]);
 
   const factoryOrigin =
     activeProfile.factoryOriginPosition || activeProfile.originPosition || 'RightBottom';
@@ -226,6 +269,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {activeFamilyObj.standardSizes.map((sz) => {
                   const isCurrent = activeProfile.id === sz.id;
+                  const szVac = computeDefaultVacuumGrid(sz.widthMm, sz.heightMm);
                   return (
                     <button
                       key={sz.id}
@@ -245,7 +289,9 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                         <div className="text-sm font-mono font-semibold text-white mt-0.5">
                           {sz.label}
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">{sz.notes}</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {sz.notes} · {szVac.cols * szVac.rows} zonas ({szVac.cols}×{szVac.rows})
+                        </div>
                       </div>
                       {isCurrent && (
                         <span className="p-1 rounded-full bg-emerald-500/20 text-emerald-300 shrink-0">
@@ -436,12 +482,198 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
             </div>
           </div>
 
-          {/* 5. Auto-detected / Imported TPSParameters & Custom Saved Presets */}
+          {/* 5. Vacuum Zones Grid Selector */}
+          <div className="bg-[#161f30] border border-[#263248] rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                <Wind size={14} className="text-emerald-400" />
+                <span>
+                  5. Zonas de Vácuo da Mesa — {resolvedVac.cols} × {resolvedVac.rows} ({resolvedVac.count} zonas)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {activeProfile.vacuumZonesIsManualOverride ? (
+                  <>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                      Ajuste Manual
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyVacuum}
+                      onClick={async () => {
+                        setBusyVacuum(true);
+                        try {
+                          await onSetVacuumZones(autoVac.cols, autoVac.rows, true);
+                          setManualVacuumEdit(false);
+                        } finally {
+                          setBusyVacuum(false);
+                        }
+                      }}
+                      className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1a2234] hover:bg-emerald-500/20 border border-[#2d3b55] hover:border-emerald-400/60 text-emerald-300 transition disabled:opacity-50"
+                    >
+                      Usar Automático
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+                    Automático ({autoVac.cols}×{autoVac.rows})
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 bg-[#0e1420] border border-[#263248] rounded-md px-3 py-2 cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-slate-200">
+                  Ajustar automaticamente conforme o tamanho da mesa
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Sugestão para {activeProfile.tableWidthMm} × {activeProfile.tableHeightMm} mm:{' '}
+                  <span className="text-emerald-300 font-medium">
+                    {autoVac.cols * autoVac.rows} zonas ({autoVac.cols} colunas × {autoVac.rows} linhas)
+                  </span>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={!manualVacuumEdit}
+                disabled={busyVacuum}
+                onChange={async (e) => {
+                  const followAuto = e.target.checked;
+                  if (followAuto) {
+                    setBusyVacuum(true);
+                    try {
+                      await onSetVacuumZones(autoVac.cols, autoVac.rows, true);
+                      setManualVacuumEdit(false);
+                    } finally {
+                      setBusyVacuum(false);
+                    }
+                  } else {
+                    setManualVacuumEdit(true);
+                  }
+                }}
+                className="accent-emerald-500 w-4 h-4 shrink-0 cursor-pointer"
+              />
+            </label>
+
+            <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-3 items-start">
+              <div className={`space-y-2.5 ${!manualVacuumEdit ? 'opacity-70' : ''}`}>
+                <div className="grid grid-cols-3 gap-2 items-end">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Colunas X ({MIN_VACUUM_ZONES_X}–{MAX_VACUUM_ZONES_X})
+                    </label>
+                    <input
+                      type="number"
+                      min={MIN_VACUUM_ZONES_X}
+                      max={MAX_VACUUM_ZONES_X}
+                      disabled={!manualVacuumEdit || busyVacuum}
+                      value={vacColsInput}
+                      onChange={(e) => setVacColsInput(Number(e.target.value))}
+                      className="w-full bg-[#0b0f17] border border-[#2d3b55] disabled:opacity-50 rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Linhas Y ({MIN_VACUUM_ZONES_Y}–{MAX_VACUUM_ZONES_Y})
+                    </label>
+                    <input
+                      type="number"
+                      min={MIN_VACUUM_ZONES_Y}
+                      max={MAX_VACUUM_ZONES_Y}
+                      disabled={!manualVacuumEdit || busyVacuum}
+                      value={vacRowsInput}
+                      onChange={(e) => setVacRowsInput(Number(e.target.value))}
+                      className="w-full bg-[#0b0f17] border border-[#2d3b55] disabled:opacity-50 rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!manualVacuumEdit || busyVacuum}
+                    onClick={async () => {
+                      setBusyVacuum(true);
+                      try {
+                        await onSetVacuumZones(vacColsInput, vacRowsInput, false);
+                      } finally {
+                        setBusyVacuum(false);
+                      }
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition"
+                  >
+                    Aplicar Grelha
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400 mr-1">Rápidos:</span>
+                  {VACUUM_QUICK_PRESETS.map((preset) => {
+                    const active = resolvedVac.cols === preset.cols && resolvedVac.rows === preset.rows;
+                    return (
+                      <button
+                        key={`${preset.cols}x${preset.rows}`}
+                        type="button"
+                        disabled={!manualVacuumEdit || busyVacuum}
+                        onClick={async () => {
+                          setVacColsInput(preset.cols);
+                          setVacRowsInput(preset.rows);
+                          setBusyVacuum(true);
+                          try {
+                            await onSetVacuumZones(preset.cols, preset.rows, false);
+                          } finally {
+                            setBusyVacuum(false);
+                          }
+                        }}
+                        className={`px-2 py-0.5 rounded text-[11px] font-mono border transition disabled:opacity-50 ${
+                          active
+                            ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 font-semibold'
+                            : 'bg-[#0b0f17] border-[#2d3b55] text-slate-300 hover:border-emerald-500/50'
+                        }`}
+                      >
+                        {preset.cols}×{preset.rows} ({preset.cols * preset.rows})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Mini-bed visual preview */}
+              <div className="bg-[#0b0f17] border border-[#2d3b55] rounded-md p-2">
+                <div className="text-[10px] text-slate-400 mb-1.5 flex justify-between font-mono">
+                  <span>Pré-visualização</span>
+                  <span>{vacColsInput}×{vacRowsInput}</span>
+                </div>
+                <div
+                  className="grid gap-1"
+                  style={{
+                    gridTemplateColumns: `repeat(${Math.max(1, Math.min(8, vacColsInput))}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {Array.from({ length: Math.max(1, Math.min(4, vacRowsInput)) }, (_, rOff) => {
+                    const r = Math.max(1, Math.min(4, vacRowsInput)) - 1 - rOff;
+                    const cols = Math.max(1, Math.min(8, vacColsInput));
+                    return Array.from({ length: cols }, (_, c) => {
+                      const zNum = r * cols + c + 1;
+                      return (
+                        <div
+                          key={zNum}
+                          className="h-5 rounded bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-[9px] font-mono text-emerald-300"
+                        >
+                          Z{zNum}
+                        </div>
+                      );
+                    });
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 6. Auto-detected / Imported TPSParameters & Custom Saved Presets */}
           <div className="bg-[#161f30] border border-[#263248] rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-bold text-slate-200">
-                  5. Perfis da Máquina Real (TPSParameters) &amp; Medidas Guardadas
+                  6. Perfis da Máquina Real (TPSParameters) &amp; Medidas Guardadas
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   O BladeFlow detecta automaticamente pastas locais (ex: C:\TPS\TPSParameters) no arranque para carregar o HeightMap e desvios exactos da mesa.

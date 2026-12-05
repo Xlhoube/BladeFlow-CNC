@@ -30,6 +30,10 @@ public static class TpsMachineCatalog
 {
     public const double MinTableSizeMm = 200.0;
     public const double MaxTableSizeMm = 6000.0;
+    public const int MinVacuumZonesX = 1;
+    public const int MaxVacuumZonesX = 8;
+    public const int MinVacuumZonesY = 1;
+    public const int MaxVacuumZonesY = 4;
 
     private static readonly IReadOnlyList<CatalogFamily> Families = new List<CatalogFamily>
     {
@@ -106,6 +110,41 @@ public static class TpsMachineCatalog
             "3" or "righttop" or "topright" => "RightTop",
             _ => "RightBottom"
         };
+
+    public static (int Cols, int Rows) NormalizeVacuumGrid(int cols, int rows)
+        => (Math.Clamp(cols, MinVacuumZonesX, MaxVacuumZonesX),
+            Math.Clamp(rows, MinVacuumZonesY, MaxVacuumZonesY));
+
+    public static (int Cols, int Rows) ComputeDefaultVacuumGrid(double tableWidthMm, double tableHeightMm)
+    {
+        int cols = tableWidthMm switch
+        {
+            < 800.0 => 1,
+            < 1800.0 => 2,
+            < 2800.0 => 3,
+            < 3800.0 => 4,
+            < 4800.0 => 5,
+            _ => 6
+        };
+
+        int rows = tableHeightMm switch
+        {
+            < 900.0 => 1,
+            < 2100.0 => 2,
+            < 3200.0 => 3,
+            _ => 4
+        };
+
+        return (cols, rows);
+    }
+
+    public static int GetVacuumZoneCount(MachineProfile profile)
+    {
+        (int c, int r) = NormalizeVacuumGrid(
+            profile.VacuumZonesX > 0 ? profile.VacuumZonesX : 2,
+            profile.VacuumZonesY > 0 ? profile.VacuumZonesY : 2);
+        return c * r;
+    }
 
     public static List<MachineProfile> BuildBuiltInProfiles(string? samplesRoot = null, string? parameterLibraryRoot = null)
     {
@@ -315,6 +354,8 @@ public static class TpsMachineCatalog
         ModelFamily = "X9",
         TableWidthMm = 2500,
         TableHeightMm = 1600,
+        VacuumZonesX = 3,
+        VacuumZonesY = 2,
         OriginPosition = "RightBottom",
         FactoryOriginPosition = "RightBottom",
         CutterMode = CutterMode.TripleHead,
@@ -374,6 +415,8 @@ public static class TpsMachineCatalog
         ModelFamily = "S2",
         TableWidthMm = 900,
         TableHeightMm = 600,
+        VacuumZonesX = 2,
+        VacuumZonesY = 1,
         OriginPosition = "RightBottom",
         FactoryOriginPosition = "RightBottom",
         CutterMode = CutterMode.DualHead,
@@ -433,6 +476,8 @@ public static class TpsMachineCatalog
         cz.ModelFamily = "CZ";
         cz.TableWidthMm = 2500;
         cz.TableHeightMm = 1300;
+        (cz.VacuumZonesX, cz.VacuumZonesY) = ComputeDefaultVacuumGrid(cz.TableWidthMm, cz.TableHeightMm);
+        cz.VacuumZonesIsManualOverride = false;
         cz.OriginPosition = "LeftBottom";
         cz.FactoryOriginPosition = "LeftBottom";
         cz.CutterMode = CutterMode.TripleHead;
@@ -470,6 +515,8 @@ public static class TpsMachineCatalog
         copy.ModelType = modelType;
         copy.TableWidthMm = widthMm;
         copy.TableHeightMm = heightMm;
+        (copy.VacuumZonesX, copy.VacuumZonesY) = ComputeDefaultVacuumGrid(widthMm, heightMm);
+        copy.VacuumZonesIsManualOverride = false;
         copy.IsCatalogPreset = isCatalogPreset;
         copy.IsAutoDetected = false;
         copy.SourceFolderPath = string.Empty;
@@ -495,6 +542,9 @@ public static class TpsMachineCatalog
             ModelFamily = src.ModelFamily,
             TableWidthMm = src.TableWidthMm,
             TableHeightMm = src.TableHeightMm,
+            VacuumZonesX = src.VacuumZonesX,
+            VacuumZonesY = src.VacuumZonesY,
+            VacuumZonesIsManualOverride = src.VacuumZonesIsManualOverride,
             OriginPosition = src.OriginPosition,
             FactoryOriginPosition = string.IsNullOrWhiteSpace(src.FactoryOriginPosition)
                 ? NormalizeOriginPosition(src.OriginPosition)

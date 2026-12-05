@@ -30,7 +30,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.6');
+  const [appVersion, setAppVersion] = useState<string>('0.7.7');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -177,7 +177,7 @@ export const App: React.FC = () => {
 
   const handleSelectProfile = async (id: string) => {
     const res = await bridge.invoke<
-      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean; document?: VectorDocument; plan?: CutPlan }
+      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean; document?: VectorDocument; plan?: CutPlan; state?: ControllerState }
     >('profile.select', { profileId: id });
     if (!res) return;
     if ('activeProfile' in res) {
@@ -185,6 +185,7 @@ export const App: React.FC = () => {
       setProductionReady(Boolean(res.productionReady));
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
     } else {
       setActiveProfile(res);
     }
@@ -203,6 +204,7 @@ export const App: React.FC = () => {
       productionReady: boolean;
       document?: VectorDocument;
       plan?: CutPlan;
+      state?: ControllerState;
     }>('profile.configureCustom', {
       familyCode,
       widthMm,
@@ -215,6 +217,7 @@ export const App: React.FC = () => {
       setProductionReady(Boolean(res.productionReady));
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
       await refreshCommissioning();
     }
   };
@@ -226,6 +229,7 @@ export const App: React.FC = () => {
       productionReady: boolean;
       document?: VectorDocument;
       plan?: CutPlan;
+      state?: ControllerState;
     }>('profile.delete', { profileId });
     if (res?.profiles) {
       setProfiles(res.profiles);
@@ -233,6 +237,7 @@ export const App: React.FC = () => {
       setProductionReady(Boolean(res.productionReady));
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
       await refreshCommissioning();
     }
   };
@@ -245,6 +250,19 @@ export const App: React.FC = () => {
     if (res?.activeProfile) {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
+    }
+  };
+
+  const handleSetVacuumZones = async (cols: number, rows: number, useAuto = false) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      state?: ControllerState;
+    }>('profile.setVacuumZones', useAuto ? { useAuto: true } : { cols, rows });
+    if (res?.activeProfile) {
+      setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile);
+      if (res.state) setState(res.state);
     }
   };
 
@@ -379,12 +397,14 @@ export const App: React.FC = () => {
       activeProfile: MachineProfile;
       document?: VectorDocument;
       plan?: CutPlan;
+      state?: ControllerState;
     }>('profile.importFolder');
     if (res?.activeProfile) {
       setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
       await refreshCommissioning();
     }
   };
@@ -703,6 +723,7 @@ export const App: React.FC = () => {
           onSelectProfile={(id) => void handleSelectProfile(id)}
           onConfigureCustom={handleConfigureCustomMachine}
           onSetOriginPosition={handleSetOriginPosition}
+          onSetVacuumZones={handleSetVacuumZones}
           onDeleteProfile={handleDeleteProfile}
           onImportTpsFolder={() => void handleImportTpsFolder()}
           onSetProductionReady={handleSetProductionReady}

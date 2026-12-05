@@ -131,6 +131,7 @@ public interface IMotionController : IDisposable
     bool ResetAlarm();
     void SetVacuumMaster(bool enabled);
     void SetVacuumZone(int zoneIndex, bool enabled);
+    void SetVacuumZoneCount(int zoneCount);
     void SetSpindle(bool enabled, int rpm);
     void SetLaser(bool enabled);
     Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default);

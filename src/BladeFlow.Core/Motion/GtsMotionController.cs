@@ -154,6 +154,8 @@ public sealed class GtsMotionController : IMotionController
 
         lock (_stateLock)
         {
+            int zoneCount = Math.Clamp(Math.Max(1, profile.VacuumZonesX) * Math.Max(1, profile.VacuumZonesY), 1, 32);
+            _state.Io.VacuumZonesOn = new bool[zoneCount];
             _state.RunState = MachineRunState.Idle;
             _state.ServoEnabled = false;
             _state.MonitorOnly = _options.MonitorOnly;
@@ -696,9 +698,23 @@ public sealed class GtsMotionController : IMotionController
         PollHardwareOnce();
     }
 
+    public void SetVacuumZoneCount(int zoneCount)
+    {
+        int count = Math.Clamp(zoneCount, 1, 32);
+        lock (_stateLock)
+        {
+            var next = new bool[count];
+            Array.Copy(_state.Io.VacuumZonesOn, next, Math.Min(_state.Io.VacuumZonesOn.Length, count));
+            _state.Io.VacuumZonesOn = next;
+        }
+        Notify();
+    }
+
     public void SetVacuumZone(int zoneIndex, bool enabled)
     {
-        if (zoneIndex < 0 || zoneIndex >= 4 || !CanWriteOutput(enabled)) return;
+        int zoneCount;
+        lock (_stateLock) zoneCount = _state.Io.VacuumZonesOn.Length;
+        if (zoneIndex < 0 || zoneIndex >= zoneCount || !CanWriteOutput(enabled)) return;
         int port = zoneIndex < _profile.Ports.VacuumZonePorts.Count ? _profile.Ports.VacuumZonePorts[zoneIndex] : 0;
         if (port > 0)
         {
@@ -706,7 +722,8 @@ public sealed class GtsMotionController : IMotionController
         }
         lock (_stateLock)
         {
-            _state.Io.VacuumZonesOn[zoneIndex] = enabled;
+            if (zoneIndex < _state.Io.VacuumZonesOn.Length)
+                _state.Io.VacuumZonesOn[zoneIndex] = enabled;
             _state.StatusMessage = $"Zona vácuo {zoneIndex + 1} (DO {port}): {(enabled ? "ON" : "OFF")}";
         }
         PollHardwareOnce();

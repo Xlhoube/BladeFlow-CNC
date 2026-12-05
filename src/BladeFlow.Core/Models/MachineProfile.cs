@@ -200,6 +200,9 @@ public sealed class MachineProfile
     public MachineModelType ModelType { get; set; } = MachineModelType.X9_2516;
     public double TableWidthMm { get; set; } = 2500.0;
     public double TableHeightMm { get; set; } = 1600.0;
+    public int VacuumZonesX { get; set; } = 3;
+    public int VacuumZonesY { get; set; } = 2;
+    public bool VacuumZonesIsManualOverride { get; set; }
     public string OriginPosition { get; set; } = "RightBottom";
     public string FactoryOriginPosition { get; set; } = "RightBottom";
     public bool OriginIsManualOverride { get; set; }

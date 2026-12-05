@@ -88,6 +88,8 @@ public sealed class SimulatedMotionController : IMotionController
         lock (_gate)
         {
             _profile = profile;
+            int zoneCount = Math.Clamp(Math.Max(1, profile.VacuumZonesX) * Math.Max(1, profile.VacuumZonesY), 1, 32);
+            _state.Io.VacuumZonesOn = new bool[zoneCount];
             _state.RunState = MachineRunState.Idle;
             _state.ServoEnabled = !_options.MonitorOnly;
             _state.MonitorOnly = _options.MonitorOnly;
@@ -316,10 +318,22 @@ public sealed class SimulatedMotionController : IMotionController
         {
             if (_state.Io.EStopActive) return;
             _state.Io.VacuumMasterOn = enabled;
-            if (enabled && !_state.Io.VacuumZonesOn.Any(z => z))
+            if (enabled && _state.Io.VacuumZonesOn.Length > 0 && !_state.Io.VacuumZonesOn.Any(z => z))
                 _state.Io.VacuumZonesOn[0] = true;
             SyncDoBit(_profile.Ports.VacuumPumpPort, enabled);
             _state.StatusMessage = enabled ? "Bomba de vácuo ligada" : "Bomba de vácuo desligada";
+        }
+        Notify();
+    }
+
+    public void SetVacuumZoneCount(int zoneCount)
+    {
+        int count = Math.Clamp(zoneCount, 1, 32);
+        lock (_gate)
+        {
+            var next = new bool[count];
+            Array.Copy(_state.Io.VacuumZonesOn, next, Math.Min(_state.Io.VacuumZonesOn.Length, count));
+            _state.Io.VacuumZonesOn = next;
         }
         Notify();
     }

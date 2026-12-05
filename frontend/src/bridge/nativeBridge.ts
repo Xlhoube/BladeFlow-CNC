@@ -29,6 +29,7 @@ import {
   normalizeHexColor,
   toolCodeToOperation,
 } from '../constants/tools';
+import { computeDefaultVacuumGrid, normalizeVacuumGrid, resolveProfileVacuumGrid } from '../constants/vacuum';
 
 declare global {
   interface Window {
@@ -110,6 +111,9 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     isCatalogPreset: true,
     tableWidthMm: 2500,
     tableHeightMm: 1600,
+    vacuumZonesX: 3,
+    vacuumZonesY: 2,
+    vacuumZonesIsManualOverride: false,
     originPosition: 'RightBottom',
     factoryOriginPosition: 'RightBottom',
     originIsManualOverride: false,
@@ -163,6 +167,9 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     isCatalogPreset: true,
     tableWidthMm: 900,
     tableHeightMm: 620,
+    vacuumZonesX: 2,
+    vacuumZonesY: 1,
+    vacuumZonesIsManualOverride: false,
     originPosition: 'RightBottom',
     factoryOriginPosition: 'RightBottom',
     originIsManualOverride: false,
@@ -212,6 +219,9 @@ const SAMPLE_PROFILES: MachineProfile[] = [
     isCatalogPreset: true,
     tableWidthMm: 2500,
     tableHeightMm: 1300,
+    vacuumZonesX: 3,
+    vacuumZonesY: 2,
+    vacuumZonesIsManualOverride: false,
     originPosition: 'LeftBottom',
     factoryOriginPosition: 'LeftBottom',
     originIsManualOverride: false,
@@ -459,7 +469,7 @@ class NativeBridge {
       eStopActive: false,
       collisionTriggered: false,
       vacuumMasterOn: false,
-      vacuumZonesOn: [false, false, false, false],
+      vacuumZonesOn: [false, false, false, false, false, false],
       spindleOn: false,
       spindleRpm: 0,
       conveyorMoving: false,
@@ -737,6 +747,13 @@ class NativeBridge {
       }),
     });
 
+    const vacGrid = resolveProfileVacuumGrid(this.mockActiveProfile);
+    const nextZones = new Array<boolean>(vacGrid.count).fill(false);
+    for (let i = 0; i < Math.min(this.mockState.io.vacuumZonesOn.length, nextZones.length); i++) {
+      nextZones[i] = this.mockState.io.vacuumZonesOn[i];
+    }
+    this.mockState.io.vacuumZonesOn = nextZones;
+
     this.mockDoc = syncLayers(this.mockDoc);
     this.mockOrigDoc = syncLayers(this.mockOrigDoc);
   }
@@ -746,7 +763,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.6',
+          appVersion: '0.7.7',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -811,6 +828,7 @@ class NativeBridge {
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
         };
       }
       case 'profile.setProductionReady': {
@@ -858,10 +876,45 @@ class NativeBridge {
           activeProfile: this.mockActiveProfile,
         };
       }
+      case 'profile.setVacuumZones': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico (S3M) necessário para alterar as zonas de vácuo da máquina.');
+        }
+        const auto = computeDefaultVacuumGrid(
+          this.mockActiveProfile.tableWidthMm,
+          this.mockActiveProfile.tableHeightMm
+        );
+        const useAuto = Boolean(params.useAuto);
+        const nextGrid = useAuto
+          ? auto
+          : normalizeVacuumGrid(
+              Number(params.cols ?? this.mockActiveProfile.vacuumZonesX ?? auto.cols),
+              Number(params.rows ?? this.mockActiveProfile.vacuumZonesY ?? auto.rows)
+            );
+        const isManual = !useAuto && (nextGrid.cols !== auto.cols || nextGrid.rows !== auto.rows);
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          vacuumZonesX: nextGrid.cols,
+          vacuumZonesY: nextGrid.rows,
+          vacuumZonesIsManualOverride: isManual,
+        };
+        this.mockProfiles = this.mockProfiles.map((p) =>
+          p.id === this.mockActiveProfile.id ? this.mockActiveProfile : p
+        );
+        this.syncMockProfileAndDoc();
+        this.mockState.statusMessage = `Zonas de vácuo: ${nextGrid.cols}×${nextGrid.rows} (${nextGrid.cols * nextGrid.rows} zonas)`;
+        this.emitMock();
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          state: this.cloneMockState(),
+        };
+      }
       case 'profile.configureCustom': {
         const fam = String(params.familyCode || 'X9').toUpperCase();
         const w = Math.max(200, Math.min(6000, Number(params.widthMm) || 2500));
         const h = Math.max(200, Math.min(6000, Number(params.heightMm) || 1600));
+        const vacAuto = computeDefaultVacuumGrid(w, h);
         const id = `custom-${fam.toLowerCase()}-${Math.round(w)}x${Math.round(h)}`;
         const name = String(params.name || '').trim() || `TPS ${fam} Personalizada (${Math.round(w)}×${Math.round(h)})`;
         const base = this.mockProfiles.find((p) => p.modelFamily === fam) || this.mockProfiles[0];
@@ -873,6 +926,9 @@ class NativeBridge {
           isCatalogPreset: false,
           tableWidthMm: w,
           tableHeightMm: h,
+          vacuumZonesX: vacAuto.cols,
+          vacuumZonesY: vacAuto.rows,
+          vacuumZonesIsManualOverride: false,
         };
         this.mockProfiles = [...this.mockProfiles.filter((p) => p.id !== id), customProf];
         this.mockActiveProfile = customProf;
@@ -885,6 +941,7 @@ class NativeBridge {
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
         };
       }
       case 'profile.select': {
@@ -900,6 +957,7 @@ class NativeBridge {
           const sz = fam?.standardSizes.find((s) => s.id === params.profileId);
           if (fam && sz) {
             const base = this.mockProfiles.find((p) => p.modelFamily === fam.familyCode) || this.mockProfiles[0];
+            const vacAuto = computeDefaultVacuumGrid(sz.widthMm, sz.heightMm);
             const created: MachineProfile = {
               ...JSON.parse(JSON.stringify(base)),
               id: sz.id,
@@ -909,6 +967,9 @@ class NativeBridge {
               isCatalogPreset: true,
               tableWidthMm: sz.widthMm,
               tableHeightMm: sz.heightMm,
+              vacuumZonesX: vacAuto.cols,
+              vacuumZonesY: vacAuto.rows,
+              vacuumZonesIsManualOverride: false,
             };
             this.mockProfiles = [...this.mockProfiles, created];
             this.mockActiveProfile = created;
@@ -922,6 +983,7 @@ class NativeBridge {
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
         };
       }
       case 'file.importContent': {

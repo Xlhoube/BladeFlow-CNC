@@ -34,6 +34,12 @@ public sealed class CustomMachinePresetRecord
     public string? OriginPosition { get; set; }
 }
 
+public sealed class VacuumGridOverrideRecord
+{
+    public int Cols { get; set; } = 2;
+    public int Rows { get; set; } = 2;
+}
+
 public sealed class AppSettings
 {
     public string? ActiveProfileId { get; set; }
@@ -45,6 +51,7 @@ public sealed class AppSettings
     public Dictionary<string, List<CutterHeadConfig>> CutterOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, Dictionary<int, string>> ToolColorsByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> OriginOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, VacuumGridOverrideRecord> VacuumGridOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = true;
     public bool OutputsActiveLow { get; set; } = true;
@@ -104,6 +111,7 @@ public sealed class AppSettingsStore
             loaded.CutterOverridesByProfile ??= new Dictionary<string, List<CutterHeadConfig>>(StringComparer.OrdinalIgnoreCase);
             loaded.ToolColorsByProfile ??= new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
             loaded.OriginOverridesByProfile ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            loaded.VacuumGridOverridesByProfile ??= new Dictionary<string, VacuumGridOverrideRecord>(StringComparer.OrdinalIgnoreCase);
             loaded.Spindle ??= new SpindleConfig();
             loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);
             return loaded;

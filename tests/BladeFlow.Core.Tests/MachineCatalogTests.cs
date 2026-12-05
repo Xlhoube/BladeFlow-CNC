@@ -361,4 +361,100 @@ public class MachineCatalogTests
         Assert.Equal("RightBottom", realProfiles.Single(p => p.Id == "s2-9062").FactoryOriginPosition);
         Assert.Equal("LeftBottom", realProfiles.Single(p => p.Id == "cz-2513").FactoryOriginPosition);
     }
+
+    [Fact]
+    public void ComputeDefaultVacuumGridScalesWithTableDimensions()
+    {
+        Assert.Equal((1, 1), TpsMachineCatalog.ComputeDefaultVacuumGrid(600, 400));
+        Assert.Equal((2, 1), TpsMachineCatalog.ComputeDefaultVacuumGrid(900, 620));
+        Assert.Equal((2, 2), TpsMachineCatalog.ComputeDefaultVacuumGrid(1600, 1200));
+        Assert.Equal((3, 2), TpsMachineCatalog.ComputeDefaultVacuumGrid(2500, 1600));
+        Assert.Equal((3, 3), TpsMachineCatalog.ComputeDefaultVacuumGrid(2500, 2500));
+        Assert.Equal((4, 2), TpsMachineCatalog.ComputeDefaultVacuumGrid(3000, 2000));
+        Assert.Equal((4, 3), TpsMachineCatalog.ComputeDefaultVacuumGrid(3200, 2500));
+        Assert.Equal((6, 4), TpsMachineCatalog.ComputeDefaultVacuumGrid(5000, 3500));
+
+        var custom = TpsMachineCatalog.CreateCustomSizeProfile("X9", 3000, 2000);
+        Assert.Equal(4, custom.VacuumZonesX);
+        Assert.Equal(2, custom.VacuumZonesY);
+        Assert.False(custom.VacuumZonesIsManualOverride);
+        Assert.Equal(8, TpsMachineCatalog.GetVacuumZoneCount(custom));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task MotionControllersSupportDynamicVacuumZoneCounts()
+    {
+        var profile6 = new MachineProfile
+        {
+            Id = "x9-6z",
+            TableWidthMm = 2500,
+            TableHeightMm = 1600,
+            VacuumZonesX = 3,
+            VacuumZonesY = 2,
+            Ports = new PortMapping { VacuumZonePorts = new List<int> { 6, 7, 8, 9, 10, 11 } },
+            Axes = new List<AxisConfig>
+            {
+                new() { Index = 0, PulseStep = 100, DirFlag = 1 },
+                new() { Index = 1, PulseStep = 100, DirFlag = 1 },
+                new() { Index = 2, PulseStep = 100, DirFlag = 1 },
+            }
+        };
+
+        using var sim = new SimulatedMotionController();
+        Assert.True(await sim.ConnectAsync(profile6));
+        Assert.Equal(6, sim.GetState().Io.VacuumZonesOn.Length);
+
+        sim.SetVacuumZone(5, true);
+        Assert.True(sim.GetState().Io.VacuumZonesOn[5]);
+
+        sim.SetVacuumZoneCount(12);
+        var resizedSim = sim.GetState().Io.VacuumZonesOn;
+        Assert.Equal(12, resizedSim.Length);
+        Assert.True(resizedSim[5]);
+
+        sim.SetVacuumZone(11, true);
+        Assert.True(sim.GetState().Io.VacuumZonesOn[11]);
+
+        var api = new MockGtsApi();
+        using var gts = new GtsMotionController(api);
+        Assert.True(await gts.ConnectAsync(profile6));
+        gts.UpdateSafetyOptions(new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 100, OutputsActiveLow = true });
+        Assert.Equal(6, gts.GetState().Io.VacuumZonesOn.Length);
+
+        gts.SetVacuumZone(5, true);
+        Assert.True(gts.GetState().Io.VacuumZonesOn[5]);
+
+        gts.SetVacuumZoneCount(12);
+        Assert.Equal(12, gts.GetState().Io.VacuumZonesOn.Length);
+        Assert.True(gts.GetState().Io.VacuumZonesOn[5]);
+        gts.SetVacuumZone(11, true);
+        Assert.True(gts.GetState().Io.VacuumZonesOn[11]);
+    }
+
+    [Fact]
+    public void AppSettingsStorePersistsVacuumGridOverridesByProfile()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowVacuumGrid_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings();
+            settings.VacuumGridOverridesByProfile["x9-2516"] = new VacuumGridOverrideRecord { Cols = 4, Rows = 3 };
+
+            store.Save(settings);
+            var reloaded = store.Load();
+
+            Assert.True(reloaded.VacuumGridOverridesByProfile.ContainsKey("x9-2516"));
+            Assert.Equal(4, reloaded.VacuumGridOverridesByProfile["x9-2516"].Cols);
+            Assert.Equal(3, reloaded.VacuumGridOverridesByProfile["x9-2516"].Rows);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

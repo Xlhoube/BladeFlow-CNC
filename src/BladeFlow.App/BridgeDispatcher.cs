@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.6";
+    public const string AppVersion = "0.7.7";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -307,6 +307,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "profile.delete" => await DeleteProfileAsync(GetStr(p, "profileId")),
                 "profile.setProductionReady" => SetProductionReady(p),
                 "profile.setOrigin" => SetProfileOrigin(p),
+                "profile.setVacuumZones" => SetProfileVacuumZones(p),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
                 "file.openDialog" => await OpenFileOnUiAsync(),
                 "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
@@ -456,6 +457,7 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.OriginOverridesByProfile.Remove(target.Id);
         _settings.CutterOverridesByProfile.Remove(target.Id);
         _settings.ToolColorsByProfile.Remove(target.Id);
+        _settings.VacuumGridOverridesByProfile.Remove(target.Id);
 
         if (!string.IsNullOrWhiteSpace(target.SourceFolderPath))
         {
@@ -491,7 +493,8 @@ public sealed class BridgeDispatcher : IDisposable
             activeProfile = MapProfileDto(_activeProfile),
             productionReady = IsProfileProductionReady(_activeProfile.Id),
             document = _document,
-            plan = _plan
+            plan = _plan,
+            state = _controller.GetState()
         };
     }
 
@@ -593,6 +596,73 @@ public sealed class BridgeDispatcher : IDisposable
         };
     }
 
+    private object SetProfileVacuumZones(JsonElement p)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico (S3M) necessário para alterar as zonas de vácuo da máquina.");
+
+        (int autoCols, int autoRows) = TpsMachineCatalog.ComputeDefaultVacuumGrid(_activeProfile.TableWidthMm, _activeProfile.TableHeightMm);
+        if (!string.IsNullOrWhiteSpace(_activeProfile.SourceFolderPath) &&
+            File.Exists(Path.Combine(_activeProfile.SourceFolderPath, "EightAxis.ini")))
+        {
+            try
+            {
+                var reloaded = TpsParametersParser.LoadFromDirectory(_activeProfile.SourceFolderPath);
+                (autoCols, autoRows) = TpsMachineCatalog.NormalizeVacuumGrid(reloaded.VacuumZonesX, reloaded.VacuumZonesY);
+            }
+            catch
+            {
+                // Keep computed size-based grid if folder is temporarily unavailable
+            }
+        }
+
+        bool useAuto = GetBool(p, "useAuto");
+        if (useAuto)
+        {
+            _settings.VacuumGridOverridesByProfile.Remove(_activeProfile.Id);
+            _activeProfile.VacuumZonesX = autoCols;
+            _activeProfile.VacuumZonesY = autoRows;
+            _activeProfile.VacuumZonesIsManualOverride = false;
+            AppendLog($"Zonas de vácuo de '{_activeProfile.Name}' repostas para automático ({autoCols}×{autoRows} = {autoCols * autoRows} zonas).");
+        }
+        else
+        {
+            int rawCols = GetInt(p, "cols", _activeProfile.VacuumZonesX);
+            int rawRows = GetInt(p, "rows", _activeProfile.VacuumZonesY);
+            (int cols, int rows) = TpsMachineCatalog.NormalizeVacuumGrid(rawCols, rawRows);
+            bool isManual = cols != autoCols || rows != autoRows;
+
+            _activeProfile.VacuumZonesX = cols;
+            _activeProfile.VacuumZonesY = rows;
+            _activeProfile.VacuumZonesIsManualOverride = isManual;
+
+            if (isManual)
+            {
+                _settings.VacuumGridOverridesByProfile[_activeProfile.Id] = new VacuumGridOverrideRecord
+                {
+                    Cols = cols,
+                    Rows = rows
+                };
+            }
+            else
+            {
+                _settings.VacuumGridOverridesByProfile.Remove(_activeProfile.Id);
+            }
+
+            AppendLog($"Zonas de vácuo de '{_activeProfile.Name}' alteradas para {cols}×{rows} ({cols * rows} zonas).");
+        }
+
+        _controller.SetVacuumZoneCount(_activeProfile.VacuumZonesX * _activeProfile.VacuumZonesY);
+        SaveSettings();
+
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            state = _controller.GetState()
+        };
+    }
+
     private async Task<object> SelectProfileAsync(string profileId)
     {
         var found = _profiles.FirstOrDefault(x => string.Equals(x.Id, profileId, StringComparison.OrdinalIgnoreCase)) ?? _activeProfile;
@@ -622,7 +692,8 @@ public sealed class BridgeDispatcher : IDisposable
             activeProfile = MapProfileDto(_activeProfile),
             productionReady = ready,
             document = _document,
-            plan = _plan
+            plan = _plan,
+            state = _controller.GetState()
         };
     }
 
@@ -680,7 +751,8 @@ public sealed class BridgeDispatcher : IDisposable
             activeProfile = MapProfileDto(_activeProfile),
             productionReady = IsProfileProductionReady(_activeProfile.Id),
             document = _document,
-            plan = _plan
+            plan = _plan,
+            state = _controller.GetState()
         };
     }
 
@@ -1178,6 +1250,7 @@ public sealed class BridgeDispatcher : IDisposable
                     loaded.Id = BuildStableFolderId(selectedDir);
                     loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
                     _settings.OriginOverridesByProfile.Remove(loaded.Id);
+                    _settings.VacuumGridOverridesByProfile.Remove(loaded.Id);
                     EnsureCuttersAndOverrides(loaded);
                     int idx = _profiles.FindIndex(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
                     if (idx >= 0)
@@ -1202,7 +1275,8 @@ public sealed class BridgeDispatcher : IDisposable
                         profiles = _profiles.Select(MapProfileDto).ToList(),
                         activeProfile = MapProfileDto(_activeProfile),
                         document = _document,
-                        plan = _plan
+                        plan = _plan,
+                        state = _controller.GetState()
                     });
                 }
                 else
@@ -1406,6 +1480,26 @@ public sealed class BridgeDispatcher : IDisposable
         {
             profile.OriginPosition = profile.FactoryOriginPosition;
             profile.OriginIsManualOverride = false;
+        }
+
+        if (profile.VacuumZonesX <= 0 || profile.VacuumZonesY <= 0)
+        {
+            (profile.VacuumZonesX, profile.VacuumZonesY) = TpsMachineCatalog.ComputeDefaultVacuumGrid(
+                profile.TableWidthMm,
+                profile.TableHeightMm);
+        }
+
+        if (_settings.VacuumGridOverridesByProfile.TryGetValue(profile.Id, out var vacOv))
+        {
+            (profile.VacuumZonesX, profile.VacuumZonesY) = TpsMachineCatalog.NormalizeVacuumGrid(vacOv.Cols, vacOv.Rows);
+            profile.VacuumZonesIsManualOverride = true;
+        }
+        else
+        {
+            (profile.VacuumZonesX, profile.VacuumZonesY) = TpsMachineCatalog.NormalizeVacuumGrid(
+                profile.VacuumZonesX,
+                profile.VacuumZonesY);
+            profile.VacuumZonesIsManualOverride = false;
         }
     }
 
@@ -1646,6 +1740,9 @@ public sealed class BridgeDispatcher : IDisposable
         p.SourceFolderPath,
         p.TableWidthMm,
         p.TableHeightMm,
+        p.VacuumZonesX,
+        p.VacuumZonesY,
+        p.VacuumZonesIsManualOverride,
         p.OriginPosition,
         p.FactoryOriginPosition,
         p.OriginIsManualOverride,

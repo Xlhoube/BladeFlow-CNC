@@ -37,6 +37,7 @@ import {
   toolCodeToOperation,
   TPS_TOOLS,
 } from '../constants/tools';
+import { resolveProfileVacuumGrid } from '../constants/vacuum';
 
 interface RightPanelProps {
   profile: MachineProfile;
@@ -118,6 +119,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     .map((idx) => profile.cutters.find((c) => c.index === idx))
     .filter((c): c is CutterHeadConfig => Boolean(c));
   const mountedToolCodes = new Set(mountedSlots.map((c) => c.currentTool));
+  const { cols: vacCols, rows: vacRows, count: vacCount } = resolveProfileVacuumGrid(profile);
 
   const isOutputActive = (bitIndex0: number) => {
     const bitHigh = (state.io.rawDoMask & (1 << bitIndex0)) !== 0;
@@ -684,34 +686,49 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
             {/* Vacuum & Spindle */}
             <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                   <Wind size={14} className="text-emerald-400" />
-                  <span>Vácuo & Zonas</span>
+                  <span>Vácuo &amp; Zonas</span>
+                  <span className="text-[10px] font-mono text-slate-400 bg-[#0b0f17] border border-[#263248] px-1.5 py-0.5 rounded">
+                    {vacCount} ({vacCols}×{vacRows})
+                  </span>
                 </span>
                 <button
                   onClick={() => onToggleVacuumMaster(!state.io.vacuumMasterOn)}
-                  className={`px-3 py-1 rounded text-xs font-semibold ${
+                  className={`px-3 py-1 rounded text-xs font-semibold shrink-0 ${
                     state.io.vacuumMasterOn ? 'bg-emerald-600 text-white' : 'bg-[#0b0f17] text-slate-300 border border-[#2d3b55]'
                   }`}
                 >
                   {state.io.vacuumMasterOn ? 'Bomba ON' : 'Bomba OFF'}
                 </button>
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {state.io.vacuumZonesOn.map((on, i) => (
-                  <button
-                    key={i}
-                    onClick={() => onToggleVacuumZone(i, !on)}
-                    className={`py-1.5 rounded text-[11px] font-semibold border ${
-                      on
-                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                        : 'bg-[#0b0f17] border-[#263248] text-slate-400'
-                    }`}
-                  >
-                    Zona {i + 1}
-                  </button>
-                ))}
+              <div
+                className="grid gap-1.5"
+                style={{ gridTemplateColumns: `repeat(${Math.min(vacCols, 6)}, minmax(0, 1fr))` }}
+              >
+                {Array.from({ length: vacRows }, (_, rOff) => {
+                  const row = vacRows - 1 - rOff;
+                  return Array.from({ length: vacCols }, (_, col) => {
+                    const idx = row * vacCols + col;
+                    const on = Boolean(state.io.vacuumZonesOn[idx]);
+                    const compactBtn = vacCols > 4;
+                    return (
+                      <button
+                        key={idx}
+                        onClick={() => onToggleVacuumZone(idx, !on)}
+                        title={`Zona ${idx + 1} (${on ? 'ON' : 'OFF'})`}
+                        className={`py-1.5 rounded text-[11px] font-semibold border transition ${
+                          on
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-[#0b0f17] border-[#263248] text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {compactBtn ? `Z${idx + 1}` : `Zona ${idx + 1}`}
+                      </button>
+                    );
+                  });
+                })}
               </div>
 
               {profile.features.router && (
