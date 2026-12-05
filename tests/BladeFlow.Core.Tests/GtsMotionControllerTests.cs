@@ -186,6 +186,27 @@ public class GtsMotionControllerTests
     }
 
     [Fact]
+    public async Task JogRespectsFastNormalAndSlowSpeedTiers()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 50 });
+        await ctrl.ConnectAsync(CreateProfile());
+        Assert.True(ctrl.SetServoEnabled(true));
+
+        Assert.True(await ctrl.JogAsync("X", 50.0, 200.0));
+        Assert.Equal(6000, mock.TargetPos[1]);
+        Assert.Equal(12.0, mock.TargetVel[1], 3);
+
+        Assert.True(await ctrl.JogAsync("X", 10.0, 60.0));
+        Assert.Equal(7200, mock.TargetPos[1]);
+        Assert.Equal(3.6, mock.TargetVel[1], 3);
+
+        Assert.True(await ctrl.JogAsync("X", 1.0, 15.0));
+        Assert.Equal(7320, mock.TargetPos[1]);
+        Assert.Equal(0.9, mock.TargetVel[1], 3);
+    }
+
+    [Fact]
     public async Task ClampsJogWithinMachineSoftLimits()
     {
         var mock = new MockGtsApi();

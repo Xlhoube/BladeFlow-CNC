@@ -673,6 +673,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </button>
               </div>
 
+              <div className="text-[10px] text-slate-400 bg-[#0b0f17] border border-[#263248] rounded px-2 py-1">
+                Teclado: Setas (XY) · PgUp/PgDn (Z) · Shift: rápido · Ctrl: lento
+              </div>
+
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   onClick={onSetOrigin}

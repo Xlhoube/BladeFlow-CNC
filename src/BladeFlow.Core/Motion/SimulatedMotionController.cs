@@ -220,27 +220,38 @@ public sealed class SimulatedMotionController : IMotionController
 
     public Task<bool> JogAsync(string axis, double deltaMm, double speedMmPerSec, CancellationToken ct = default)
     {
+        bool blockedWithNotification = false;
         lock (_gate)
         {
             if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected or MachineRunState.Running)
                 return Task.FromResult(false);
-            if (_state.MonitorOnly || !_state.ServoEnabled)
-                return Task.FromResult(false);
-
-            double maxX = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
-            double maxY = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
-
-            switch (axis.ToUpperInvariant())
+            if (_state.MonitorOnly)
             {
-                case "X": _state.X = Math.Clamp(_state.X + deltaMm, 0.0, maxX); break;
-                case "Y": _state.Y = Math.Clamp(_state.Y + deltaMm, 0.0, maxY); break;
-                case "Z": _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 60.0); break;
-                case "A": _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0; break;
+                _state.StatusMessage = "Modo Só Leitura activo — desactive para movimentar";
+                blockedWithNotification = true;
             }
-            _state.StatusMessage = $"Jog {axis.ToUpperInvariant()} → X:{_state.X:0.0} Y:{_state.Y:0.0} Z:{_state.Z:0.0}";
+            else if (!_state.ServoEnabled)
+            {
+                _state.StatusMessage = "Active os servos antes de movimentar";
+                blockedWithNotification = true;
+            }
+            else
+            {
+                double maxX = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+                double maxY = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+
+                switch (axis.ToUpperInvariant())
+                {
+                    case "X": _state.X = Math.Clamp(_state.X + deltaMm, 0.0, maxX); break;
+                    case "Y": _state.Y = Math.Clamp(_state.Y + deltaMm, 0.0, maxY); break;
+                    case "Z": _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 60.0); break;
+                    case "A": _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0; break;
+                }
+                _state.StatusMessage = $"Jog {axis.ToUpperInvariant()} ({speedMmPerSec:0} mm/s) → X:{_state.X:0.0} Y:{_state.Y:0.0} Z:{_state.Z:0.0}";
+            }
         }
         Notify();
-        return Task.FromResult(true);
+        return Task.FromResult(!blockedWithNotification);
     }
 
     public Task<bool> MoveToAsync(double x, double y, double z, double speedMmPerSec, CancellationToken ct = default)

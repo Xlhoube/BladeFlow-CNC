@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.9";
+    public const string AppVersion = "0.7.10";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -326,7 +326,10 @@ public sealed class BridgeDispatcher : IDisposable
                 "spindle.configure" => ConfigureSpindle(p),
                 "job.setOptions" => UpdateJobOptions(p),
                 "motion.home" => await HomeAxesAsync(p),
-                "motion.jog" => await _controller.JogAsync(GetStr(p, "axis"), GetDouble(p, "deltaMm"), 30.0),
+                "motion.jog" => await _controller.JogAsync(
+                    GetStr(p, "axis"),
+                    GetDouble(p, "deltaMm"),
+                    Math.Clamp(GetDouble(p, "speedMmPerSec", 30.0), 1.0, 500.0)),
                 "motion.setOrigin" => await SetOriginAsync(),
                 "motion.measureHeight" => await _controller.MeasureToolHeightAsync(),
                 "motion.vacuum" => SetVacuum(p),

@@ -763,7 +763,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.9',
+          appVersion: '0.7.10',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1331,11 +1331,18 @@ class NativeBridge {
         return true;
       }
       case 'motion.jog': {
-        const axis = String(params.axis || 'X');
+        if (this.mockState.monitorOnly) {
+          this.mockState.statusMessage = 'Modo Só Leitura activo — desactive para movimentar';
+          this.emitMock();
+          return false;
+        }
+        const axis = String(params.axis || 'X').toUpperCase();
         const delta = Number(params.deltaMm || 0);
+        const speed = Math.max(1, Math.min(500, Number(params.speedMmPerSec ?? 30)));
         if (axis === 'X') this.mockState.x = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.x + delta));
         if (axis === 'Y') this.mockState.y = Math.max(0, Math.min(this.mockActiveProfile.tableHeightMm, this.mockState.y + delta));
         if (axis === 'Z') this.mockState.z = Math.max(-50, Math.min(60, this.mockState.z + delta));
+        this.mockState.statusMessage = `Jog ${axis} (${Math.round(speed)} mm/s) → X:${this.mockState.x.toFixed(1)} Y:${this.mockState.y.toFixed(1)} Z:${this.mockState.z.toFixed(1)}`;
         this.emitMock();
         return true;
       }

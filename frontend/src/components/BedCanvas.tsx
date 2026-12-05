@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControllerState, CutPlan, MachineProfile, VectorDocument } from '../types/cnc';
 import { resolveLayerTool } from '../constants/tools';
 import { getVacuumZoneLabel, resolveProfileVacuumGrid } from '../constants/vacuum';
+import type { KeyboardJogTier } from '../constants/jog';
 
 interface BedCanvasProps {
   profile: MachineProfile;
@@ -11,6 +12,7 @@ interface BedCanvasProps {
   showToolpath: boolean;
   showVacuumZones: boolean;
   fitSignal: number;
+  activeJogTier?: KeyboardJogTier | null;
   onSetVacuumZone: (zoneIndex: number, enabled: boolean) => void;
   onFileDropped: (fileName: string, contentBase64: string) => void;
 }
@@ -23,6 +25,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   showToolpath,
   showVacuumZones,
   fitSignal,
+  activeJogTier = null,
   onSetVacuumZone,
   onFileDropped,
 }) => {
@@ -592,6 +595,24 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         </div>
       )}
 
+      {vacuumPaintMode === null && activeJogTier !== null && (
+        <div
+          className={`absolute top-3 left-3 px-3 py-1.5 rounded-lg border text-xs font-semibold pointer-events-none z-20 ${
+            activeJogTier === 'fast'
+              ? 'bg-amber-950/90 border-amber-500/60 text-amber-300'
+              : activeJogTier === 'slow'
+                ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
+                : 'bg-cyan-950/90 border-cyan-500/60 text-cyan-300'
+          }`}
+        >
+          {activeJogTier === 'fast'
+            ? 'Jog Teclado: Rápido (Shift · 50 mm · 200 mm/s)'
+            : activeJogTier === 'slow'
+              ? 'Jog Teclado: Lento / Fino (Ctrl · 1 mm · 15 mm/s)'
+              : 'Jog Teclado: Normal (10 mm · 60 mm/s)'}
+        </div>
+      )}
+
       {dragOver && (
         <div className="absolute inset-0 bg-cyan-500/15 border-2 border-dashed border-cyan-400 flex items-center justify-center pointer-events-none z-30">
           <div className="bg-[#111827] px-5 py-3 rounded-xl border border-cyan-500/40 text-sm font-semibold text-cyan-300">
@@ -602,7 +623,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
 
       {/* HUD Bottom-Left Control Hint */}
       <div className="absolute bottom-3 left-3 bg-[#111827]/85 border border-[#263248] rounded-lg px-2.5 py-1 text-[11px] text-slate-400 pointer-events-none">
-        Botão dir.: vácuo (clicar/arrastar) · Botão esq.: mover
+        Botão dir.: vácuo (clicar/arrastar) · Botão esq.: mover · Setas: cabeça (Shift: rápido · Ctrl: lento · PgUp/PgDn: Z)
       </div>
 
       {/* HUD Bottom-Right Coordinates */}

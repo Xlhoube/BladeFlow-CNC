@@ -107,4 +107,26 @@ public class SimulatedMotionControllerTests
         Assert.Equal(10.0, stXy.Z, 2);
         Assert.True(stXy.IsHomed);
     }
+
+    [Fact]
+    public async Task JogNotifiesWhenBlockedByMonitorOnly()
+    {
+        using var sim = new SimulatedMotionController();
+        var profile = new MachineProfile { Name = "X9", TableWidthMm = 2500, TableHeightMm = 1600 };
+        Assert.True(await sim.ConnectAsync(profile));
+
+        sim.UpdateSafetyOptions(new HardwareSafetyOptions { MonitorOnly = true, SpeedLimitPercent = 100 });
+        ControllerState? notified = null;
+        sim.StateChanged += st => notified = st;
+
+        Assert.False(await sim.JogAsync("X", 10, 60));
+        Assert.NotNull(notified);
+        Assert.Contains("Só Leitura", notified!.StatusMessage);
+        Assert.Equal(0.0, sim.GetState().X, 2);
+
+        sim.UpdateSafetyOptions(new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 100 });
+        Assert.True(sim.SetServoEnabled(true));
+        Assert.True(await sim.JogAsync("X", 10, 60));
+        Assert.Equal(10.0, sim.GetState().X, 2);
+    }
 }

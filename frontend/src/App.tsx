@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { bridge, SAMPLE_PACKAGING_DOC } from './bridge/nativeBridge';
+import { resolveKeyboardJog, type KeyboardJogTier } from './constants/jog';
 import { TopBar } from './components/TopBar';
 import { LeftToolbar } from './components/LeftToolbar';
 import { BedCanvas } from './components/BedCanvas';
@@ -30,7 +31,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.9');
+  const [appVersion, setAppVersion] = useState<string>('0.7.10');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -80,6 +81,9 @@ export const App: React.FC = () => {
   const [fitSignal, setFitSignal] = useState(0);
   const [activeToolHead, setActiveToolHead] = useState<number>(0);
   const [editingToolIndex, setEditingToolIndex] = useState<number | null>(null);
+  const jogInFlightRef = useRef(false);
+  const [activeJogTier, setActiveJogTier] = useState<KeyboardJogTier | null>(null);
+  const jogHudTimerRef = useRef<number | null>(null);
 
   const refreshCommissioning = async () => {
     const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.get');
@@ -419,6 +423,83 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [state.runState, state.io.eStopActive, state.monitorOnly, state.mode, state.servoEnabled]);
 
+  useEffect(() => {
+    const onArrowJogKeyDown = (e: KeyboardEvent) => {
+      if (
+        showMachineLibrary ||
+        showCommissioning ||
+        showUpdateModal ||
+        editingToolIndex !== null ||
+        pendingAuthAction !== null
+      ) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!activeProfile || !state) return;
+
+      const cmd = resolveKeyboardJog(e.key, e.shiftKey, e.ctrlKey, activeProfile.originPosition);
+      if (!cmd) return;
+
+      e.preventDefault();
+      if (
+        state.runState === 'Running' ||
+        state.runState === 'Homing' ||
+        state.runState === 'EmergencyStop' ||
+        state.io.eStopActive
+      ) {
+        return;
+      }
+      if (jogInFlightRef.current) return;
+
+      jogInFlightRef.current = true;
+      setActiveJogTier(cmd.tier);
+      if (jogHudTimerRef.current !== null) {
+        window.clearTimeout(jogHudTimerRef.current);
+      }
+      jogHudTimerRef.current = window.setTimeout(() => {
+        setActiveJogTier(null);
+        jogHudTimerRef.current = null;
+      }, 700);
+
+      void bridge
+        .invoke('motion.jog', {
+          axis: cmd.axis,
+          deltaMm: cmd.deltaMm,
+          speedMmPerSec: cmd.speedMmPerSec,
+        })
+        .catch(() => {})
+        .finally(() => {
+          jogInFlightRef.current = false;
+        });
+    };
+
+    window.addEventListener('keydown', onArrowJogKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onArrowJogKeyDown);
+      if (jogHudTimerRef.current !== null) {
+        window.clearTimeout(jogHudTimerRef.current);
+        jogHudTimerRef.current = null;
+      }
+    };
+  }, [
+    showMachineLibrary,
+    showCommissioning,
+    showUpdateModal,
+    editingToolIndex,
+    pendingAuthAction,
+    activeProfile,
+    state,
+  ]);
+
   const handleSetProductionReady = async (ready: boolean) => {
     const res = await bridge.invoke<{ productionReady: boolean; state?: ControllerState }>(
       'profile.setProductionReady',
@@ -690,6 +771,7 @@ export const App: React.FC = () => {
             showToolpath={showToolpath}
             showVacuumZones={showVacuumZones}
             fitSignal={fitSignal}
+            activeJogTier={activeJogTier}
             onSetVacuumZone={(z, enabled) =>
               bridge.invoke('motion.vacuum', {
                 zoneIndex: z,
