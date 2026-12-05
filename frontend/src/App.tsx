@@ -30,7 +30,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.8');
+  const [appVersion, setAppVersion] = useState<string>('0.7.9');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -376,6 +376,49 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleHomeAxes = async (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => {
+    try {
+      const ok = await bridge.invoke<boolean>('motion.home', { axes });
+      if (!ok) {
+        if (state.monitorOnly) {
+          alert('Modo Só Leitura activo — desactive em Controlo Manual para movimentar os eixos.');
+        } else if (state.mode === 'GtsHardware' && !state.servoEnabled) {
+          alert('Active os servos antes de executar o reset dos eixos.');
+        }
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Não foi possível executar o reset dos eixos.');
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'F7') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        state.runState === 'Running' ||
+        state.runState === 'Homing' ||
+        state.runState === 'EmergencyStop' ||
+        state.io.eStopActive
+      ) {
+        return;
+      }
+      e.preventDefault();
+      void handleHomeAxes('XY');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [state.runState, state.io.eStopActive, state.monitorOnly, state.mode, state.servoEnabled]);
+
   const handleSetProductionReady = async (ready: boolean) => {
     const res = await bridge.invoke<{ productionReady: boolean; state?: ControllerState }>(
       'profile.setProductionReady',
@@ -598,6 +641,7 @@ export const App: React.FC = () => {
         onToggleDryRun={() => handleUpdateJobOptions({ dryRun: !jobOptions.dryRun })}
         onLaserPreview={() => void handleLaserPreview()}
         onToggleLaser={(enabled) => void handleToggleLaser(enabled)}
+        onHomeAxes={(axes) => void handleHomeAxes(axes)}
         onOpenCommissioning={() => {
           setDiagExportResult(null);
           setShowCommissioning(true);
@@ -684,7 +728,8 @@ export const App: React.FC = () => {
           onApplyMaterial={handleApplyMaterial}
           onUpdateJobOptions={handleUpdateJobOptions}
           onConfigureSpindle={handleConfigureSpindle}
-          onHomeAll={() => bridge.invoke('motion.home')}
+          onHomeAll={() => void handleHomeAxes('ALL')}
+          onHomeAxes={(axes) => void handleHomeAxes(axes)}
           onJog={(axis, deltaMm) => bridge.invoke('motion.jog', { axis, deltaMm })}
           onSetOrigin={() => bridge.invoke('motion.setOrigin')}
           onMeasureHeight={() => bridge.invoke('motion.measureHeight')}

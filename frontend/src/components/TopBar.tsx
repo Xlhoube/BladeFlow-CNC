@@ -14,6 +14,8 @@ import {
   SlidersHorizontal,
   Wrench,
   Scan,
+  Home,
+  ArrowUpToLine,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
@@ -36,6 +38,7 @@ interface TopBarProps {
   onToggleDryRun: () => void;
   onLaserPreview: () => void;
   onToggleLaser: (enabled: boolean) => void;
+  onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => void;
   onOpenCommissioning: () => void;
   onOpenUpdates: () => void;
   onStartJob: (simulateOnly: boolean) => void;
@@ -64,6 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDryRun,
   onLaserPreview,
   onToggleLaser,
+  onHomeAxes,
   onOpenCommissioning,
   onOpenUpdates,
   onStartJob,
@@ -74,6 +78,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const isRunning = state.runState === 'Running';
   const isPaused = state.runState === 'Paused';
+  const isHoming = state.runState === 'Homing';
   const isEStop = state.runState === 'EmergencyStop' || state.io.eStopActive;
 
   const badgeText =
@@ -222,6 +227,39 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Wrench size={13} />
           <span>{technicianMode ? 'Técnico' : 'Operador'}</span>
         </button>
+
+        <div className="flex items-center bg-[#0b0f17] rounded-md p-0.5 border border-[#263248] gap-0.5">
+          <button
+            onClick={() => onHomeAxes('XY')}
+            disabled={isRunning || isHoming || isEStop}
+            title="Reset / Homing dos eixos X e Y (recolhe Z por segurança) · Atalho F7"
+            className={`flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded transition disabled:opacity-40 ${
+              isHoming
+                ? 'bg-cyan-500/20 text-cyan-200 animate-pulse'
+                : 'text-cyan-300 hover:bg-[#1a2234]'
+            }`}
+          >
+            <Home size={13} className="text-cyan-400" />
+            <span>Reset XY</span>
+          </button>
+          <button
+            onClick={() => onHomeAxes('Z')}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onHomeAxes('ZA');
+            }}
+            disabled={isRunning || isHoming || isEStop}
+            title="Reset / Homing do eixo Z sem mover X/Y (Botão direito: Reset Z/A)"
+            className={`flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded transition disabled:opacity-40 ${
+              isHoming
+                ? 'bg-amber-500/20 text-amber-200 animate-pulse'
+                : 'text-amber-300 hover:bg-[#1a2234]'
+            }`}
+          >
+            <ArrowUpToLine size={13} className="text-amber-400" />
+            <span>Reset Z</span>
+          </button>
+        </div>
 
         <button
           onClick={onToggleDryRun}

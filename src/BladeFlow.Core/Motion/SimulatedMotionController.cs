@@ -145,8 +145,16 @@ public sealed class SimulatedMotionController : IMotionController
         Notify();
     }
 
-    public async Task<bool> HomeAllAsync(CancellationToken ct = default)
+    public Task<bool> HomeAllAsync(CancellationToken ct = default)
+        => HomeAxesAsync("ALL", ct);
+
+    public async Task<bool> HomeAxesAsync(string scope, CancellationToken ct = default)
     {
+        string norm = string.IsNullOrWhiteSpace(scope) ? "ALL" : scope.Trim().ToUpperInvariant();
+        if (norm is not ("XY" or "Z" or "ZA" or "ALL"))
+            norm = "ALL";
+
+        bool monitorBlocked = false;
         lock (_gate)
         {
             if (_state.RunState == MachineRunState.EmergencyStop || _state.RunState == MachineRunState.Disconnected)
@@ -154,25 +162,57 @@ public sealed class SimulatedMotionController : IMotionController
             if (_state.MonitorOnly)
             {
                 _state.StatusMessage = "Modo Só Leitura activo — desactive para movimentar";
-                return false;
+                monitorBlocked = true;
             }
-            _state.RunState = MachineRunState.Homing;
-            _state.StatusMessage = "A executar Homing aos eixos...";
+            else
+            {
+                _state.RunState = MachineRunState.Homing;
+                _state.StatusMessage = norm switch
+                {
+                    "XY" => "A executar Reset XY...",
+                    "Z" => "A executar Reset Z...",
+                    "ZA" => "A executar Reset Z/A...",
+                    _ => "A executar Homing aos eixos..."
+                };
+            }
         }
         Notify();
+        if (monitorBlocked)
+            return false;
 
         await Task.Delay(120, ct);
 
         lock (_gate)
         {
             if (_state.Io.EStopActive) return false;
-            _state.X = 0;
-            _state.Y = 0;
-            _state.Z = 10.0;
-            _state.AngleDeg = 0;
-            _state.IsHomed = true;
+            switch (norm)
+            {
+                case "XY":
+                    _state.X = 0;
+                    _state.Y = 0;
+                    if (_state.Z < 10.0) _state.Z = 10.0;
+                    _state.IsHomed = true;
+                    _state.StatusMessage = "Reset XY concluído (X:0, Y:0)";
+                    break;
+                case "Z":
+                    _state.Z = 10.0;
+                    _state.StatusMessage = "Reset Z concluído (Z:10.0)";
+                    break;
+                case "ZA":
+                    _state.Z = 10.0;
+                    _state.AngleDeg = 0;
+                    _state.StatusMessage = "Reset Z/A concluído (Z:10.0, A:0°)";
+                    break;
+                default:
+                    _state.X = 0;
+                    _state.Y = 0;
+                    _state.Z = 10.0;
+                    _state.AngleDeg = 0;
+                    _state.IsHomed = true;
+                    _state.StatusMessage = "Homing concluído (Origem máquina 0, 0)";
+                    break;
+            }
             _state.RunState = MachineRunState.Idle;
-            _state.StatusMessage = "Homing concluído (Origem máquina 0, 0)";
         }
         Notify();
         return true;

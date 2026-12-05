@@ -8,6 +8,7 @@ import {
   ArrowUp,
   ArrowDown,
   Home,
+  ArrowUpToLine,
   Crosshair,
   Ruler,
   Wind,
@@ -55,6 +56,7 @@ interface RightPanelProps {
   onUpdateJobOptions: (opts: Partial<JobExecutionOptions>) => void;
   onConfigureSpindle: (cfg: SpindleConfig) => void;
   onHomeAll: () => void;
+  onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => void;
   onJog: (axis: string, deltaMm: number) => void;
   onSetOrigin: () => void;
   onMeasureHeight: () => void;
@@ -89,6 +91,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onUpdateJobOptions,
   onConfigureSpindle,
   onHomeAll,
+  onHomeAxes,
   onJog,
   onSetOrigin,
   onMeasureHeight,
@@ -120,6 +123,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     .filter((c): c is CutterHeadConfig => Boolean(c));
   const mountedToolCodes = new Set(mountedSlots.map((c) => c.currentTool));
   const { cols: vacCols, rows: vacRows, count: vacCount } = resolveProfileVacuumGrid(profile);
+  const isBusy =
+    state.runState === 'Running' ||
+    state.runState === 'Homing' ||
+    state.runState === 'EmergencyStop' ||
+    state.io.eStopActive;
 
   const isOutputActive = (bitIndex0: number) => {
     const bitHigh = (state.io.rawDoMask & (1 << bitIndex0)) !== 0;
@@ -617,7 +625,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 <button onClick={() => onJog('X', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
                   X -
                 </button>
-                <button onClick={onHomeAll} className="bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 py-2 rounded flex items-center justify-center" title="Home">
+                <button onClick={onHomeAll} className="bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 py-2 rounded flex items-center justify-center" title="Reset total de todos os eixos (Z → X → Y → A)">
                   <Home size={14} />
                 </button>
                 <button onClick={() => onJog('X', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
@@ -633,6 +641,36 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </button>
                 <div />
                 <div />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                <button
+                  onClick={() => onHomeAxes('XY')}
+                  disabled={isBusy}
+                  title="Reset / Homing dos eixos X e Y (recolhe Z por segurança) · Atalho F7"
+                  className="flex items-center justify-center gap-1 bg-cyan-600/15 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold py-1.5 rounded disabled:opacity-40 transition"
+                >
+                  <Home size={12} />
+                  <span>Reset XY</span>
+                </button>
+                <button
+                  onClick={() => onHomeAxes('Z')}
+                  disabled={isBusy}
+                  title="Reset / Homing apenas do eixo Z sem mover X/Y"
+                  className="flex items-center justify-center gap-1 bg-amber-600/15 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-[11px] font-semibold py-1.5 rounded disabled:opacity-40 transition"
+                >
+                  <ArrowUpToLine size={12} />
+                  <span>Reset Z</span>
+                </button>
+                <button
+                  onClick={() => onHomeAxes('ZA')}
+                  disabled={isBusy}
+                  title="Reset / Homing dos eixos Z e rotação A sem mover X/Y"
+                  className="flex items-center justify-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-amber-500/35 text-amber-200 text-[11px] font-semibold py-1.5 rounded disabled:opacity-40 transition"
+                >
+                  <ArrowUpToLine size={12} />
+                  <span>Reset Z/A</span>
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2 pt-1">

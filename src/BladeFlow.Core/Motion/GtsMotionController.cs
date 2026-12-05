@@ -367,7 +367,10 @@ public sealed class GtsMotionController : IMotionController
         Notify();
     }
 
-    public async Task<bool> HomeAllAsync(CancellationToken ct = default)
+    public Task<bool> HomeAllAsync(CancellationToken ct = default)
+        => HomeAxesAsync("ALL", ct);
+
+    public async Task<bool> HomeAxesAsync(string scope, CancellationToken ct = default)
     {
         if (!CanMoveHardware(out var reason))
         {
@@ -375,14 +378,41 @@ public sealed class GtsMotionController : IMotionController
             return false;
         }
 
+        string norm = string.IsNullOrWhiteSpace(scope) ? "ALL" : scope.Trim().ToUpperInvariant();
+        if (norm is not ("XY" or "Z" or "ZA" or "ALL"))
+            norm = "ALL";
+
+        short[] safeOrder = norm switch
+        {
+            "XY" => new short[] { 3, 1, 2 },
+            "Z" => new short[] { 3 },
+            "ZA" => new short[] { 3, 4 },
+            _ => new short[] { 3, 1, 2, 4 }
+        };
+
+        string startMsg = norm switch
+        {
+            "XY" => "Reset XY seguro: a recolher Z primeiro...",
+            "Z" => "A executar Reset do eixo Z...",
+            "ZA" => "A executar Reset dos eixos Z e A...",
+            _ => "Homing seguro: a recolher eixo Z primeiro..."
+        };
+
+        string doneMsg = norm switch
+        {
+            "XY" => "Reset XY concluído (Z seguro → X → Y)",
+            "Z" => "Reset Z concluído",
+            "ZA" => "Reset Z/A concluído (Z → A)",
+            _ => "Homing GTS concluído (Z → X → Y → A)"
+        };
+
         lock (_stateLock)
         {
             _state.RunState = MachineRunState.Homing;
-            _state.StatusMessage = "Homing seguro: a recolher eixo Z primeiro...";
+            _state.StatusMessage = startMsg;
         }
         Notify();
 
-        short[] safeOrder = { 3, 1, 2, 4 };
         foreach (short ax in safeOrder)
         {
             if (ct.IsCancellationRequested || IsSafetyTripped())
@@ -400,9 +430,10 @@ public sealed class GtsMotionController : IMotionController
 
         lock (_stateLock)
         {
-            _state.IsHomed = true;
+            if (norm is "XY" or "ALL")
+                _state.IsHomed = true;
             _state.RunState = MachineRunState.Idle;
-            _state.StatusMessage = "Homing GTS concluído (Z → X → Y → A)";
+            _state.StatusMessage = doneMsg;
         }
         PollHardwareOnce();
         return true;

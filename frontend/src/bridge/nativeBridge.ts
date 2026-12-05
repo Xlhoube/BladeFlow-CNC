@@ -763,7 +763,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.8',
+          appVersion: '0.7.9',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1299,10 +1299,37 @@ class NativeBridge {
         }
         return true;
       }
-      case 'motion.home':
-        this.mockState.x = 0; this.mockState.y = 0; this.mockState.z = 10; this.mockState.isHomed = true;
+      case 'motion.home': {
+        if (this.mockState.monitorOnly) {
+          this.mockState.statusMessage = 'Modo Só Leitura activo — desactive para movimentar';
+          this.emitMock();
+          return false;
+        }
+        const axes = String(params.axes || 'ALL').toUpperCase();
+        if (axes === 'XY') {
+          this.mockState.x = 0;
+          this.mockState.y = 0;
+          this.mockState.z = Math.max(this.mockState.z, 10);
+          this.mockState.isHomed = true;
+          this.mockState.statusMessage = 'Reset XY concluído (X:0, Y:0)';
+        } else if (axes === 'Z') {
+          this.mockState.z = 10;
+          this.mockState.statusMessage = 'Reset Z concluído (Z:10.0)';
+        } else if (axes === 'ZA') {
+          this.mockState.z = 10;
+          this.mockState.angleDeg = 0;
+          this.mockState.statusMessage = 'Reset Z/A concluído (Z:10.0, A:0°)';
+        } else {
+          this.mockState.x = 0;
+          this.mockState.y = 0;
+          this.mockState.z = 10;
+          this.mockState.angleDeg = 0;
+          this.mockState.isHomed = true;
+          this.mockState.statusMessage = 'Homing concluído (Origem máquina 0, 0)';
+        }
         this.emitMock();
         return true;
+      }
       case 'motion.jog': {
         const axis = String(params.axis || 'X');
         const delta = Number(params.deltaMm || 0);

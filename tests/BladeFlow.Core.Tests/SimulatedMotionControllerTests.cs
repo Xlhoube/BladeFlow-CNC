@@ -66,4 +66,45 @@ public class SimulatedMotionControllerTests
         Assert.True(sim.ResetAlarm());
         Assert.Equal(MachineRunState.Idle, sim.GetState().RunState);
     }
+
+    [Fact]
+    public async Task HomesXyAndZScopesWithoutSideEffects()
+    {
+        using var sim = new SimulatedMotionController();
+        var profile = new MachineProfile { Name = "X9", TableWidthMm = 2500, TableHeightMm = 1600 };
+
+        Assert.True(await sim.ConnectAsync(profile));
+        await sim.JogAsync("X", 120, 50);
+        await sim.JogAsync("Y", 85, 50);
+        await sim.JogAsync("Z", -15, 50); // Z = -5.0
+        await sim.JogAsync("A", 45, 50);
+
+        // Reset Z only: keeps X, Y, A and IsHomed untouched
+        Assert.True(await sim.HomeAxesAsync("Z"));
+        var stZ = sim.GetState();
+        Assert.Equal(10.0, stZ.Z, 2);
+        Assert.Equal(120.0, stZ.X, 2);
+        Assert.Equal(85.0, stZ.Y, 2);
+        Assert.Equal(45.0, stZ.AngleDeg, 2);
+        Assert.False(stZ.IsHomed);
+
+        // Reset Z/A: resets Z and AngleDeg while keeping X and Y untouched
+        await sim.JogAsync("Z", -12, 50);
+        Assert.True(await sim.HomeAxesAsync("ZA"));
+        var stZa = sim.GetState();
+        Assert.Equal(10.0, stZa.Z, 2);
+        Assert.Equal(0.0, stZa.AngleDeg, 2);
+        Assert.Equal(120.0, stZa.X, 2);
+        Assert.Equal(85.0, stZa.Y, 2);
+        Assert.False(stZa.IsHomed);
+
+        // Reset XY: zeroes X, Y, raises Z safely to 10.0 and marks IsHomed
+        await sim.JogAsync("Z", -12, 50); // Z = -2.0
+        Assert.True(await sim.HomeAxesAsync("XY"));
+        var stXy = sim.GetState();
+        Assert.Equal(0.0, stXy.X, 2);
+        Assert.Equal(0.0, stXy.Y, 2);
+        Assert.Equal(10.0, stXy.Z, 2);
+        Assert.True(stXy.IsHomed);
+    }
 }

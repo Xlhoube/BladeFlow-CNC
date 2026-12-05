@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.8";
+    public const string AppVersion = "0.7.9";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -325,7 +325,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "hardware.diagnostics" => GetHardwareDiagnostics(),
                 "spindle.configure" => ConfigureSpindle(p),
                 "job.setOptions" => UpdateJobOptions(p),
-                "motion.home" => await _controller.HomeAllAsync(),
+                "motion.home" => await HomeAxesAsync(p),
                 "motion.jog" => await _controller.JogAsync(GetStr(p, "axis"), GetDouble(p, "deltaMm"), 30.0),
                 "motion.setOrigin" => await SetOriginAsync(),
                 "motion.measureHeight" => await _controller.MeasureToolHeightAsync(),
@@ -1708,6 +1708,17 @@ public sealed class BridgeDispatcher : IDisposable
         AppendLog($"Trabalho iniciado: DryRun={opts.DryRun}, HeightMap={opts.ApplyHeightMap}, Rep={opts.RepeatCount}.");
         _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, opts, CancellationToken.None));
         return true;
+    }
+
+    private async Task<bool> HomeAxesAsync(JsonElement p)
+    {
+        string rawAxes = p.ValueKind == JsonValueKind.Object ? GetStr(p, "axes") : "";
+        string scope = string.IsNullOrWhiteSpace(rawAxes) ? "ALL" : rawAxes.Trim().ToUpperInvariant();
+        bool ok = scope == "ALL"
+            ? await _controller.HomeAllAsync()
+            : await _controller.HomeAxesAsync(scope);
+        AppendLog($"Reset/Homing ({scope}): {(ok ? "concluído" : "não executado")}.");
+        return ok;
     }
 
     private bool HandleEStop()

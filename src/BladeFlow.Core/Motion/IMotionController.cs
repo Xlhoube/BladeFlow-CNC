@@ -122,6 +122,7 @@ public interface IMotionController : IDisposable
     bool SetServoEnabled(bool enabled);
     void UpdateSafetyOptions(HardwareSafetyOptions options);
     Task<bool> HomeAllAsync(CancellationToken ct = default);
+    Task<bool> HomeAxesAsync(string scope, CancellationToken ct = default);
     Task<bool> JogAsync(string axis, double deltaMm, double speedMmPerSec, CancellationToken ct = default);
     Task<bool> MoveToAsync(double x, double y, double z, double speedMmPerSec, CancellationToken ct = default);
     Task SetWorkOriginHereAsync();

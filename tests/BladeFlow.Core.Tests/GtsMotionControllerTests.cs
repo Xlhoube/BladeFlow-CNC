@@ -214,6 +214,30 @@ public class GtsMotionControllerTests
     }
 
     [Fact]
+    public async Task HomesScopedAxesXyZAndZaIndependently()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 25 });
+        await ctrl.ConnectAsync(CreateProfile());
+        ctrl.SetServoEnabled(true);
+
+        mock.HomedOrder.Clear();
+        Assert.True(await ctrl.HomeAxesAsync("Z"));
+        Assert.Equal(new short[] { 3 }, mock.HomedOrder.ToArray());
+        Assert.False(ctrl.GetState().IsHomed);
+
+        mock.HomedOrder.Clear();
+        Assert.True(await ctrl.HomeAxesAsync("ZA"));
+        Assert.Equal(new short[] { 3, 4 }, mock.HomedOrder.ToArray());
+        Assert.False(ctrl.GetState().IsHomed);
+
+        mock.HomedOrder.Clear();
+        Assert.True(await ctrl.HomeAxesAsync("XY"));
+        Assert.Equal(new short[] { 3, 1, 2 }, mock.HomedOrder.ToArray());
+        Assert.True(ctrl.GetState().IsHomed);
+    }
+
+    [Fact]
     public async Task WatchdogImmediatelyAbortsAndKillsOutputsOnEStop()
     {
         var mock = new MockGtsApi();
