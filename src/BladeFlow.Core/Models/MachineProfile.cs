@@ -20,6 +20,14 @@ public enum CutterMode
     S6_1660
 }
 
+public sealed class NestingDefaultsConfig
+{
+    public double SheetMarginMm { get; set; } = 10.0;
+    public double PartSpacingMm { get; set; } = 5.0;
+    public bool PartInPart { get; set; } = true;
+    public bool LoadedFromFile { get; set; }
+}
+
 public sealed class MachineFeatures
 {
     public bool AirDivision { get; set; }
@@ -411,6 +419,10 @@ public sealed class MachineProfile
     public HeightMapGrid? HeightMap { get; set; }
     public HeightMapGrid? LocalHeightMap { get; set; }
     public string SourceFolderPath { get; set; } = string.Empty;
+    public string ConfigFingerprint { get; set; } = string.Empty;
+    public int TpsMachineTypeCode { get; set; }
+    public bool IsManagedLibraryProfile { get; set; }
+    public NestingDefaultsConfig NestingDefaults { get; set; } = new();
     public string ModelFamily { get; set; } = string.Empty;
     public bool IsCatalogPreset { get; set; }
     public bool IsAutoDetected { get; set; }

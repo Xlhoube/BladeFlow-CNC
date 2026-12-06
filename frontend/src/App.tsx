@@ -32,6 +32,8 @@ import type {
   NestingOptionsDto,
   NestingSummaryDto,
   SpindleConfig,
+  TpsScanCandidateDto,
+  TpsScanResultDto,
   UpdateCheckResultDto,
   UpdateInstallResultDto,
   UpdateProgressDto,
@@ -40,7 +42,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.20');
+  const [appVersion, setAppVersion] = useState<string>('0.7.21');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -854,6 +856,49 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleScanTpsFolder = async (): Promise<TpsScanResultDto | null> => {
+    return await bridge.invoke<TpsScanResultDto | null>('profile.scanTpsFolder');
+  };
+
+  const handleScanTpsZip = async (): Promise<TpsScanResultDto | null> => {
+    return await bridge.invoke<TpsScanResultDto | null>('profile.scanTpsZip');
+  };
+
+  const handleImportScannedTps = async (
+    candidate: TpsScanCandidateDto,
+    customName?: string,
+    replaceProfileId?: string
+  ) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      productionReady: boolean;
+      document?: VectorDocument;
+      plan?: CutPlan;
+      state?: ControllerState;
+    }>('profile.importScanned', {
+      candidate,
+      customName: customName ?? '',
+      replaceProfileId: replaceProfileId ?? '',
+    });
+    if (res?.activeProfile) {
+      setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile);
+      setProductionReady(Boolean(res.productionReady));
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
+      await refreshCommissioning();
+    }
+  };
+
+  const handleExportBackupZip = async (profileId: string) => {
+    return await bridge.invoke<{ path?: string; fileCount?: number; cancelled?: boolean } | null>(
+      'profile.exportBackupZip',
+      { profileId }
+    );
+  };
+
   const handleImportFile = async () => {
     if (bridge.isHosted()) {
       const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan } | null>('file.openDialog');
@@ -1190,7 +1235,7 @@ export const App: React.FC = () => {
             setShowCalibrationModal(true);
           }}
           onOpenSystemParams={handleOpenSystemParams}
-          onImportTpsFolder={() => void handleImportTpsFolder()}
+          onImportTpsFolder={handleOpenMachineLibrary}
           onOpenCommissioning={handleOpenCommissioning}
           onOpenUpdates={() => {
             setShowUpdateModal(true);
@@ -1306,6 +1351,10 @@ export const App: React.FC = () => {
           }
           onDeleteProfile={handleDeleteProfile}
           onImportTpsFolder={() => void handleImportTpsFolder()}
+          onScanTpsFolder={handleScanTpsFolder}
+          onScanTpsZip={handleScanTpsZip}
+          onImportScanned={handleImportScannedTps}
+          onExportBackupZip={handleExportBackupZip}
           onSetProductionReady={handleSetProductionReady}
           onLockAdmin={() => void handleLockAdmin()}
           onClose={() => setShowMachineLibrary(false)}

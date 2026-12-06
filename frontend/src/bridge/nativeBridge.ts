@@ -831,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.20',
+          appVersion: '0.7.21',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -898,6 +898,76 @@ class NativeBridge {
           plan: buildMockCutPlan(this.mockDoc),
           state: this.cloneMockState(),
         };
+      }
+      case 'profile.scanTpsFolder':
+      case 'profile.scanTpsZip': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico necessário para procurar parâmetros TPS.');
+        }
+        const isZip = method === 'profile.scanTpsZip';
+        const cur = this.mockActiveProfile;
+        return {
+          cancelled: false,
+          sourceLabel: isZip ? 'TPSParameters.zip (Demo)' : 'C:\\TPSCuttingStudio\\TPSParameters (Demo)',
+          candidates: [
+            {
+              sourcePath: isZip ? 'TPSParameters.zip' : 'C:\\TPSCuttingStudio\\TPSParameters',
+              isFromZip: isZip,
+              zipFilePath: isZip ? 'TPSParameters.zip' : null,
+              zipInnerDir: '',
+              suggestedName: cur.name,
+              modelFamily: cur.modelFamily || 'X9',
+              modelType: cur.modelType,
+              tpsMachineTypeCode: cur.modelType === 'CZ' ? 1 : cur.modelType === 'S2' ? 4 : 2,
+              tableWidthMm: cur.tableWidthMm,
+              tableHeightMm: cur.tableHeightMm,
+              originPosition: cur.originPosition,
+              cutterMode: cur.cutterMode,
+              hasRouter: cur.features.router,
+              hasTape: cur.features.tapeFunction,
+              hasHeightMapData: Boolean(cur.heightMap?.stats?.hasData),
+              hasGtsConfig: true,
+              hasExtMdlConfig: true,
+              hasNestPar: true,
+              fingerprint: cur.configFingerprint || '78FE5C71',
+              bundleFingerprint: 'DEMO0001',
+              filesFound: [
+                'EightAxis.ini',
+                'TPSTechEightAxis.cfg',
+                'tps_extmdl.cfg',
+                'MaterialInfo.lib',
+                'ToolInfo.lib',
+                'CameraPara.ini',
+                'HeightMap.ini',
+                'TPS_NESTPAR.ini',
+              ],
+              matchStatus: 'Identical',
+              matchedProfileId: cur.id,
+              matchedProfileName: cur.name,
+              matchedSourceLabel: 'Predefinição de Fábrica (Demo)',
+              differences: [],
+            },
+          ],
+        };
+      }
+      case 'profile.importScanned': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico necessário para importar máquinas.');
+        }
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
+        };
+      }
+      case 'profile.exportBackupZip': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico necessário para exportar backups.');
+        }
+        return { cancelled: false, path: 'TPSParameters_backup.zip', fileCount: 10 };
       }
       case 'profile.setProductionReady': {
         const ready = Boolean(params.ready);

@@ -529,7 +529,8 @@ public static class TpsMachineCatalog
         copy.VacuumZonesIsManualOverride = false;
         copy.IsCatalogPreset = isCatalogPreset;
         copy.IsAutoDetected = false;
-        copy.SourceFolderPath = string.Empty;
+        copy.SourceFolderPath = isCatalogPreset ? src.SourceFolderPath : string.Empty;
+        copy.ConfigFingerprint = isCatalogPreset ? src.ConfigFingerprint : string.Empty;
         copy.Features.HasHeightMapSensor =
             modelType is MachineModelType.X9_2516 or MachineModelType.CZ &&
             Math.Max(widthMm, heightMm) >= 1600.0;
@@ -574,8 +575,17 @@ public static class TpsMachineCatalog
             TableOriginX = src.TableOriginX,
             TableOriginY = src.TableOriginY,
             SourceFolderPath = src.SourceFolderPath,
+            ConfigFingerprint = src.ConfigFingerprint,
+            TpsMachineTypeCode = src.TpsMachineTypeCode,
             IsCatalogPreset = src.IsCatalogPreset,
             IsAutoDetected = src.IsAutoDetected,
+            NestingDefaults = new NestingDefaultsConfig
+            {
+                SheetMarginMm = src.NestingDefaults?.SheetMarginMm ?? 10.0,
+                PartSpacingMm = src.NestingDefaults?.PartSpacingMm ?? 5.0,
+                PartInPart = src.NestingDefaults?.PartInPart ?? true,
+                LoadedFromFile = src.NestingDefaults?.LoadedFromFile ?? false
+            },
             Features = new MachineFeatures
             {
                 AirDivision = src.Features.AirDivision,

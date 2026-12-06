@@ -102,6 +102,48 @@ export interface CatalogFamilyDto {
   standardSizes: CatalogTableSizeDto[];
 }
 
+export interface NestingDefaultsDto {
+  sheetMarginMm: number;
+  partSpacingMm: number;
+  partInPart: boolean;
+  loadedFromFile: boolean;
+}
+
+export interface TpsScanCandidateDto {
+  sourcePath: string;
+  isFromZip: boolean;
+  zipFilePath?: string | null;
+  zipInnerDir?: string | null;
+  suggestedName: string;
+  modelFamily: string;
+  modelType: 'X9_2516' | 'S2' | 'CZ' | 'Custom';
+  tpsMachineTypeCode: number;
+  tableWidthMm: number;
+  tableHeightMm: number;
+  originPosition: string;
+  cutterMode: string;
+  hasRouter: boolean;
+  hasTape: boolean;
+  hasHeightMapData: boolean;
+  hasGtsConfig: boolean;
+  hasExtMdlConfig: boolean;
+  hasNestPar: boolean;
+  fingerprint: string;
+  bundleFingerprint: string;
+  filesFound: string[];
+  matchStatus: 'Identical' | 'SameModelDifferentConfig' | 'New';
+  matchedProfileId?: string | null;
+  matchedProfileName?: string | null;
+  matchedSourceLabel?: string | null;
+  differences: string[];
+}
+
+export interface TpsScanResultDto {
+  cancelled: boolean;
+  sourceLabel: string;
+  candidates: TpsScanCandidateDto[];
+}
+
 export interface MachineProfile {
   id: string;
   name: string;
@@ -109,7 +151,11 @@ export interface MachineProfile {
   modelFamily?: string;
   isCatalogPreset?: boolean;
   isAutoDetected?: boolean;
+  isManagedLibraryProfile?: boolean;
   sourceFolderPath?: string;
+  configFingerprint?: string;
+  tpsMachineTypeCode?: number;
+  nestingDefaults?: NestingDefaultsDto;
   tableWidthMm: number;
   tableHeightMm: number;
   vacuumZonesX?: number;

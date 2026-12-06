@@ -30,6 +30,7 @@ public sealed class GtsMotionController : IMotionController
     private Task? _watchdogTask;
     private CancellationTokenSource? _jobCts;
     private volatile bool _paused;
+    private bool _extMdlOpened;
     private readonly ControllerState _state;
 
     public GtsMotionController(
@@ -151,6 +152,21 @@ public sealed class GtsMotionController : IMotionController
                         return Task.FromResult(false);
                     }
                 }
+
+                string extCfgPath = Path.Combine(profile.SourceFolderPath, "tps_extmdl.cfg");
+                if (File.Exists(extCfgPath))
+                {
+                    short extOpenRc = _gts.OpenExtMdl("gts.dll");
+                    if (extOpenRc == 0)
+                    {
+                        short extLoadRc = _gts.LoadExtConfig(extCfgPath);
+                        _extMdlOpened = extLoadRc == 0;
+                    }
+                    else
+                    {
+                        _extMdlOpened = false;
+                    }
+                }
             }
 
             _gts.ClrSts(1, 8);
@@ -189,6 +205,11 @@ public sealed class GtsMotionController : IMotionController
             TurnOffCriticalOutputsLocked();
             for (short ax = 1; ax <= 8; ax++)
                 _gts.AxisOff(ax);
+            if (_extMdlOpened)
+            {
+                _gts.CloseExtMdl();
+                _extMdlOpened = false;
+            }
             _gts.Close();
         }
 

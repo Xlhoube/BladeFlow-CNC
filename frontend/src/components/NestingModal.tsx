@@ -34,8 +34,8 @@ export const NestingModal: React.FC<NestingModalProps> = ({
 }) => {
   const [sheetW, setSheetW] = useState(Math.round(profile.tableWidthMm || 2500));
   const [sheetH, setSheetH] = useState(Math.round(profile.tableHeightMm || 1600));
-  const [spacing, setSpacing] = useState(5);
-  const [margin, setMargin] = useState(10);
+  const [spacing, setSpacing] = useState(profile.nestingDefaults?.partSpacingMm ?? 5);
+  const [margin, setMargin] = useState(profile.nestingDefaults?.sheetMarginMm ?? 10);
   const [autoFill, setAutoFill] = useState(true);
   const [copies, setCopies] = useState(8);
   const [rotationMode, setRotationMode] = useState<NestingRotationMode>('Orthogonal90');
@@ -160,7 +160,17 @@ export const NestingModal: React.FC<NestingModalProps> = ({
                 />
               </label>
               <label className="text-slate-400">
-                Espaçamento Peças (mm)
+                <span className="flex items-center justify-between gap-1">
+                  <span>Espaçamento Peças (mm)</span>
+                  {profile.nestingDefaults?.loadedFromFile && (
+                    <span
+                      data-testid="nestpar-badge"
+                      className="text-[9px] px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-mono"
+                    >
+                      TPS_NESTPAR.ini
+                    </span>
+                  )}
+                </span>
                 <input
                   type="number"
                   min={0}

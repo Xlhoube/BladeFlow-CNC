@@ -1,18 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Archive,
   Check,
   Compass,
   Cpu,
+  Download,
   FolderOpen,
   Lock,
   Maximize2,
+  RefreshCw,
   Ruler,
+  Search,
   ShieldCheck,
   Trash2,
   Wind,
   X,
 } from 'lucide-react';
-import type { CatalogFamilyDto, MachineProfile } from '../types/cnc';
+import type {
+  CatalogFamilyDto,
+  MachineProfile,
+  TpsScanCandidateDto,
+  TpsScanResultDto,
+} from '../types/cnc';
 import {
   computeDefaultVacuumGrid,
   MAX_VACUUM_ZONES_X,
@@ -77,6 +87,14 @@ interface MachineLibraryModalProps {
   onToggleHeightMapSensor?: (enabled: boolean) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onImportTpsFolder: () => void;
+  onScanTpsFolder: () => Promise<TpsScanResultDto | null>;
+  onScanTpsZip: () => Promise<TpsScanResultDto | null>;
+  onImportScanned: (
+    candidate: TpsScanCandidateDto,
+    customName?: string,
+    replaceProfileId?: string
+  ) => Promise<void>;
+  onExportBackupZip: (profileId: string) => Promise<{ path?: string; fileCount?: number; cancelled?: boolean } | null>;
   onSetProductionReady: (ready: boolean) => Promise<void>;
   onLockAdmin: () => void;
   onClose: () => void;
@@ -95,6 +113,10 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   onToggleHeightMapSensor,
   onDeleteProfile,
   onImportTpsFolder,
+  onScanTpsFolder,
+  onScanTpsZip,
+  onImportScanned,
+  onExportBackupZip,
   onSetProductionReady,
   onLockAdmin,
   onClose,
@@ -123,6 +145,12 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   const [busyReady, setBusyReady] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanResult, setScanResult] = useState<TpsScanResultDto | null>(null);
+  const [scanNames, setScanNames] = useState<Record<number, string>>({});
+  const [importingIdx, setImportingIdx] = useState<number | null>(null);
+  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
 
   useEffect(() => {
     setCustomW(String(Math.round(activeProfile.tableWidthMm)));
@@ -698,26 +726,301 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
             )}
           </div>
 
-          {/* 6. Auto-detected / Imported TPSParameters & Custom Saved Presets */}
+          {/* 6. Auto-detected / Imported TPSParameters, Auto-Scanner & Managed Library Backup */}
           <div className="bg-[#161f30] border border-[#263248] rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="text-xs font-bold text-slate-200">
-                  6. Perfis da Máquina Real (TPSParameters) &amp; Medidas Guardadas
+                  6. Perfis da Máquina Real (TPSParameters) &amp; Biblioteca Gerida
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
-                  O BladeFlow detecta automaticamente pastas locais (ex: C:\TPS\TPSParameters) no arranque para carregar o HeightMap e desvios exactos da mesa.
+                  Selecciona a pasta raiz do TPS Studio (ou um arquivo .zip): o BladeFlow pesquisa automaticamente as subpastas, identifica o modelo (X9 / S2 / CZ) pelo EightAxis.ini e compara se já existe na biblioteca.
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onImportTpsFolder}
-                className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-3 py-1.5 rounded-md transition shrink-0"
-              >
-                <FolderOpen size={14} className="text-amber-400" />
-                <span>Importar pasta TPS...</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="btn-scan-tps-folder"
+                  disabled={scanBusy}
+                  onClick={async () => {
+                    setScanBusy(true);
+                    setScanFeedback(null);
+                    try {
+                      const res = await onScanTpsFolder();
+                      if (res && !res.cancelled) {
+                        setScanResult(res);
+                        const initialNames: Record<number, string> = {};
+                        res.candidates.forEach((c, i) => {
+                          initialNames[i] = c.suggestedName;
+                        });
+                        setScanNames(initialNames);
+                      }
+                    } catch (err) {
+                      setScanFeedback(err instanceof Error ? err.message : 'Erro ao pesquisar pasta TPS.');
+                    } finally {
+                      setScanBusy(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 bg-cyan-600/20 hover:bg-cyan-500/30 border border-cyan-500/50 text-cyan-200 text-xs font-semibold px-3 py-1.5 rounded-md transition"
+                >
+                  <Search size={14} className="text-cyan-300" />
+                  <span>{scanBusy ? 'A procurar...' : 'Procurar na Pasta TPS...'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-scan-tps-zip"
+                  disabled={scanBusy}
+                  onClick={async () => {
+                    setScanBusy(true);
+                    setScanFeedback(null);
+                    try {
+                      const res = await onScanTpsZip();
+                      if (res && !res.cancelled) {
+                        setScanResult(res);
+                        const initialNames: Record<number, string> = {};
+                        res.candidates.forEach((c, i) => {
+                          initialNames[i] = c.suggestedName;
+                        });
+                        setScanNames(initialNames);
+                      }
+                    } catch (err) {
+                      setScanFeedback(err instanceof Error ? err.message : 'Erro ao analisar ZIP TPS.');
+                    } finally {
+                      setScanBusy(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
+                >
+                  <Archive size={14} className="text-amber-400" />
+                  <span>Importar .ZIP...</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-export-tps-zip"
+                  disabled={exportingId === activeProfile.id}
+                  onClick={async () => {
+                    setExportingId(activeProfile.id);
+                    setScanFeedback(null);
+                    try {
+                      const res = await onExportBackupZip(activeProfile.id);
+                      if (res && !res.cancelled && res.path) {
+                        setScanFeedback(`Backup ZIP guardado (${res.fileCount ?? 0} ficheiros): ${res.path}`);
+                      }
+                    } catch (err) {
+                      setScanFeedback(err instanceof Error ? err.message : 'Erro ao exportar backup ZIP.');
+                    } finally {
+                      setExportingId(null);
+                    }
+                  }}
+                  title="Exportar apenas os ficheiros essenciais da máquina activa para backup (.zip)"
+                  className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
+                >
+                  <Download size={14} className="text-emerald-400" />
+                  <span>{exportingId === activeProfile.id ? 'A exportar...' : 'Exportar Backup'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onImportTpsFolder}
+                  title="Abrir directamente um ficheiro EightAxis.ini"
+                  className="flex items-center gap-1 bg-[#111827] hover:bg-[#1f293d] border border-[#2d3b55] text-slate-300 text-[11px] px-2 py-1.5 rounded-md transition"
+                >
+                  <FolderOpen size={13} className="text-slate-400" />
+                  <span>EightAxis.ini</span>
+                </button>
+              </div>
             </div>
+
+            {scanFeedback && (
+              <div className="bg-[#0e1420] border border-cyan-500/40 rounded-md px-3 py-2 text-[11px] text-cyan-200 flex items-center justify-between gap-2">
+                <span className="truncate">{scanFeedback}</span>
+                <button
+                  type="button"
+                  onClick={() => setScanFeedback(null)}
+                  className="text-slate-400 hover:text-white shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            {scanResult && (
+              <div
+                data-testid="tps-scan-results"
+                className="bg-[#0e1420] border border-cyan-500/40 rounded-lg p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#263248] pb-2">
+                  <div className="text-xs font-semibold text-cyan-200 truncate">
+                    Resultado da pesquisa: {scanResult.candidates.length}{' '}
+                    {scanResult.candidates.length === 1 ? 'máquina encontrada' : 'máquinas encontradas'} em{' '}
+                    <span className="font-mono text-slate-300">{scanResult.sourceLabel}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScanResult(null)}
+                    className="p-1 rounded text-slate-400 hover:text-white hover:bg-[#1a2234]"
+                    title="Fechar resultados"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                {scanResult.candidates.length === 0 ? (
+                  <div className="text-xs text-amber-300 py-2">
+                    Nenhum ficheiro <span className="font-mono">EightAxis.ini</span> encontrado nesta pasta/arquivo (DXFs de corte não contam como parâmetros de máquina).
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {scanResult.candidates.map((cand, idx) => {
+                      const matchedIsEditable =
+                        cand.matchedProfileId &&
+                        profiles.some((p) => p.id === cand.matchedProfileId && !p.isCatalogPreset);
+                      const statusBadge =
+                        cand.matchStatus === 'Identical'
+                          ? {
+                              cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+                              label: `Já existe na biblioteca (Idêntico: ${cand.matchedProfileName || ''})`,
+                            }
+                          : cand.matchStatus === 'SameModelDifferentConfig'
+                            ? {
+                                cls: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+                                label: `Mesmo modelo com diferenças (${cand.matchedProfileName || ''})`,
+                              }
+                            : {
+                                cls: 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300',
+                                label: 'Nova máquina / Nova medida',
+                              };
+
+                      return (
+                        <div
+                          key={`${cand.sourcePath}-${idx}`}
+                          className="bg-[#161f30] border border-[#2d3b55] rounded-md p-3 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold">
+                                TPS {cand.modelFamily}
+                              </span>
+                              <span className="text-xs font-bold text-slate-100">
+                                {cand.tableWidthMm} × {cand.tableHeightMm} mm
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-400">
+                                #{cand.fingerprint}
+                              </span>
+                              {cand.tpsMachineTypeCode > 0 && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#0b0f17] border border-[#263248] text-slate-400 font-mono">
+                                  m_iMachineType={cand.tpsMachineTypeCode}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${statusBadge.cls}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] text-slate-400 truncate">
+                            Origem: <span className="text-slate-200">{cand.originPosition}</span> ·{' '}
+                            {cand.cutterMode} · Caminho:{' '}
+                            <span className="font-mono text-slate-300">{cand.sourcePath}</span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1">
+                            {cand.filesFound.map((f) => (
+                              <span
+                                key={f}
+                                className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#0b0f17] border border-[#263248] text-slate-300"
+                              >
+                                {f}
+                              </span>
+                            ))}
+                          </div>
+
+                          {cand.differences.length > 0 && (
+                            <div className="bg-amber-950/30 border border-amber-500/30 rounded px-2.5 py-1.5 text-[11px] text-amber-200 space-y-0.5">
+                              <div className="flex items-center gap-1 font-semibold text-amber-300">
+                                <AlertTriangle size={12} />
+                                <span>Diferenças face à biblioteca:</span>
+                              </div>
+                              <ul className="list-disc pl-4 space-y-0.5">
+                                {cand.differences.map((d, di) => (
+                                  <li key={di}>{d}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={scanNames[idx] ?? cand.suggestedName}
+                              onChange={(e) =>
+                                setScanNames((prev) => ({ ...prev, [idx]: e.target.value }))
+                              }
+                              placeholder="Nome para guardar na biblioteca"
+                              className="flex-1 min-w-[200px] bg-[#0b0f17] border border-[#2d3b55] rounded px-2.5 py-1 text-xs text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              disabled={importingIdx === idx}
+                              onClick={async () => {
+                                setImportingIdx(idx);
+                                setScanFeedback(null);
+                                try {
+                                  await onImportScanned(cand, scanNames[idx] ?? cand.suggestedName);
+                                  setScanFeedback(
+                                    `Guardada na Biblioteca Gerida: ${scanNames[idx] ?? cand.suggestedName} (#${cand.fingerprint})`
+                                  );
+                                } catch (err) {
+                                  setScanFeedback(err instanceof Error ? err.message : 'Falha ao importar.');
+                                } finally {
+                                  setImportingIdx(null);
+                                }
+                              }}
+                              className="px-3 py-1 rounded text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition shrink-0"
+                            >
+                              {importingIdx === idx
+                                ? 'A guardar...'
+                                : cand.matchStatus === 'Identical'
+                                  ? 'Guardar Cópia Local'
+                                  : 'Guardar na Biblioteca'}
+                            </button>
+                            {matchedIsEditable && cand.matchStatus === 'SameModelDifferentConfig' && (
+                              <button
+                                type="button"
+                                disabled={importingIdx === idx}
+                                onClick={async () => {
+                                  setImportingIdx(idx);
+                                  setScanFeedback(null);
+                                  try {
+                                    await onImportScanned(
+                                      cand,
+                                      scanNames[idx] ?? cand.suggestedName,
+                                      cand.matchedProfileId ?? undefined
+                                    );
+                                    setScanFeedback(
+                                      `Perfil '${cand.matchedProfileName}' actualizado com os novos ficheiros.`
+                                    );
+                                  } catch (err) {
+                                    setScanFeedback(err instanceof Error ? err.message : 'Falha ao actualizar.');
+                                  } finally {
+                                    setImportingIdx(null);
+                                  }
+                                }}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white transition shrink-0"
+                              >
+                                <RefreshCw size={12} />
+                                <span>Substituir Existente</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {customOrImportedProfiles.length === 0 ? (
               <div className="text-xs text-slate-400 bg-[#0e1420] border border-[#263248] rounded-md px-3 py-2">
@@ -747,11 +1050,40 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                           <div className="text-xs font-semibold truncate">{p.name}</div>
                           <div className="text-[11px] text-slate-400 truncate">
                             {p.tableWidthMm} × {p.tableHeightMm} mm
-                            {p.isAutoDetected ? ' · Auto-detectada' : p.sourceFolderPath ? ' · Importada' : ' · Medida Personalizada'}
+                            {p.isManagedLibraryProfile
+                              ? ' · Biblioteca Gerida'
+                              : p.isAutoDetected
+                                ? ' · Auto-detectada'
+                                : p.sourceFolderPath
+                                  ? ' · Importada'
+                                  : ' · Medida Personalizada'}
+                            {p.configFingerprint ? ` · #${p.configFingerprint}` : ''}
                           </div>
                         </div>
                         {isCurrent && <Check size={14} className="text-emerald-400 shrink-0" />}
                       </button>
+
+                      {p.sourceFolderPath && !isConfirming && (
+                        <button
+                          type="button"
+                          disabled={exportingId === p.id}
+                          onClick={async () => {
+                            setExportingId(p.id);
+                            try {
+                              const res = await onExportBackupZip(p.id);
+                              if (res && !res.cancelled && res.path) {
+                                setScanFeedback(`Backup ZIP guardado: ${res.path}`);
+                              }
+                            } finally {
+                              setExportingId(null);
+                            }
+                          }}
+                          title="Exportar backup ZIP desta máquina"
+                          className="p-1.5 rounded text-slate-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition shrink-0"
+                        >
+                          <Download size={14} />
+                        </button>
+                      )}
 
                       {isConfirming ? (
                         <div className="flex items-center gap-1 shrink-0">

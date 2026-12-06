@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using BladeFlow.Core.Models;
 
@@ -32,6 +33,12 @@ public static class TpsParametersParser
         double tableW = GetDouble(userData, "m_dTableSizeX", 900.0);
         double tableH = GetDouble(userData, "m_dTableSizeY", 620.0);
 
+        int machineTypeCode = GetInt(userData, "m_iMachineType", 0);
+        bool isGearMachine = GetInt(userData, "m_bIsGearMachine", 0) == 1;
+        bool isS2Flag = GetInt(userData, "m_bTrueS24060") == 1
+                        || GetInt(userData, "m_bS24060") == 1
+                        || GetInt(userData, "m_bS61660") == 1;
+
         string normPath = folderPath.TrimEnd('\\', '/');
         double maxDim = Math.Max(tableW, tableH);
         bool pathHintCz = normPath.Contains("_CZ", StringComparison.OrdinalIgnoreCase)
@@ -40,13 +47,30 @@ public static class TpsParametersParser
         bool pathHintX9 = normPath.Contains("X9", StringComparison.OrdinalIgnoreCase);
         bool pathHintS2 = normPath.Contains("S2", StringComparison.OrdinalIgnoreCase);
 
-        bool isCz = pathHintCz
-                    || (!pathHintX9 && !pathHintS2
-                        && GetInt(userData, "m_bNewCard4Router") == 1
-                        && GetInt(userData, "m_bRouterSpeedSetting") == 1
-                        && GetInt(userData, "m_bOriginPosition", 1) == 0);
-        bool isX9 = !isCz && (pathHintX9 || (!pathHintS2 && maxDim >= 1200.0));
-        var modelType = isCz ? MachineModelType.CZ : (isX9 ? MachineModelType.X9_2516 : MachineModelType.S2);
+        MachineModelType modelType;
+        if (pathHintCz)
+            modelType = MachineModelType.CZ;
+        else if (pathHintS2)
+            modelType = MachineModelType.S2;
+        else if (pathHintX9)
+            modelType = MachineModelType.X9_2516;
+        else if (machineTypeCode == 1 || isGearMachine)
+            modelType = MachineModelType.CZ;
+        else if (machineTypeCode == 4 || isS2Flag)
+            modelType = MachineModelType.S2;
+        else if (machineTypeCode == 2)
+            modelType = MachineModelType.X9_2516;
+        else if (GetInt(userData, "m_bNewCard4Router") == 1
+                 && GetInt(userData, "m_bRouterSpeedSetting") == 1
+                 && GetInt(userData, "m_bOriginPosition", 1) == 0)
+            modelType = MachineModelType.CZ;
+        else if (maxDim >= 1200.0)
+            modelType = MachineModelType.X9_2516;
+        else
+            modelType = MachineModelType.S2;
+
+        bool isCz = modelType == MachineModelType.CZ;
+        bool isX9 = modelType == MachineModelType.X9_2516;
         string modelFamily = TpsMachineCatalog.InferFamily(modelType);
 
         var cutterMode = DetermineCutterMode(userData, isX9 || isCz);
@@ -81,6 +105,8 @@ public static class TpsParametersParser
             TableOriginX = GetDouble(userData, "m_dTableOriginX", 0.0),
             TableOriginY = GetDouble(userData, "m_dTableOriginY", 0.0),
             SourceFolderPath = folderPath,
+            ConfigFingerprint = ComputeShortFileSha256(eightAxisPath),
+            TpsMachineTypeCode = machineTypeCode,
             Features = new MachineFeatures
             {
                 AirDivision = GetInt(portData, "m_iFrontAreaNum", 0) > 0 || GetInt(portData, "Port0m_iArea_nPort", 0) > 0,
@@ -250,6 +276,10 @@ public static class TpsParametersParser
         var localHmPath = Path.Combine(folderPath, "LocalHeightMap.ini");
         if (File.Exists(localHmPath))
             profile.LocalHeightMap = ParseHeightMap(localHmPath);
+
+        var nestParPath = Path.Combine(folderPath, "TPS_NESTPAR.ini");
+        if (File.Exists(nestParPath))
+            profile.NestingDefaults = ParseNestingDefaults(nestParPath);
 
         double maxBed = Math.Max(tableW, tableH);
         profile.Features.HasHeightMapSensor =
@@ -518,5 +548,33 @@ public static class TpsParametersParser
         if (v < -1000000)
             return fallback;
         return v;
+    }
+
+    public static string ComputeShortFileSha256(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return string.Empty;
+
+        using var stream = File.OpenRead(filePath);
+        byte[] hash = SHA256.HashData(stream);
+        return Convert.ToHexString(hash)[..8];
+    }
+
+    private static NestingDefaultsConfig ParseNestingDefaults(string path)
+    {
+        var sec = ParseIniSections(path).GetValueOrDefault("NestData")
+                  ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        double margin = GetDouble(sec, "m_dMatLeftMargin", GetDouble(sec, "m_dMatMargin", 10.0));
+        double spacing = GetDouble(sec, "m_dPartDis", 5.0);
+        bool partInPart = GetInt(sec, "m_bPartInPart", 1) != 0;
+
+        return new NestingDefaultsConfig
+        {
+            SheetMarginMm = Math.Clamp(margin, 0.0, 200.0),
+            PartSpacingMm = Math.Clamp(spacing, 0.0, 200.0),
+            PartInPart = partInPart,
+            LoadedFromFile = true
+        };
     }
 }

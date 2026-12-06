@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using BladeFlow.Core.Config;
+using BladeFlow.Core.Models;
+using Xunit;
+
+namespace BladeFlow.Core.Tests;
+
+public class TpsPackageScannerTests
+{
+    private static string LocateParameterLibraryRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Parameter Library");
+            if (Directory.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Parameter Library folder not found from test directory.");
+    }
+
+    private static void CopyDirectory(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
+        }
+    }
+
+    [Fact]
+    public void ScanDirectory_IdentifiesAllThreeModelsWithoutFolderNameHints()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_scan_t1_{Guid.NewGuid():N}");
+
+        try
+        {
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_X9"), Path.Combine(tempRoot, "MachineA"));
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_S2"), Path.Combine(tempRoot, "MachineB"));
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_CZ"), Path.Combine(tempRoot, "MachineC"));
+
+            string dxfDir = Path.Combine(tempRoot, "Machined_Files");
+            Directory.CreateDirectory(dxfDir);
+            File.WriteAllText(Path.Combine(dxfDir, "sample.dxf"), "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n");
+
+            var results = TpsPackageScanner.ScanDirectory(tempRoot, Array.Empty<MachineProfile>());
+
+            Assert.Equal(3, results.Count);
+            Assert.Contains(results, r => r.SourcePath.EndsWith("MachineA") && r.ModelFamily == "X9" && r.ModelType == MachineModelType.X9_2516);
+            Assert.Contains(results, r => r.SourcePath.EndsWith("MachineB") && r.ModelFamily == "S2" && r.ModelType == MachineModelType.S2);
+            Assert.Contains(results, r => r.SourcePath.EndsWith("MachineC") && r.ModelFamily == "CZ" && r.ModelType == MachineModelType.CZ);
+            Assert.All(results, r => Assert.Equal("New", r.MatchStatus));
+            Assert.DoesNotContain(results, r => r.FilesFound.Any(f => f.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase)));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ScanDirectory_DetectsIdenticalMatchByFingerprint()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        var existing = TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot: null, parameterLibraryRoot: libRoot);
+
+        var results = TpsPackageScanner.ScanDirectory(libRoot, existing);
+
+        Assert.Equal(3, results.Count);
+        Assert.All(results, r =>
+        {
+            Assert.Equal("Identical", r.MatchStatus);
+            Assert.False(string.IsNullOrWhiteSpace(r.Fingerprint));
+            Assert.False(string.IsNullOrWhiteSpace(r.MatchedProfileId));
+        });
+    }
+
+    [Fact]
+    public void ScanDirectory_DetectsSameModelDifferentConfigWithDiffList()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        var existing = TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot: null, parameterLibraryRoot: libRoot);
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_scan_t3_{Guid.NewGuid():N}");
+
+        try
+        {
+            string czCopy = Path.Combine(tempRoot, "Backup_Desconhecido");
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_CZ"), czCopy);
+
+            string iniPath = Path.Combine(czCopy, "EightAxis.ini");
+            string content = File.ReadAllText(iniPath).Replace("m_dAutoDuidaoPtX=-1.250000e+02", "m_dAutoDuidaoPtX=-9.900000e+01");
+            File.WriteAllText(iniPath, content);
+
+            string hmPath = Path.Combine(czCopy, "HeightMap.ini");
+            File.AppendAllText(hmPath, "\n# modified heightmap comment\n");
+
+            var results = TpsPackageScanner.ScanDirectory(tempRoot, existing);
+
+            Assert.Single(results);
+            var cand = results[0];
+            Assert.Equal("CZ", cand.ModelFamily);
+            Assert.Equal("SameModelDifferentConfig", cand.MatchStatus);
+            Assert.NotEmpty(cand.Differences);
+            Assert.Contains(cand.Differences, d => d.Contains("AKI", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(cand.Differences, d => d.Contains("HeightMap.ini", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ScanZipArchive_AndImportToManagedLibrary_CopiesOnlyEssentialFiles()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_scan_t4_{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            string zipPath = Path.Combine(tempRoot, "backup_tps.zip");
+            string czDir = Path.Combine(libRoot, "TPSParameters_CZ");
+
+            using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                foreach (string file in Directory.EnumerateFiles(czDir))
+                {
+                    archive.CreateEntryFromFile(file, Path.GetFileName(file));
+                }
+                var dxfEntry = archive.CreateEntry("Batman.dxf");
+                using var sw = new StreamWriter(dxfEntry.Open());
+                sw.Write("0\nEOF\n");
+            }
+
+            var existing = TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot: null, parameterLibraryRoot: libRoot);
+            var scanned = TpsPackageScanner.ScanZipArchive(zipPath, existing);
+
+            Assert.Single(scanned);
+            var cand = scanned[0];
+            Assert.True(cand.IsFromZip);
+            Assert.Equal("CZ", cand.ModelFamily);
+            Assert.Equal("Identical", cand.MatchStatus);
+            Assert.True(cand.HasGtsConfig);
+            Assert.True(cand.HasExtMdlConfig);
+            Assert.True(cand.HasNestPar);
+
+            string managedRoot = Path.Combine(tempRoot, "ManagedLibrary");
+            string importedDir = TpsPackageScanner.ImportCandidateToManagedLibrary(cand, managedRoot);
+
+            Assert.True(File.Exists(Path.Combine(importedDir, "EightAxis.ini")));
+            Assert.True(File.Exists(Path.Combine(importedDir, "TPSTechEightAxis.cfg")));
+            Assert.True(File.Exists(Path.Combine(importedDir, "tps_extmdl.cfg")));
+            Assert.True(File.Exists(Path.Combine(importedDir, "TPS_NESTPAR.ini")));
+            Assert.False(File.Exists(Path.Combine(importedDir, "Batman.dxf")));
+            Assert.False(File.Exists(Path.Combine(importedDir, "ProjectorPara.ini")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExportProfileBackupZip_IncludesEssentialFiles()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string czDir = Path.Combine(libRoot, "TPSParameters_CZ");
+        var profile = TpsParametersParser.LoadFromDirectory(czDir);
+        string tempZip = Path.Combine(Path.GetTempPath(), $"bf_export_t5_{Guid.NewGuid():N}.zip");
+
+        try
+        {
+            int count = TpsPackageScanner.ExportProfileBackupZip(profile, tempZip);
+            Assert.True(count >= 8);
+            Assert.True(File.Exists(tempZip));
+
+            using var archive = ZipFile.OpenRead(tempZip);
+            var names = archive.Entries.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("EightAxis.ini", names);
+            Assert.Contains("TPSTechEightAxis.cfg", names);
+            Assert.Contains("tps_extmdl.cfg", names);
+            Assert.Contains("TPS_NESTPAR.ini", names);
+            Assert.DoesNotContain("ProjectorPara.ini", names);
+        }
+        finally
+        {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+        }
+    }
+
+    [Fact]
+    public void TpsParametersParser_LoadsNestParDefaults()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string czDir = Path.Combine(libRoot, "TPSParameters_CZ");
+
+        var profile = TpsParametersParser.LoadFromDirectory(czDir);
+
+        Assert.True(profile.NestingDefaults.LoadedFromFile);
+        Assert.Equal(10.0, profile.NestingDefaults.SheetMarginMm, 2);
+        Assert.Equal(2.0, profile.NestingDefaults.PartSpacingMm, 2);
+        Assert.True(profile.NestingDefaults.PartInPart);
+        Assert.Equal(1, profile.TpsMachineTypeCode);
+        Assert.False(string.IsNullOrWhiteSpace(profile.ConfigFingerprint));
+    }
+}

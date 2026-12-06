@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.20";
+    public const string AppVersion = "0.7.21";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -121,6 +121,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private void LoadSavedTpsFolders()
     {
+        string managedRoot = _settingsStore.GetManagedLibraryRoot();
         foreach (string folder in _settings.ImportedTpsFolders)
         {
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
@@ -134,6 +135,12 @@ public sealed class BridgeDispatcher : IDisposable
                 var loaded = TpsParametersParser.LoadFromDirectory(folder);
                 loaded.Id = BuildStableFolderId(folder);
                 loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
+                loaded.IsManagedLibraryProfile = IsInsideDirectory(folder, managedRoot);
+                if (_settings.ProfileNamesById.TryGetValue(loaded.Id, out string? savedName) &&
+                    !string.IsNullOrWhiteSpace(savedName))
+                {
+                    loaded.Name = savedName;
+                }
                 if (!_profiles.Any(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase)))
                     _profiles.Add(loaded);
             }
@@ -141,6 +148,24 @@ public sealed class BridgeDispatcher : IDisposable
             {
                 // Ignore invalid or inaccessible user TPS folders at startup
             }
+        }
+    }
+
+    private static bool IsInsideDirectory(string? childPath, string rootDir)
+    {
+        if (string.IsNullOrWhiteSpace(childPath) || string.IsNullOrWhiteSpace(rootDir))
+            return false;
+        try
+        {
+            string fullChild = Path.GetFullPath(childPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                               + Path.DirectorySeparatorChar;
+            string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                              + Path.DirectorySeparatorChar;
+            return fullChild.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -340,6 +365,10 @@ public sealed class BridgeDispatcher : IDisposable
                 "profile.setVacuumZones" => SetProfileVacuumZones(p),
                 "profile.updateSystemParams" => UpdateSystemParams(p),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
+                "profile.scanTpsFolder" => await ScanTpsFolderAsync(p),
+                "profile.scanTpsZip" => await ScanTpsZipAsync(p),
+                "profile.importScanned" => await ImportScannedCandidateAsync(p),
+                "profile.exportBackupZip" => await ExportProfileBackupZipAsync(p),
                 "file.openDialog" => await OpenFileOnUiAsync(),
                 "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
                 "layer.update" => UpdateLayer(p.GetProperty("layer")),
@@ -510,6 +539,7 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.CutterOverridesByProfile.Remove(target.Id);
         _settings.ToolColorsByProfile.Remove(target.Id);
         _settings.VacuumGridOverridesByProfile.Remove(target.Id);
+        _settings.ProfileNamesById.Remove(target.Id);
 
         if (!string.IsNullOrWhiteSpace(target.SourceFolderPath))
         {
@@ -521,6 +551,15 @@ public sealed class BridgeDispatcher : IDisposable
                     string.Equals(h.Trim().TrimEnd('\\', '/'), normSource, StringComparison.OrdinalIgnoreCase)))
             {
                 _settings.HiddenAutoDetectedFolders.Add(normSource);
+            }
+
+            string managedRoot = _settingsStore.GetManagedLibraryRoot();
+            bool stillReferenced = _profiles.Any(p =>
+                !string.IsNullOrWhiteSpace(p.SourceFolderPath) &&
+                string.Equals(Path.GetFullPath(p.SourceFolderPath.Trim()).TrimEnd('\\', '/'), normSource, StringComparison.OrdinalIgnoreCase));
+            if (!stillReferenced && IsInsideDirectory(normSource, managedRoot) && Directory.Exists(normSource))
+            {
+                try { Directory.Delete(normSource, recursive: true); } catch { }
             }
         }
 
@@ -1339,6 +1378,254 @@ public sealed class BridgeDispatcher : IDisposable
                 else
                 {
                     tcs.SetResult(null);
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private Task<object?> ScanTpsFolderAsync(JsonElement p)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico necessário para procurar pastas TPS.");
+
+        string explicitPath = GetStr(p, "folderPath");
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            var candidates = TpsPackageScanner.ScanDirectory(explicitPath, _profiles);
+            return Task.FromResult<object?>(new
+            {
+                cancelled = false,
+                sourceLabel = explicitPath,
+                candidates
+            });
+        }
+
+        var tcs = new TaskCompletionSource<object?>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new FolderBrowserDialog
+                {
+                    Description = "Seleccionar a pasta raiz do TPS Studio (ou pasta com backups de máquinas)",
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = false
+                };
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    var candidates = TpsPackageScanner.ScanDirectory(dlg.SelectedPath, _profiles);
+                    tcs.SetResult(new
+                    {
+                        cancelled = false,
+                        sourceLabel = dlg.SelectedPath,
+                        candidates
+                    });
+                }
+                else
+                {
+                    tcs.SetResult(new { cancelled = true, sourceLabel = string.Empty, candidates = Array.Empty<TpsScanCandidate>() });
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private Task<object?> ScanTpsZipAsync(JsonElement p)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico necessário para analisar ficheiros ZIP TPS.");
+
+        string explicitZip = GetStr(p, "zipPath");
+        if (!string.IsNullOrWhiteSpace(explicitZip))
+        {
+            var candidates = TpsPackageScanner.ScanZipArchive(explicitZip, _profiles);
+            return Task.FromResult<object?>(new
+            {
+                cancelled = false,
+                sourceLabel = explicitZip,
+                candidates
+            });
+        }
+
+        var tcs = new TaskCompletionSource<object?>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = "Seleccionar ficheiro ZIP com parâmetros TPS",
+                    Filter = "Arquivos ZIP (*.zip)|*.zip|Todos (*.*)|*.*",
+                    CheckFileExists = true
+                };
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    var candidates = TpsPackageScanner.ScanZipArchive(dlg.FileName, _profiles);
+                    tcs.SetResult(new
+                    {
+                        cancelled = false,
+                        sourceLabel = dlg.FileName,
+                        candidates
+                    });
+                }
+                else
+                {
+                    tcs.SetResult(new { cancelled = true, sourceLabel = string.Empty, candidates = Array.Empty<TpsScanCandidate>() });
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private async Task<object> ImportScannedCandidateAsync(JsonElement p)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico necessário para guardar máquinas na biblioteca.");
+
+        if (!p.TryGetProperty("candidate", out var candEl))
+            throw new InvalidOperationException("Dados da máquina em falta para importação.");
+
+        var candidate = JsonSerializer.Deserialize<TpsScanCandidate>(candEl.GetRawText(), JsonOptions)
+                        ?? throw new InvalidOperationException("Não foi possível ler os dados da máquina.");
+
+        string customName = GetStr(p, "customName");
+        string replaceProfileId = GetStr(p, "replaceProfileId");
+
+        string managedRoot = _settingsStore.GetManagedLibraryRoot();
+        string managedDir = TpsPackageScanner.ImportCandidateToManagedLibrary(candidate, managedRoot);
+
+        var loaded = TpsParametersParser.LoadFromDirectory(managedDir);
+        loaded.Id = BuildStableFolderId(managedDir);
+        loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
+        loaded.IsManagedLibraryProfile = true;
+
+        if (!string.IsNullOrWhiteSpace(customName))
+        {
+            loaded.Name = customName.Trim();
+            _settings.ProfileNamesById[loaded.Id] = loaded.Name;
+        }
+        else if (!string.IsNullOrWhiteSpace(candidate.SuggestedName))
+        {
+            loaded.Name = candidate.SuggestedName.Trim();
+            _settings.ProfileNamesById[loaded.Id] = loaded.Name;
+        }
+
+        if (!string.IsNullOrWhiteSpace(replaceProfileId) &&
+            !string.Equals(replaceProfileId, loaded.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            var oldTarget = _profiles.FirstOrDefault(x =>
+                string.Equals(x.Id, replaceProfileId, StringComparison.OrdinalIgnoreCase));
+            if (oldTarget != null && !oldTarget.IsCatalogPreset)
+            {
+                _profiles.Remove(oldTarget);
+                _settings.ProfileNamesById.Remove(oldTarget.Id);
+                if (!string.IsNullOrWhiteSpace(oldTarget.SourceFolderPath))
+                {
+                    string oldNorm = Path.GetFullPath(oldTarget.SourceFolderPath.Trim()).TrimEnd('\\', '/');
+                    _settings.ImportedTpsFolders.RemoveAll(f =>
+                        string.Equals(f.Trim().TrimEnd('\\', '/'), oldNorm, StringComparison.OrdinalIgnoreCase));
+                    if (IsInsideDirectory(oldNorm, managedRoot) && Directory.Exists(oldNorm))
+                    {
+                        try { Directory.Delete(oldNorm, recursive: true); } catch { }
+                    }
+                }
+            }
+        }
+
+        _settings.OriginOverridesByProfile.Remove(loaded.Id);
+        _settings.VacuumGridOverridesByProfile.Remove(loaded.Id);
+        _settings.SystemOverridesByProfile.Remove(loaded.Id);
+        EnsureCuttersAndOverrides(loaded);
+
+        int idx = _profiles.FindIndex(x => string.Equals(x.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _profiles[idx] = loaded;
+        else _profiles.Add(loaded);
+
+        _activeProfile = loaded;
+        string normManaged = Path.GetFullPath(managedDir.Trim()).TrimEnd('\\', '/');
+        if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f.Trim().TrimEnd('\\', '/'), normManaged, StringComparison.OrdinalIgnoreCase)))
+            _settings.ImportedTpsFolders.Add(managedDir);
+
+        _settings.ActiveProfileId = _activeProfile.Id;
+        SaveSettings();
+        AppendLog($"Máquina importada para Biblioteca Gerida: {loaded.Name} (#{loaded.ConfigFingerprint}).");
+        await _controller.ConnectAsync(_activeProfile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
+        _jobOptions.ApplyHeightMap = _activeProfile.Features.HasHeightMapSensor &&
+            ((_activeProfile.HeightMap?.Enabled ?? false) || (_activeProfile.LocalHeightMap?.Enabled ?? false));
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            productionReady = IsProfileProductionReady(_activeProfile.Id),
+            document = _document,
+            plan = _plan,
+            state = _controller.GetState()
+        };
+    }
+
+    private Task<object?> ExportProfileBackupZipAsync(JsonElement p)
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico necessário para exportar backups de máquinas.");
+
+        string profileId = GetStr(p, "profileId");
+        var target = !string.IsNullOrWhiteSpace(profileId)
+            ? (_profiles.FirstOrDefault(x => string.Equals(x.Id, profileId, StringComparison.OrdinalIgnoreCase)) ?? _activeProfile)
+            : _activeProfile;
+
+        string? hmPath = _settingsStore.GetHeightMapFilePath(target.Id, isLocal: false);
+        string? localHmPath = _settingsStore.GetHeightMapFilePath(target.Id, isLocal: true);
+
+        string explicitDest = GetStr(p, "destinationPath");
+        if (!string.IsNullOrWhiteSpace(explicitDest))
+        {
+            int count = TpsPackageScanner.ExportProfileBackupZip(target, explicitDest, hmPath, localHmPath);
+            AppendLog($"Backup ZIP exportado ({count} ficheiros): {explicitDest}");
+            return Task.FromResult<object?>(new { cancelled = false, path = explicitDest, fileCount = count });
+        }
+
+        string family = string.IsNullOrWhiteSpace(target.ModelFamily) ? TpsMachineCatalog.InferFamily(target.ModelType) : target.ModelFamily;
+        string fp = string.IsNullOrWhiteSpace(target.ConfigFingerprint) ? "00000000" : target.ConfigFingerprint;
+        string suggestedZip = $"TPSParameters_{family}_{Math.Round(target.TableWidthMm):0}x{Math.Round(target.TableHeightMm):0}_{fp}.zip";
+
+        var tcs = new TaskCompletionSource<object?>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new SaveFileDialog
+                {
+                    Title = $"Exportar Backup TPS — {target.Name}",
+                    Filter = "Arquivo ZIP (*.zip)|*.zip",
+                    FileName = suggestedZip,
+                    OverwritePrompt = true
+                };
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    int count = TpsPackageScanner.ExportProfileBackupZip(target, dlg.FileName, hmPath, localHmPath);
+                    AppendLog($"Backup ZIP exportado ({count} ficheiros): {dlg.FileName}");
+                    tcs.SetResult(new { cancelled = false, path = dlg.FileName, fileCount = count });
+                }
+                else
+                {
+                    tcs.SetResult(new { cancelled = true, path = string.Empty, fileCount = 0 });
                 }
             }
             catch (Exception ex)
@@ -2528,7 +2815,11 @@ public sealed class BridgeDispatcher : IDisposable
         modelFamily = string.IsNullOrWhiteSpace(p.ModelFamily) ? TpsMachineCatalog.InferFamily(p.ModelType) : p.ModelFamily,
         p.IsCatalogPreset,
         p.IsAutoDetected,
+        p.IsManagedLibraryProfile,
         p.SourceFolderPath,
+        p.ConfigFingerprint,
+        p.TpsMachineTypeCode,
+        p.NestingDefaults,
         p.TableWidthMm,
         p.TableHeightMm,
         p.VacuumZonesX,

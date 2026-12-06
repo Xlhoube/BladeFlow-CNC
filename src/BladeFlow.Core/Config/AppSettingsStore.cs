@@ -66,6 +66,7 @@ public sealed class AppSettings
     public List<string> ProductionApprovedProfiles { get; set; } = new();
     public List<CustomMachinePresetRecord> CustomMachinePresets { get; set; } = new();
     public List<string> HiddenAutoDetectedFolders { get; set; } = new();
+    public Dictionary<string, string> ProfileNamesById { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<CutterHeadConfig>> CutterOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, Dictionary<int, string>> ToolColorsByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> OriginOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -120,6 +121,12 @@ public sealed class AppSettingsStore
         return Path.Combine(hmDir, isLocal ? $"{safeId}_local.ini" : $"{safeId}.ini");
     }
 
+    public string GetManagedLibraryRoot()
+    {
+        string baseDir = Path.GetDirectoryName(_filePath) ?? Environment.CurrentDirectory;
+        return Path.Combine(baseDir, "MachineLibrary");
+    }
+
     public AppSettings Load()
     {
         try
@@ -136,6 +143,7 @@ public sealed class AppSettingsStore
             loaded.ProductionApprovedProfiles ??= new List<string>();
             loaded.CustomMachinePresets ??= new List<CustomMachinePresetRecord>();
             loaded.HiddenAutoDetectedFolders ??= new List<string>();
+            loaded.ProfileNamesById ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             loaded.CutterOverridesByProfile ??= new Dictionary<string, List<CutterHeadConfig>>(StringComparer.OrdinalIgnoreCase);
             loaded.ToolColorsByProfile ??= new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
             loaded.OriginOverridesByProfile ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
