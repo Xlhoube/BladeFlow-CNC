@@ -831,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.25',
+          appVersion: '0.7.26',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -929,6 +929,20 @@ class NativeBridge {
           profiles: this.mockProfiles,
           activeProfile: this.mockActiveProfile,
           productionReady: this.mockProductionReady.has(this.mockActiveProfile.id),
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
+        };
+      }
+      case 'profile.clearAll': {
+        if (!this.mockAdminUnlocked) {
+          throw new Error('Acesso técnico necessário para limpar a biblioteca.');
+        }
+        this.mockProfiles = [];
+        return {
+          profiles: [],
+          activeProfile: null,
+          productionReady: false,
           document: this.mockDoc,
           plan: buildMockCutPlan(this.mockDoc),
           state: this.cloneMockState(),
@@ -1764,11 +1778,18 @@ class NativeBridge {
         return true;
       case 'profile.updateSystemParams': {
         const quickOnly = Boolean(params.quickCreasingOnly);
+        const quickAkiOnly = Boolean(params.quickAkiOnly);
         if (quickOnly) {
           this.mockActiveProfile = {
             ...this.mockActiveProfile,
             corrugationDirection: String(params.corrugationDirection || 'Y') === 'X' ? 'X' : 'Y',
             creasingHeightStepMm: Number(params.creasingHeightStepMm ?? this.mockActiveProfile.creasingHeightStepMm ?? 0),
+          };
+        } else if (quickAkiOnly) {
+          this.mockActiveProfile = {
+            ...this.mockActiveProfile,
+            autoToolHeightX: Number(params.autoToolHeightX ?? this.mockActiveProfile.autoToolHeightX ?? 0),
+            autoToolHeightY: Number(params.autoToolHeightY ?? this.mockActiveProfile.autoToolHeightY ?? 0),
           };
         } else {
           this.mockActiveProfile = {

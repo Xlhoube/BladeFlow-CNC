@@ -94,9 +94,11 @@ interface MachineLibraryModalProps {
   onImportScanned: (
     candidate: TpsScanCandidateDto,
     customName?: string,
-    replaceProfileId?: string
+    replaceProfileId?: string,
+    replaceAllPrevious?: boolean
   ) => Promise<void>;
   onExportBackupZip: (profileId: string) => Promise<{ path?: string; fileCount?: number; cancelled?: boolean } | null>;
+  onClearAllProfiles?: () => Promise<void>;
   onLoadDemo?: (familyCode: 'X9' | 'S2' | 'CZ') => Promise<void>;
   onSetProductionReady: (ready: boolean) => Promise<void>;
   onLockAdmin: () => void;
@@ -120,6 +122,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   onScanTpsZip,
   onImportScanned,
   onExportBackupZip,
+  onClearAllProfiles,
   onLoadDemo,
   onSetProductionReady,
   onLockAdmin,
@@ -157,6 +160,9 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [showAdvancedManual, setShowAdvancedManual] = useState(false);
   const [demoBusy, setDemoBusy] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [busyClearAll, setBusyClearAll] = useState(false);
+  const [replaceAllOnImport, setReplaceAllOnImport] = useState(false);
 
   useEffect(() => {
     setCustomW(String(Math.round(activeProfile.tableWidthMm)));
@@ -258,7 +264,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                   1. Equipamentos Configurados neste PC &amp; Pesquisa TPS Studio
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
-                  Selecciona a pasta raiz do TPS Studio (ou um arquivo .zip): o BladeFlow configura modelo (X9 / S2 / CZ), mesa, eixos, ferramentas e mapa automaticamente.
+                  Selecciona a pasta raiz do TPS Studio (ou um ficheiro .zip): o BladeFlow configura modelo (X9 / S2 / CZ), mesa, eixos, ferramentas e mapa automaticamente.
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -351,6 +357,47 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                   <FolderOpen size={13} className="text-slate-400" />
                   <span>EightAxis.ini</span>
                 </button>
+                {onClearAllProfiles && installedProfiles.length > 0 && (
+                  confirmClearAll ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="btn-confirm-clear-library"
+                        disabled={busyClearAll}
+                        onClick={async () => {
+                          setBusyClearAll(true);
+                          try {
+                            await onClearAllProfiles();
+                          } finally {
+                            setBusyClearAll(false);
+                            setConfirmClearAll(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold transition"
+                      >
+                        {busyClearAll ? 'A limpar...' : 'Confirmar Limpeza'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearAll(false)}
+                        className="px-2 py-1.5 rounded-md bg-[#111827] border border-[#2d3b55] text-slate-300 text-[11px]"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="btn-clear-library"
+                      onClick={() => setConfirmClearAll(true)}
+                      title="Remover todos os equipamentos configurados e regressar ao ecrã inicial"
+                      className="flex items-center gap-1 bg-red-950/40 hover:bg-red-900/50 border border-red-500/40 text-red-200 text-[11px] font-medium px-2.5 py-1.5 rounded-md transition"
+                    >
+                      <Trash2 size={13} />
+                      <span>Limpar Biblioteca</span>
+                    </button>
+                  )
+                )}
               </div>
             </div>
 
@@ -390,7 +437,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
 
                 {scanResult.candidates.length === 0 ? (
                   <div className="text-xs text-amber-300 py-2">
-                    Nenhum ficheiro <span className="font-mono">EightAxis.ini</span> encontrado nesta pasta/arquivo.
+                    Nenhum ficheiro <span className="font-mono">EightAxis.ini</span> encontrado nesta pasta/ficheiro.
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -469,6 +516,19 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                             </div>
                           )}
 
+                          {installedProfiles.length > 0 && (
+                            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer pt-0.5">
+                              <input
+                                type="checkbox"
+                                data-testid="chk-replace-all-previous"
+                                checked={replaceAllOnImport}
+                                onChange={(e) => setReplaceAllOnImport(e.target.checked)}
+                                className="accent-cyan-400"
+                              />
+                              <span>Substituir equipamentos anteriores ao guardar</span>
+                            </label>
+                          )}
+
                           <div className="flex flex-wrap items-center gap-2 pt-1">
                             <input
                               type="text"
@@ -486,7 +546,12 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                                 setImportingIdx(idx);
                                 setScanFeedback(null);
                                 try {
-                                  await onImportScanned(cand, scanNames[idx] ?? cand.suggestedName);
+                                  await onImportScanned(
+                                    cand,
+                                    scanNames[idx] ?? cand.suggestedName,
+                                    undefined,
+                                    replaceAllOnImport
+                                  );
                                   setScanFeedback(
                                     `Guardada na Biblioteca Gerida: ${scanNames[idx] ?? cand.suggestedName} (#${cand.fingerprint})`
                                   );

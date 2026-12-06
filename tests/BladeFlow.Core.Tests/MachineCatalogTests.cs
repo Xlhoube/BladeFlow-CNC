@@ -457,4 +457,107 @@ public class MachineCatalogTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TpsParametersParserDetectsX9MultiAreaRouterVacuumZones()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowX9Vac_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string ini = """
+                [UserData]
+                m_iMachineType=2
+                m_bIsAirAreaDivisionMode=1
+                m_iFrontAreaNum=0
+                m_iBackAreaNum=0
+                [Axis0]
+                m_dSize=1200
+                [Axis1]
+                m_dSize=1600
+                [PortData]
+                m_iFrontAreaNum=2
+                m_iBackAreaNum=1
+                Port0m_iArea_nPort=0
+                Port1m_iArea_nPort=0
+                Port0m_iMulti_Area_port_router=1
+                Port1m_iMulti_Area_port_router=2
+                Port2m_iMulti_Area_port_router=3
+                Port3m_iMulti_Area_port_router=4
+                Port4m_iMulti_Area_port_router=5
+                Port5m_iMulti_Area_port_router=6
+                Port6m_iMulti_Area_port_router=7
+                Port7m_iMulti_Area_port_router=8
+                Port8m_iMulti_Area_port_router=9
+                Port0m_iMulti_Area_Port_router_status=1
+                Port1m_iMulti_Area_Port_router_status=1
+                Port2m_iMulti_Area_Port_router_status=1
+                Port3m_iMulti_Area_Port_router_status=1
+                Port4m_iMulti_Area_Port_router_status=1
+                Port5m_iMulti_Area_Port_router_status=1
+                Port6m_iMulti_Area_Port_router_status=1
+                Port7m_iMulti_Area_Port_router_status=1
+                Port8m_iMulti_Area_Port_router_status=0
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "EightAxis.ini"), ini);
+
+            var profile = TpsParametersParser.LoadFromDirectory(tempDir);
+
+            Assert.Equal(4, profile.VacuumZonesX);
+            Assert.Equal(2, profile.VacuumZonesY);
+            Assert.Equal(8, profile.Ports.VacuumZonePorts.Count);
+            Assert.True(profile.Features.AirDivision);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TpsParametersParserDetectsCzAsymmetricFrontBackVacuumZones()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowCzVac_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string ini = """
+                [UserData]
+                m_iMachineType=4
+                m_bNewCard4Router=1
+                [Axis0]
+                m_dSize=2500
+                [Axis1]
+                m_dSize=1300
+                [PortData]
+                m_iFrontAreaNum=4
+                m_iBackAreaNum=2
+                Port0m_iArea_nPort=8
+                Port1m_iArea_nPort=9
+                Port2m_iArea_nPort=10
+                Port3m_iArea_nPort=11
+                Port4m_iArea_nPort=12
+                Port5m_iArea_nPort=13
+                Port0m_bArea_nPort_status=1
+                Port1m_bArea_nPort_status=1
+                Port2m_bArea_nPort_status=1
+                Port3m_bArea_nPort_status=1
+                Port4m_bArea_nPort_status=1
+                Port5m_bArea_nPort_status=1
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "EightAxis.ini"), ini);
+
+            var profile = TpsParametersParser.LoadFromDirectory(tempDir);
+
+            Assert.Equal(3, profile.VacuumZonesX);
+            Assert.Equal(2, profile.VacuumZonesY);
+            Assert.Equal(6, profile.Ports.VacuumZonePorts.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

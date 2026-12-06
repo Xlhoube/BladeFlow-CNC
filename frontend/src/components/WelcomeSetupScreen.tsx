@@ -67,7 +67,7 @@ export const WelcomeSetupScreen: React.FC<WelcomeSetupScreenProps> = ({
         setScanNames(names);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao analisar arquivo ZIP.');
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao analisar ficheiro ZIP.');
     } finally {
       setScanBusy(false);
     }

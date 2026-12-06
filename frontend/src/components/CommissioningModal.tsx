@@ -53,6 +53,7 @@ interface CommissioningModalProps {
   onStopMotion: () => Promise<void>;
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<void>;
   onMeasureHeight: () => Promise<void>;
+  onSaveAkiPosition: (akiX: number, akiY: number) => Promise<void>;
   onToggleVacuumMaster: (enabled: boolean) => Promise<void>;
   onToggleVacuumZone: (zoneIndex: number, enabled: boolean) => Promise<void>;
   onToggleBlowback: (enabled: boolean) => Promise<void>;
@@ -114,6 +115,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   onStopMotion,
   onHomeAxes,
   onMeasureHeight,
+  onSaveAkiPosition,
   onToggleVacuumMaster,
   onToggleVacuumZone,
   onToggleBlowback,
@@ -144,20 +146,48 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   // Step 4 output test tracking
   const [testedOutputs, setTestedOutputs] = useState<string[]>([]);
 
-  // Step 5 jog tracking
+  // Step 5 jog tracking (every direction must pass individually)
+  type JogDirKey = 'X-' | 'X+' | 'Y-' | 'Y+' | 'Z-' | 'Z+';
+  const EMPTY_JOG_DIRS: Record<JogDirKey, boolean> = {
+    'X-': false,
+    'X+': false,
+    'Y-': false,
+    'Y+': false,
+    'Z-': false,
+    'Z+': false,
+  };
   const [jogStepMm, setJogStepMm] = useState<1 | 5 | 10>(5);
-  const [movedAxes, setMovedAxes] = useState<{ X: boolean; Y: boolean; Z: boolean }>({
-    X: false,
-    Y: false,
-    Z: false,
-  });
+  const [testedJogDirs, setTestedJogDirs] = useState<Record<JogDirKey, boolean>>(EMPTY_JOG_DIRS);
 
-  // Step 6 AKI tested flag
+  // Step 6 AKI position & tested flag
   const [akiTested, setAkiTested] = useState(false);
+  const [akiXInput, setAkiXInput] = useState<string>(() => (profile.autoToolHeightX ?? 0).toFixed(1));
+  const [akiYInput, setAkiYInput] = useState<string>(() => (profile.autoToolHeightY ?? 0).toFixed(1));
+  const [akiJogStepMm, setAkiJogStepMm] = useState<1 | 10 | 50>(10);
+  const [akiSaving, setAkiSaving] = useState(false);
+  const [akiSavedMsg, setAkiSavedMsg] = useState<string | null>(null);
   const [busyProdReady, setBusyProdReady] = useState(false);
   const [busyBypassAll, setBusyBypassAll] = useState(false);
 
   const prevStepStatusRef = useRef<Record<string, CommissioningStepStatus>>({});
+
+  useEffect(() => {
+    setTestedJogDirs({
+      'X-': false,
+      'X+': false,
+      'Y-': false,
+      'Y+': false,
+      'Z-': false,
+      'Z+': false,
+    });
+    setAkiTested(false);
+    setAkiSavedMsg(null);
+  }, [snapshot.profileId]);
+
+  useEffect(() => {
+    setAkiXInput((profile.autoToolHeightX ?? 0).toFixed(1));
+    setAkiYInput((profile.autoToolHeightY ?? 0).toFixed(1));
+  }, [profile.id, profile.autoToolHeightX, profile.autoToolHeightY]);
 
   useEffect(() => {
     const next: Record<string, string> = {};
@@ -250,8 +280,16 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
     setCollisionSeenActive(false);
     setCollisionReleased(false);
     setTestedOutputs([]);
-    setMovedAxes({ X: false, Y: false, Z: false });
+    setTestedJogDirs({
+      'X-': false,
+      'X+': false,
+      'Y-': false,
+      'Y+': false,
+      'Z-': false,
+      'Z+': false,
+    });
     setAkiTested(false);
+    setAkiSavedMsg(null);
     setActiveStepIdx(0);
     await onReset();
   };
@@ -543,13 +581,6 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                       {busyProdReady ? 'A guardar...' : 'Marcar Pronta para Produção'}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => void onExportDiagnostics()}
-                    className="px-3 py-1.5 rounded-md bg-[#0e1420] hover:bg-[#1a2234] border border-emerald-500/40 text-emerald-200 text-xs font-semibold transition"
-                  >
-                    Exportar Relatório (.md)
-                  </button>
                 </div>
               </div>
             )}
@@ -964,27 +995,33 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                           </button>
                         </div>
 
-                        <div className="flex flex-wrap gap-1.5">
-                          {Array.from({ length: totalZones }, (_, zIdx) => {
-                            const on = Boolean(state.io.vacuumZonesOn[zIdx]);
-                            return (
-                              <button
-                                key={zIdx}
-                                type="button"
-                                onClick={async () => {
-                                  markOutputTested(`Z${zIdx + 1}`);
-                                  await onToggleVacuumZone(zIdx, !on);
-                                }}
-                                className={`px-2 py-1 rounded border text-[11px] font-mono ${
-                                  on
-                                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                                    : 'bg-[#111827] border-[#263248] text-slate-400'
-                                }`}
-                              >
-                                Z{zIdx + 1}: {on ? 'ON' : 'OFF'}
-                              </button>
-                            );
-                          })}
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-300">
+                            Zonas de Vácuo ({totalZones} {totalZones === 1 ? 'zona' : 'zonas'} · grelha {vacGrid.cols}×{vacGrid.rows})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {Array.from({ length: totalZones }, (_, zIdx) => {
+                              const on = Boolean(state.io.vacuumZonesOn[zIdx]);
+                              return (
+                                <button
+                                  key={zIdx}
+                                  type="button"
+                                  data-testid={`wizard-vacuum-zone-${zIdx + 1}`}
+                                  onClick={async () => {
+                                    markOutputTested(`Z${zIdx + 1}`);
+                                    await onToggleVacuumZone(zIdx, !on);
+                                  }}
+                                  className={`px-2 py-1 rounded border text-[11px] font-mono ${
+                                    on
+                                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                                      : 'bg-[#111827] border-[#263248] text-slate-400'
+                                  }`}
+                                >
+                                  Z{zIdx + 1}: {on ? 'ON' : 'OFF'}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
                         <BitStrip title="Saídas Digitais (DO 1..16)" mask={state.io.rawDoMask} color="emerald" />
@@ -1019,114 +1056,159 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                       </div>
                     )}
 
-                    {currentStep.id === 'servos_jog_10' && (
-                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            data-testid="wizard-run-servos_jog_10"
-                            disabled={runningStepId === 'servos_jog_10'}
-                            onClick={() => void execRunStep('servos_jog_10')}
-                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
-                          >
-                            <Play size={14} />
-                            <span>1. Activar Servos c/ Limite 10%</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await onStopMotion();
-                              await onSetServo(false);
-                            }}
-                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition"
-                          >
-                            <Square size={14} />
-                            <span>PARAR / DESLIGAR SERVOS</span>
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="text-slate-400">Passo de Jog:</span>
-                          {([1, 5, 10] as const).map((mm) => (
+                    {currentStep.id === 'servos_jog_10' && (() => {
+                      const servosArmed = state.servoEnabled && !state.monitorOnly;
+                      const allJogDirsTested = (Object.values(testedJogDirs) as boolean[]).every(Boolean);
+                      const handleTestJog = async (axis: 'X' | 'Y' | 'Z', sign: -1 | 1) => {
+                        const dirKey = `${axis}${sign > 0 ? '+' : '-'}` as JogDirKey;
+                        setStepError(null);
+                        try {
+                          await onJog(axis, sign * jogStepMm, 15);
+                          setTestedJogDirs((prev) => ({ ...prev, [dirKey]: true }));
+                        } catch (err) {
+                          setStepError(err instanceof Error ? err.message : `Falha ao mover ${dirKey}.`);
+                        }
+                      };
+                      return (
+                        <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <button
-                              key={mm}
                               type="button"
-                              onClick={() => setJogStepMm(mm)}
-                              className={`px-2.5 py-1 rounded border font-mono ${
-                                jogStepMm === mm
-                                  ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200 font-bold'
-                                  : 'bg-[#161f30] border-[#2d3b55] text-slate-300'
+                              data-testid="wizard-run-servos_jog_10"
+                              disabled={runningStepId === 'servos_jog_10'}
+                              onClick={() => void execRunStep('servos_jog_10')}
+                              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition border ${
+                                servosArmed
+                                  ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200'
+                                  : 'bg-cyan-600 hover:bg-cyan-500 border-transparent text-white'
                               }`}
                             >
-                              {mm} mm
+                              {servosArmed ? <CheckCircle2 size={14} /> : <Play size={14} />}
+                              <span>{servosArmed ? '✓ Servos Activos (10%)' : '1. Activar Servos c/ Limite 10%'}</span>
                             </button>
-                          ))}
-                        </div>
 
-                        <div className="grid grid-cols-3 gap-2 max-w-md">
-                          {(['X', 'Y', 'Z'] as const).map((axis) => (
-                            <div key={axis} className="bg-[#161f30] border border-[#2d3b55] rounded p-2 space-y-1.5">
-                              <div className="flex items-center justify-between text-[11px] font-bold">
-                                <span className="text-slate-200">Eixo {axis}</span>
-                                <span className={movedAxes[axis] ? 'text-emerald-400' : 'text-slate-500'}>
-                                  {movedAxes[axis] ? 'Movido ✓' : '—'}
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-1">
-                                <button
-                                  type="button"
-                                  disabled={!state.servoEnabled || state.monitorOnly}
-                                  onClick={async () => {
-                                    await onJog(axis, -jogStepMm, 15);
-                                    setMovedAxes((prev) => ({ ...prev, [axis]: true }));
-                                  }}
-                                  className="py-1 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] text-xs font-mono text-slate-100"
-                                >
-                                  {axis}-
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={!state.servoEnabled || state.monitorOnly}
-                                  onClick={async () => {
-                                    await onJog(axis, jogStepMm, 15);
-                                    setMovedAxes((prev) => ({ ...prev, [axis]: true }));
-                                  }}
-                                  className="py-1 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] text-xs font-mono text-slate-100"
-                                >
-                                  {axis}+
-                                </button>
-                              </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onStopMotion();
+                                await onSetServo(false);
+                              }}
+                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition"
+                            >
+                              <Square size={14} />
+                              <span>PARAR / DESLIGAR SERVOS</span>
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="text-slate-400">Passo de Jog:</span>
+                            {([1, 5, 10] as const).map((mm) => (
+                              <button
+                                key={mm}
+                                type="button"
+                                onClick={() => setJogStepMm(mm)}
+                                className={`px-2.5 py-1 rounded border font-mono ${
+                                  jogStepMm === mm
+                                    ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200 font-bold'
+                                    : 'bg-[#161f30] border-[#2d3b55] text-slate-300'
+                                }`}
+                              >
+                                {mm} mm
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 max-w-md">
+                            {(['X', 'Y', 'Z'] as const).map((axis) => {
+                              const negKey = `${axis}-` as JogDirKey;
+                              const posKey = `${axis}+` as JogDirKey;
+                              const negOk = testedJogDirs[negKey];
+                              const posOk = testedJogDirs[posKey];
+                              const axisDoneCount = (negOk ? 1 : 0) + (posOk ? 1 : 0);
+                              return (
+                                <div key={axis} className="bg-[#161f30] border border-[#2d3b55] rounded p-2 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px] font-bold">
+                                    <span className="text-slate-200">Eixo {axis}</span>
+                                    <span
+                                      className={
+                                        axisDoneCount === 2
+                                          ? 'text-emerald-400'
+                                          : axisDoneCount === 1
+                                            ? 'text-amber-300'
+                                            : 'text-slate-500'
+                                      }
+                                    >
+                                      {axisDoneCount === 2 ? 'OK ✓' : `${axisDoneCount}/2`}
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1">
+                                    <button
+                                      type="button"
+                                      data-testid={`wizard-jog-${negKey}`}
+                                      disabled={!servosArmed}
+                                      onClick={() => void handleTestJog(axis, -1)}
+                                      className={`py-1 rounded disabled:opacity-40 border text-xs font-mono transition ${
+                                        negOk
+                                          ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200 font-bold'
+                                          : 'bg-[#0b0f17] hover:bg-cyan-500/20 border-[#2d3b55] text-slate-100'
+                                      }`}
+                                    >
+                                      {negOk ? `${negKey} ✓` : negKey}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid={`wizard-jog-${posKey}`}
+                                      disabled={!servosArmed}
+                                      onClick={() => void handleTestJog(axis, 1)}
+                                      className={`py-1 rounded disabled:opacity-40 border text-xs font-mono transition ${
+                                        posOk
+                                          ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200 font-bold'
+                                          : 'bg-[#0b0f17] hover:bg-cyan-500/20 border-[#2d3b55] text-slate-100'
+                                      }`}
+                                    >
+                                      {posOk ? `${posKey} ✓` : posKey}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {!allJogDirsTested && (
+                            <div className="text-[11px] text-amber-300">
+                              Testa todos os 6 sentidos (X-, X+, Y-, Y+, Z-, Z+) até ficarem verdes para desbloquear o Passo 6.
                             </div>
-                          ))}
-                        </div>
+                          )}
 
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleMarkStep(
-                                'servos_jog_10',
-                                'Passed',
-                                `Servos 10% e sentido X/Y/Z confirmados (X=${state.x.toFixed(1)}, Y=${state.y.toFixed(1)}, Z=${state.z.toFixed(1)})`
-                              )
-                            }
-                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
-                          >
-                            <CheckCircle2 size={14} />
-                            <span>Confirmar Sentidos e Bloquear Passo 5</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleMarkStep('servos_jog_10', 'Failed', notes['servos_jog_10'] || 'Sentido invertido ou erro nos servos')}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
-                          >
-                            <XCircle size={14} />
-                            <span>Marcar Falha</span>
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              data-testid="wizard-confirm-step5"
+                              disabled={!allJogDirsTested}
+                              onClick={() =>
+                                void handleMarkStep(
+                                  'servos_jog_10',
+                                  'Passed',
+                                  `Servos 10% e 6 sentidos (X-/X+/Y-/Y+/Z-/Z+) validados (X=${state.x.toFixed(1)}, Y=${state.y.toFixed(1)}, Z=${state.z.toFixed(1)})`
+                                )
+                              }
+                              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold transition"
+                            >
+                              <CheckCircle2 size={14} />
+                              <span>Confirmar Sentidos e Bloquear Passo 5</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMarkStep('servos_jog_10', 'Failed', notes['servos_jog_10'] || 'Sentido invertido ou erro nos servos')}
+                              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                            >
+                              <XCircle size={14} />
+                              <span>Marcar Falha</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {currentStep.id === 'homing_aki' && (
                       <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
@@ -1134,21 +1216,30 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                           <button
                             type="button"
                             onClick={() => void onHomeAxes('ALL')}
-                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
+                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition border ${
+                              state.isHomed
+                                ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200'
+                                : 'bg-cyan-600 hover:bg-cyan-500 border-transparent text-white'
+                            }`}
                           >
-                            <Play size={14} />
-                            <span>1. Executar Homing Completo (Z → X/Y → A)</span>
+                            {state.isHomed ? <CheckCircle2 size={14} /> : <Play size={14} />}
+                            <span>{state.isHomed ? '✓ Homing Concluído (Z → X/Y → A)' : '1. Executar Homing Completo (Z → X/Y → A)'}</span>
                           </button>
                           <button
                             type="button"
+                            data-testid="wizard-test-aki"
                             onClick={async () => {
                               await onMeasureHeight();
                               setAkiTested(true);
                             }}
-                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-semibold transition"
+                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition ${
+                              akiTested
+                                ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200 font-bold'
+                                : 'bg-[#161f30] hover:bg-[#243049] border-[#2d3b55] text-slate-100'
+                            }`}
                           >
-                            <Ruler size={14} className="text-amber-400" />
-                            <span>2. Testar Sensor AKI</span>
+                            <Ruler size={14} className={akiTested ? 'text-emerald-300' : 'text-amber-400'} />
+                            <span>{akiTested ? '✓ Sensor AKI Testado' : '2. Testar Sensor AKI'}</span>
                           </button>
                           <button
                             type="button"
@@ -1158,6 +1249,160 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                             <Square size={13} />
                             <span>Parar</span>
                           </button>
+                        </div>
+
+                        {/* Ajuste inline das coordenadas do Sensor AKI */}
+                        <div className="bg-[#111827] border border-[#263248] rounded-lg p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-amber-300">
+                              Posição do Sensor AKI na Mesa
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400">
+                              Posição actual: X {state.x.toFixed(1)} · Y {state.y.toFixed(1)} mm
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            O sensor AKI nem sempre coincide com as coordenadas de fábrica. Move a cabeça até ficar centrada sobre o apalpador AKI e guarda a posição antes de testar.
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="flex items-center gap-1.5 text-xs text-slate-300">
+                              <span>AKI X (mm):</span>
+                              <input
+                                type="number"
+                                step="0.5"
+                                data-testid="wizard-aki-x"
+                                value={akiXInput}
+                                onChange={(e) => {
+                                  setAkiXInput(e.target.value);
+                                  setAkiSavedMsg(null);
+                                }}
+                                className="w-24 px-2 py-1 rounded bg-[#0b0f17] border border-[#2d3b55] font-mono text-xs text-slate-100"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1.5 text-xs text-slate-300">
+                              <span>AKI Y (mm):</span>
+                              <input
+                                type="number"
+                                step="0.5"
+                                data-testid="wizard-aki-y"
+                                value={akiYInput}
+                                onChange={(e) => {
+                                  setAkiYInput(e.target.value);
+                                  setAkiSavedMsg(null);
+                                }}
+                                className="w-24 px-2 py-1 rounded bg-[#0b0f17] border border-[#2d3b55] font-mono text-xs text-slate-100"
+                              />
+                            </label>
+
+                            <div className="flex items-center gap-1 text-[11px]">
+                              <span className="text-slate-400 mr-1">Passo:</span>
+                              {([1, 10, 50] as const).map((mm) => (
+                                <button
+                                  key={mm}
+                                  type="button"
+                                  onClick={() => setAkiJogStepMm(mm)}
+                                  className={`px-2 py-0.5 rounded border font-mono ${
+                                    akiJogStepMm === mm
+                                      ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200 font-bold'
+                                      : 'bg-[#0b0f17] border-[#263248] text-slate-400'
+                                  }`}
+                                >
+                                  {mm}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                disabled={!state.servoEnabled || state.monitorOnly}
+                                onClick={() => void onJog('X', -akiJogStepMm, 25)}
+                                className="ml-1 px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                              >
+                                X-
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!state.servoEnabled || state.monitorOnly}
+                                onClick={() => void onJog('X', akiJogStepMm, 25)}
+                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                              >
+                                X+
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!state.servoEnabled || state.monitorOnly}
+                                onClick={() => void onJog('Y', -akiJogStepMm, 25)}
+                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                              >
+                                Y-
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!state.servoEnabled || state.monitorOnly}
+                                onClick={() => void onJog('Y', akiJogStepMm, 25)}
+                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                              >
+                                Y+
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="wizard-aki-capture"
+                              disabled={akiSaving}
+                              onClick={async () => {
+                                setAkiSaving(true);
+                                setAkiSavedMsg(null);
+                                try {
+                                  const cx = Number(state.x.toFixed(2));
+                                  const cy = Number(state.y.toFixed(2));
+                                  await onSaveAkiPosition(cx, cy);
+                                  setAkiXInput(cx.toFixed(1));
+                                  setAkiYInput(cy.toFixed(1));
+                                  setAkiSavedMsg(`Posição capturada e guardada (${cx.toFixed(1)}, ${cy.toFixed(1)} mm) ✓`);
+                                } catch (err) {
+                                  setStepError(err instanceof Error ? err.message : 'Falha ao guardar posição AKI.');
+                                } finally {
+                                  setAkiSaving(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded bg-amber-600/25 hover:bg-amber-600/40 border border-amber-400/60 text-amber-200 text-xs font-semibold transition"
+                            >
+                              Capturar Posição Actual (X, Y)
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="wizard-aki-save"
+                              disabled={akiSaving}
+                              onClick={async () => {
+                                const nx = parseFloat(akiXInput);
+                                const ny = parseFloat(akiYInput);
+                                if (Number.isNaN(nx) || Number.isNaN(ny)) {
+                                  setStepError('Coordenadas AKI inválidas.');
+                                  return;
+                                }
+                                setAkiSaving(true);
+                                setAkiSavedMsg(null);
+                                try {
+                                  await onSaveAkiPosition(nx, ny);
+                                  setAkiSavedMsg(`Coordenadas AKI guardadas (${nx.toFixed(1)}, ${ny.toFixed(1)} mm) ✓`);
+                                } catch (err) {
+                                  setStepError(err instanceof Error ? err.message : 'Falha ao guardar coordenadas AKI.');
+                                } finally {
+                                  setAkiSaving(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded bg-[#161f30] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs font-semibold transition"
+                            >
+                              Guardar Coordenadas AKI
+                            </button>
+                            {akiSavedMsg && (
+                              <span data-testid="wizard-aki-saved" className="text-[11px] font-semibold text-emerald-400">
+                                {akiSavedMsg}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="text-xs font-mono text-slate-300 bg-[#0b0f17] border border-[#263248] rounded p-2.5">

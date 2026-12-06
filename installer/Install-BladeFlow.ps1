@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  Instalador BladeFlow CNC v0.7.25 (Windows 64-bit)' -ForegroundColor Cyan
+Write-Host '  Instalador BladeFlow CNC v0.7.26 (Windows 64-bit)' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ''
 

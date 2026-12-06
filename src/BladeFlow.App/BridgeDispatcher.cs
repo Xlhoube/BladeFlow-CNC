@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.25";
+    public const string AppVersion = "0.7.26";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -293,14 +293,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private VectorDocument LoadInitialDocument()
     {
-        string? samplesRoot = LocateSamplesRoot(AppContext.BaseDirectory);
-        if (samplesRoot != null)
-        {
-            string demo = Path.Combine(samplesRoot, "demo_packaging.dxf");
-            if (File.Exists(demo))
-                return FileImporterRegistry.ImportFile(demo);
-        }
-        return new VectorDocument { FileName = "vazio.dxf", Format = "DXF" };
+        return new VectorDocument { FileName = "Sem ficheiro", Format = string.Empty };
     }
 
     private static string? LocateSamplesRoot(string startDir)
@@ -359,6 +352,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "profile.configureCustom" => await ConfigureCustomProfileAsync(p),
                 "profile.loadDemo" => await LoadDemoProfileAsync(p),
                 "profile.delete" => await DeleteProfileAsync(GetStr(p, "profileId")),
+                "profile.clearAll" => await ClearAllProfilesAsync(),
                 "profile.setProductionReady" => SetProductionReady(p),
                 "profile.setOrigin" => SetProfileOrigin(p),
                 "profile.setVacuumZones" => SetProfileVacuumZones(p),
@@ -591,6 +585,64 @@ public sealed class BridgeDispatcher : IDisposable
             profiles = _profiles.Select(MapProfileDto).ToList(),
             activeProfile = _profiles.Count > 0 ? MapProfileDto(_activeProfile) : (object?)null,
             productionReady = _profiles.Count > 0 && IsProfileProductionReady(_activeProfile.Id),
+            document = _document,
+            plan = _plan,
+            state = _controller.GetState()
+        };
+    }
+
+    private async Task<object> ClearAllProfilesAsync()
+    {
+        if (!_adminUnlocked)
+            throw new InvalidOperationException("Acesso técnico necessário para limpar a biblioteca.");
+
+        string managedRoot = _settingsStore.GetManagedLibraryRoot();
+        foreach (var prof in _profiles)
+        {
+            if (prof.IsAutoDetected && !string.IsNullOrWhiteSpace(prof.SourceFolderPath))
+            {
+                string norm = Path.GetFullPath(prof.SourceFolderPath.Trim()).TrimEnd('\\', '/');
+                if (!_settings.HiddenAutoDetectedFolders.Any(h =>
+                        string.Equals(h.Trim().TrimEnd('\\', '/'), norm, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _settings.HiddenAutoDetectedFolders.Add(norm);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(prof.SourceFolderPath))
+            {
+                string normSource = Path.GetFullPath(prof.SourceFolderPath.Trim()).TrimEnd('\\', '/');
+                if (IsInsideDirectory(normSource, managedRoot) && Directory.Exists(normSource))
+                {
+                    try { Directory.Delete(normSource, recursive: true); } catch { }
+                }
+            }
+        }
+
+        _profiles.Clear();
+        _settings.ImportedTpsFolders.Clear();
+        _settings.CustomMachinePresets.Clear();
+        _settings.ProfileNamesById.Clear();
+        _settings.ProductionApprovedProfiles.Clear();
+        _settings.CommissioningByProfile.Clear();
+        _settings.OriginOverridesByProfile.Clear();
+        _settings.CutterOverridesByProfile.Clear();
+        _settings.ToolColorsByProfile.Clear();
+        _settings.VacuumGridOverridesByProfile.Clear();
+        _settings.SystemOverridesByProfile.Clear();
+        _settings.ActiveProfileId = null;
+
+        _activeProfile = CreateStandbyPlaceholderProfile();
+        SaveSettings();
+        await _controller.ConnectAsync(_activeProfile);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, false);
+        AppendLog("Biblioteca de máquinas limpa: todos os equipamentos foram removidos.");
+
+        return new
+        {
+            profiles = Array.Empty<object>(),
+            activeProfile = (object?)null,
+            productionReady = false,
             document = _document,
             plan = _plan,
             state = _controller.GetState()
@@ -1123,8 +1175,57 @@ public sealed class BridgeDispatcher : IDisposable
                 ConveyorAdvanceMm = 0
             }.Normalize();
             _jobOptions = dryOpts;
-            _plan = ToolpathPlanner.Generate(_document, _activeProfile, dryOpts.ApplyHeightMap);
-            _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, dryOpts, CancellationToken.None));
+
+            VectorDocument docForTest = _document;
+            bool usingTempTestSquare = false;
+            if (_document.Layers.Count == 0 || ToolpathPlanner.Generate(_document, _activeProfile, dryOpts.ApplyHeightMap).SegmentCount == 0)
+            {
+                usingTempTestSquare = true;
+                double w = Math.Max(20.0, Math.Min(100.0, _activeProfile.TableWidthMm * 0.4));
+                double h = Math.Max(20.0, Math.Min(100.0, _activeProfile.TableHeightMm * 0.4));
+                double ox = Math.Min(Math.Max(20.0, _activeProfile.TableWidthMm * 0.1), Math.Max(0.0, _activeProfile.TableWidthMm - w));
+                double oy = Math.Min(Math.Max(20.0, _activeProfile.TableHeightMm * 0.1), Math.Max(0.0, _activeProfile.TableHeightMm - h));
+                docForTest = new VectorDocument
+                {
+                    FileName = "Teste_CorteNoAr.tmp",
+                    Format = "TMP",
+                    Layers = new List<VectorLayer>
+                    {
+                        new()
+                        {
+                            Name = "Teste Corte no Ar",
+                            ColorHex = "#38bdf8",
+                            Operation = CutOperationType.OscillatingKnife,
+                            HeadIndex = 0,
+                            SpeedMmPerSec = 30.0,
+                            DepthMm = 1.0,
+                            SafetyHeightMm = 10.0,
+                            Visible = true,
+                            Paths = new List<VectorPath>
+                            {
+                                new()
+                                {
+                                    IsClosed = true,
+                                    Points = new List<Point2D>
+                                    {
+                                        new(ox, oy),
+                                        new(ox + w, oy),
+                                        new(ox + w, oy + h),
+                                        new(ox, oy + h),
+                                        new(ox, oy)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+
+            var testPlan = ToolpathPlanner.Generate(docForTest, _activeProfile, dryOpts.ApplyHeightMap);
+            if (!usingTempTestSquare)
+                _plan = testPlan;
+
+            _ = Task.Run(() => _controller.ExecutePlanAsync(testPlan, dryOpts, CancellationToken.None));
             AppendLog("Assistente Passo 7: teste em Corte no Ar (+10 mm) iniciado.");
 
             return new
@@ -1132,12 +1233,14 @@ public sealed class BridgeDispatcher : IDisposable
                 stepId = "dry_run_air",
                 passed = false,
                 status = CommissioningStepStatus.Pending,
-                message = "Corte no Ar iniciado (+10 mm acima do material). Observa o percurso e valida no fim.",
+                message = usingTempTestSquare
+                    ? "Corte no Ar iniciado com quadrado de teste (100×100 mm, +10 mm). Observa o percurso e valida no fim."
+                    : "Corte no Ar iniciado (+10 mm acima do material). Observa o percurso e valida no fim.",
                 checks = new List<string>
                 {
                     "Dry-Run (+10 mm) activo",
                     "Fresa desligada",
-                    $"Segmentos planeados: {_plan.SegmentCount}"
+                    $"Segmentos planeados: {testPlan.SegmentCount}"
                 },
                 snapshot = BuildCommissioningSnapshot(),
                 state = _controller.GetState(),
@@ -1152,15 +1255,53 @@ public sealed class BridgeDispatcher : IDisposable
                 if (!_camera.IsHardware)
                     await SwitchCameraModeAsync(hardware: true);
 
+                bool usingTempMarksDoc = _originalDocument.RegistrationMarks.Count < 2;
+                VectorDocument docForCcd = _originalDocument;
+                if (usingTempMarksDoc)
+                {
+                    double w = Math.Max(40.0, Math.Min(200.0, _activeProfile.TableWidthMm * 0.5));
+                    double h = Math.Max(40.0, Math.Min(200.0, _activeProfile.TableHeightMm * 0.5));
+                    double ox = Math.Min(Math.Max(20.0, _activeProfile.TableWidthMm * 0.1), Math.Max(0.0, _activeProfile.TableWidthMm - w));
+                    double oy = Math.Min(Math.Max(20.0, _activeProfile.TableHeightMm * 0.1), Math.Max(0.0, _activeProfile.TableHeightMm - h));
+                    docForCcd = new VectorDocument
+                    {
+                        FileName = "Teste_CCD.tmp",
+                        Format = "TMP",
+                        Layers = new List<VectorLayer>
+                        {
+                            new()
+                            {
+                                Name = "Teste CCD",
+                                Paths = new List<VectorPath>
+                                {
+                                    new()
+                                    {
+                                        IsClosed = true,
+                                        Points = new List<Point2D>
+                                        {
+                                            new(ox, oy),
+                                            new(ox + w, oy),
+                                            new(ox + w, oy + h),
+                                            new(ox, oy + h),
+                                            new(ox, oy)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    RegistrationScanCoordinator.EnsureFourCornerMarks(docForCcd);
+                }
+
                 var (res, aligned) = await RegistrationScanCoordinator.ScanAndAlignAsync(
-                    _originalDocument,
+                    docForCcd,
                     _activeProfile,
                     _controller,
                     _camera,
                     CancellationToken.None);
 
                 _lastAlignment = res;
-                if (aligned != null)
+                if (!usingTempMarksDoc && aligned != null)
                 {
                     _document = aligned;
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
@@ -1801,7 +1942,7 @@ public sealed class BridgeDispatcher : IDisposable
                 using var dlg = new OpenFileDialog
                 {
                     Title = "Seleccionar ficheiro ZIP com parâmetros TPS",
-                    Filter = "Arquivos ZIP (*.zip)|*.zip|Todos (*.*)|*.*",
+                    Filter = "Ficheiros ZIP (*.zip)|*.zip|Todos (*.*)|*.*",
                     CheckFileExists = true
                 };
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
@@ -1840,9 +1981,11 @@ public sealed class BridgeDispatcher : IDisposable
 
         string customName = GetStr(p, "customName");
         string replaceProfileId = GetStr(p, "replaceProfileId");
+        bool replaceAllPrevious = GetBool(p, "replaceAllPrevious");
 
         string managedRoot = _settingsStore.GetManagedLibraryRoot();
         string managedDir = TpsPackageScanner.ImportCandidateToManagedLibrary(candidate, managedRoot);
+        string normNewManaged = Path.GetFullPath(managedDir.Trim()).TrimEnd('\\', '/');
 
         var loaded = TpsParametersParser.LoadFromDirectory(managedDir);
         loaded.Id = BuildStableFolderId(managedDir);
@@ -1860,7 +2003,40 @@ public sealed class BridgeDispatcher : IDisposable
             _settings.ProfileNamesById[loaded.Id] = loaded.Name;
         }
 
-        if (!string.IsNullOrWhiteSpace(replaceProfileId) &&
+        if (replaceAllPrevious)
+        {
+            foreach (var oldProf in _profiles.ToList())
+            {
+                if (string.Equals(oldProf.Id, loaded.Id, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (oldProf.IsAutoDetected && !string.IsNullOrWhiteSpace(oldProf.SourceFolderPath))
+                {
+                    string hNorm = Path.GetFullPath(oldProf.SourceFolderPath.Trim()).TrimEnd('\\', '/');
+                    if (!_settings.HiddenAutoDetectedFolders.Any(h =>
+                            string.Equals(h.Trim().TrimEnd('\\', '/'), hNorm, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _settings.HiddenAutoDetectedFolders.Add(hNorm);
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(oldProf.SourceFolderPath))
+                {
+                    string oldNorm = Path.GetFullPath(oldProf.SourceFolderPath.Trim()).TrimEnd('\\', '/');
+                    if (!string.Equals(oldNorm, normNewManaged, StringComparison.OrdinalIgnoreCase) &&
+                        IsInsideDirectory(oldNorm, managedRoot) &&
+                        Directory.Exists(oldNorm))
+                    {
+                        try { Directory.Delete(oldNorm, recursive: true); } catch { }
+                    }
+                }
+                _settings.ProfileNamesById.Remove(oldProf.Id);
+                _settings.ProductionApprovedProfiles.RemoveAll(id =>
+                    string.Equals(id, oldProf.Id, StringComparison.OrdinalIgnoreCase));
+            }
+            _profiles.Clear();
+            _settings.ImportedTpsFolders.Clear();
+            _settings.CustomMachinePresets.Clear();
+        }
+        else if (!string.IsNullOrWhiteSpace(replaceProfileId) &&
             !string.Equals(replaceProfileId, loaded.Id, StringComparison.OrdinalIgnoreCase))
         {
             var oldTarget = _profiles.FirstOrDefault(x =>
@@ -2410,7 +2586,8 @@ public sealed class BridgeDispatcher : IDisposable
     private object UpdateSystemParams(JsonElement p)
     {
         bool quickCreasingOnly = GetBool(p, "quickCreasingOnly");
-        if (!quickCreasingOnly && !_adminUnlocked)
+        bool quickAkiOnly = GetBool(p, "quickAkiOnly");
+        if (!quickCreasingOnly && !quickAkiOnly && !_adminUnlocked)
             throw new UnauthorizedAccessException("É necessário desbloquear o Modo Técnico para alterar parâmetros de sistema e I/O.");
 
         EnsureCuttersAndOverrides(_activeProfile);
@@ -2422,6 +2599,11 @@ public sealed class BridgeDispatcher : IDisposable
             string dir = GetStr(p, "corrugationDirection");
             if (!string.IsNullOrWhiteSpace(dir))
                 _activeProfile.CorrugationDirection = string.Equals(dir, "X", StringComparison.OrdinalIgnoreCase) ? "X" : "Y";
+        }
+        else if (quickAkiOnly)
+        {
+            _activeProfile.AutoToolHeightX = GetDouble(p, "autoToolHeightX", _activeProfile.AutoToolHeightX);
+            _activeProfile.AutoToolHeightY = GetDouble(p, "autoToolHeightY", _activeProfile.AutoToolHeightY);
         }
         else
         {
@@ -2479,7 +2661,9 @@ public sealed class BridgeDispatcher : IDisposable
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog(quickCreasingOnly
             ? $"Vinco ajustado: canelado={_activeProfile.CorrugationDirection}, Δ={_activeProfile.CreasingHeightStepMm:0.##} mm."
-            : $"Parâmetros de sistema e I/O guardados ({_activeProfile.Name}).");
+            : quickAkiOnly
+                ? $"Coordenadas AKI actualizadas: X={_activeProfile.AutoToolHeightX:0.0} mm, Y={_activeProfile.AutoToolHeightY:0.0} mm."
+                : $"Parâmetros de sistema e I/O guardados ({_activeProfile.Name}).");
 
         return new
         {

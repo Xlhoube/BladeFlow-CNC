@@ -229,23 +229,51 @@ public static class TpsParametersParser
         for (int z = 0; z < 16; z++)
         {
             int pNum = GetInt(portData, $"Port{z}m_iArea_nPort", 0);
-            if (pNum > 0) ports.VacuumZonePorts.Add(pNum);
+            if (pNum <= 0) continue;
+            if (portData.ContainsKey($"Port{z}m_bArea_nPort_status") &&
+                GetInt(portData, $"Port{z}m_bArea_nPort_status", 1) == 0)
+                continue;
+            ports.VacuumZonePorts.Add(pNum);
         }
+
+        if (ports.VacuumZonePorts.Count == 0)
+        {
+            bool anyRouterStatus = Enumerable.Range(0, 32)
+                .Any(z => GetInt(portData, $"Port{z}m_iMulti_Area_Port_router_status", 0) == 1);
+            for (int z = 0; z < 32; z++)
+            {
+                int pNum = GetInt(portData, $"Port{z}m_iMulti_Area_port_router", 0);
+                if (pNum <= 0) continue;
+                if (anyRouterStatus && GetInt(portData, $"Port{z}m_iMulti_Area_Port_router_status", 0) != 1)
+                    continue;
+                ports.VacuumZonePorts.Add(pNum);
+            }
+        }
+
+        if (ports.VacuumZonePorts.Count == 0)
+        {
+            for (int z = 0; z < 60; z++)
+            {
+                int pNum = GetInt(portData, $"Port{z}m_iMulti_Area_port_New", 0);
+                if (pNum <= 0) continue;
+                if (GetInt(portData, $"Port{z}m_iMulti_Area_Port_New_status", 0) != 1)
+                    continue;
+                ports.VacuumZonePorts.Add(pNum);
+            }
+        }
+
         profile.Ports = ports;
+        profile.Features.AirDivision =
+            GetInt(userData, "m_bIsAirAreaDivisionMode", 0) == 1 ||
+            ports.VacuumZonePorts.Count > 0 ||
+            GetInt(portData, "m_iFrontAreaNum", 0) > 0;
 
         (int vacCols, int vacRows) = TpsMachineCatalog.ComputeDefaultVacuumGrid(tableW, tableH);
         int frontNum = GetInt(portData, "m_iFrontAreaNum", 0);
         int backNum = GetInt(portData, "m_iBackAreaNum", 0);
         if (ports.VacuumZonePorts.Count > 0)
         {
-            if (frontNum > 0 && backNum > 0 && frontNum == backNum && frontNum * 2 == ports.VacuumZonePorts.Count)
-            {
-                (vacCols, vacRows) = TpsMachineCatalog.NormalizeVacuumGrid(frontNum, 2);
-            }
-            else if (frontNum > 0 && backNum == 0 && frontNum == ports.VacuumZonePorts.Count)
-            {
-                (vacCols, vacRows) = TpsMachineCatalog.NormalizeVacuumGrid(frontNum, 1);
-            }
+            (vacCols, vacRows) = ComputeGridFromZoneCount(ports.VacuumZonePorts.Count, frontNum, backNum);
         }
         profile.VacuumZonesX = vacCols;
         profile.VacuumZonesY = vacRows;
@@ -558,6 +586,29 @@ public static class TpsParametersParser
         using var stream = File.OpenRead(filePath);
         byte[] hash = SHA256.HashData(stream);
         return Convert.ToHexString(hash)[..8];
+    }
+
+    private static (int Cols, int Rows) ComputeGridFromZoneCount(int count, int frontNum, int backNum)
+    {
+        if (frontNum > 0 && backNum > 0 && frontNum == backNum && frontNum * 2 == count)
+            return TpsMachineCatalog.NormalizeVacuumGrid(frontNum, 2);
+        if (frontNum > 0 && backNum == 0 && frontNum == count)
+            return TpsMachineCatalog.NormalizeVacuumGrid(frontNum, 1);
+
+        return count switch
+        {
+            1 => (1, 1),
+            2 => (2, 1),
+            3 => (3, 1),
+            4 => (2, 2),
+            6 => (3, 2),
+            8 => (4, 2),
+            9 => (3, 3),
+            12 => (4, 3),
+            16 => (4, 4),
+            _ when count <= 16 && count % 2 == 0 => TpsMachineCatalog.NormalizeVacuumGrid(count / 2, 2),
+            _ => TpsMachineCatalog.NormalizeVacuumGrid(count, 1)
+        };
     }
 
     private static NestingDefaultsConfig ParseNestingDefaults(string path)

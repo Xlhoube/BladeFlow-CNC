@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { bridge, SAMPLE_PACKAGING_DOC } from './bridge/nativeBridge';
+import { bridge } from './bridge/nativeBridge';
 import { resolveKeyboardJog, type KeyboardJogTier } from './constants/jog';
 import { buildLayerToolUpdate, type LayerToolTarget } from './constants/canvasHitTest';
 import { TopBar } from './components/TopBar';
@@ -44,7 +44,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.25');
+  const [appVersion, setAppVersion] = useState<string>('0.7.26');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -56,7 +56,12 @@ export const App: React.FC = () => {
   const [technicianMode, setTechnicianMode] = useState<boolean>(false);
   const [productionReady, setProductionReady] = useState<boolean>(false);
   const [showMachineLibrary, setShowMachineLibrary] = useState<boolean>(false);
-  const [doc, setDoc] = useState<VectorDocument>(SAMPLE_PACKAGING_DOC);
+  const [doc, setDoc] = useState<VectorDocument>({
+    fileName: 'Sem ficheiro',
+    format: '',
+    layers: [],
+    registrationMarks: [],
+  });
   const [plan, setPlan] = useState<CutPlan>({
     segments: [],
     totalCutLengthMm: 0,
@@ -920,7 +925,8 @@ export const App: React.FC = () => {
   const handleImportScannedTps = async (
     candidate: TpsScanCandidateDto,
     customName?: string,
-    replaceProfileId?: string
+    replaceProfileId?: string,
+    replaceAllPrevious?: boolean
   ) => {
     const res = await bridge.invoke<{
       profiles: MachineProfile[];
@@ -933,6 +939,7 @@ export const App: React.FC = () => {
       candidate,
       customName: customName ?? '',
       replaceProfileId: replaceProfileId ?? '',
+      replaceAllPrevious: Boolean(replaceAllPrevious),
     });
     if (res?.activeProfile) {
       setProfiles(res.profiles);
@@ -943,6 +950,46 @@ export const App: React.FC = () => {
       if (res.state) setState(res.state);
       const snap = await refreshCommissioning();
       openMandatoryValidationIfNeeded(snap);
+    }
+  };
+
+  const handleSaveAkiPosition = async (akiX: number, akiY: number) => {
+    const res = await bridge.invoke<{
+      profiles?: MachineProfile[];
+      activeProfile?: MachineProfile;
+      plan?: CutPlan;
+      state?: ControllerState;
+    }>('profile.updateSystemParams', {
+      quickAkiOnly: true,
+      autoToolHeightX: akiX,
+      autoToolHeightY: akiY,
+    });
+    if (res?.profiles) setProfiles(res.profiles);
+    if (res?.activeProfile) setActiveProfile(res.activeProfile);
+    if (res?.plan) setPlan(res.plan);
+    if (res?.state) setState(res.state);
+  };
+
+  const handleClearAllProfiles = async () => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile | null;
+      productionReady: boolean;
+      document?: VectorDocument;
+      plan?: CutPlan;
+      state?: ControllerState;
+    }>('profile.clearAll');
+    if (res) {
+      setProfiles(res.profiles ?? []);
+      setActiveProfile(res.activeProfile ?? null);
+      setProductionReady(Boolean(res.productionReady));
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
+      setShowMachineLibrary(false);
+      setShowCommissioning(false);
+      setShowCalibrationModal(false);
+      setShowSystemParamsModal(false);
     }
   };
 
@@ -1441,6 +1488,7 @@ export const App: React.FC = () => {
           onMeasureHeight={async () => {
             await bridge.invoke('motion.measureHeight');
           }}
+          onSaveAkiPosition={handleSaveAkiPosition}
           onToggleVacuumMaster={async (enabled) => {
             await bridge.invoke('motion.vacuum', { enabled });
           }}
@@ -1482,6 +1530,7 @@ export const App: React.FC = () => {
           onScanTpsZip={handleScanTpsZip}
           onImportScanned={handleImportScannedTps}
           onExportBackupZip={handleExportBackupZip}
+          onClearAllProfiles={handleClearAllProfiles}
           onLoadDemo={handleLoadDemoMachine}
           onSetProductionReady={handleSetProductionReady}
           onLockAdmin={() => void handleLockAdmin()}
