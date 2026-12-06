@@ -29,6 +29,7 @@ import type {
   MachineProfile,
 } from '../types/cnc';
 import { resolveProfileVacuumGrid } from '../constants/vacuum';
+import { getToolLabel, toolSupportsAki } from '../constants/tools';
 
 interface CommissioningModalProps {
   snapshot: CommissioningSnapshotDto;
@@ -52,7 +53,7 @@ interface CommissioningModalProps {
   onJog: (axis: string, deltaMm: number, speedMmPerSec?: number) => Promise<void>;
   onStopMotion: () => Promise<void>;
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<void>;
-  onMeasureHeight: () => Promise<void>;
+  onMeasureHeight: (headIndex: number) => Promise<void>;
   onSaveAkiPosition: (akiX: number, akiY: number) => Promise<void>;
   onToggleVacuumMaster: (enabled: boolean) => Promise<void>;
   onToggleVacuumZone: (zoneIndex: number, enabled: boolean) => Promise<void>;
@@ -160,7 +161,19 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   const [testedJogDirs, setTestedJogDirs] = useState<Record<JogDirKey, boolean>>(EMPTY_JOG_DIRS);
 
   // Step 6 AKI position & tested flag
+  const akiCompatibleHeads = useMemo(
+    () =>
+      [0, 1, 2]
+        .map((idx) => profile.cutters.find((c) => c.index === idx))
+        .filter((c): c is NonNullable<typeof c> => Boolean(c && toolSupportsAki(c.currentTool))),
+    [profile.cutters]
+  );
+  const [akiHeadIdx, setAkiHeadIdx] = useState<number>(() => akiCompatibleHeads[0]?.index ?? -1);
   const [akiTested, setAkiTested] = useState(false);
+
+  useEffect(() => {
+    setAkiHeadIdx(akiCompatibleHeads[0]?.index ?? -1);
+  }, [profile.id, akiCompatibleHeads]);
   const [akiXInput, setAkiXInput] = useState<string>(() => (profile.autoToolHeightX ?? 0).toFixed(1));
   const [akiYInput, setAkiYInput] = useState<string>(() => (profile.autoToolHeightY ?? 0).toFixed(1));
   const [akiJogStepMm, setAkiJogStepMm] = useState<1 | 10 | 50>(10);
@@ -1227,21 +1240,52 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                             {state.isHomed ? <CheckCircle2 size={14} /> : <Play size={14} />}
                             <span>{state.isHomed ? '✓ Homing Concluído (Z → X/Y → A)' : '1. Executar Homing Completo (Z → X/Y → A)'}</span>
                           </button>
+                          {akiCompatibleHeads.length > 1 && (
+                            <select
+                              value={akiHeadIdx}
+                              onChange={(e) => setAkiHeadIdx(Number(e.target.value))}
+                              className="bg-[#161f30] border border-[#2d3b55] rounded-lg px-2.5 py-2 text-xs text-slate-100"
+                              title="Cabeça compatível com o sensor AKI (EOT, POT ou Drag Knife)"
+                            >
+                              {akiCompatibleHeads.map((c) => (
+                                <option key={c.index} value={c.index}>
+                                  T{c.index + 1} · {getToolLabel(c.currentTool)}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <button
                             type="button"
                             data-testid="wizard-test-aki"
+                            disabled={akiHeadIdx < 0}
                             onClick={async () => {
-                              await onMeasureHeight();
-                              setAkiTested(true);
+                              setStepError(null);
+                              try {
+                                await onMeasureHeight(akiHeadIdx);
+                                setAkiTested(true);
+                              } catch (err) {
+                                setStepError(err instanceof Error ? err.message : 'Falha ao testar sensor AKI.');
+                              }
                             }}
-                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition ${
+                            title={
+                              akiHeadIdx < 0
+                                ? 'Sonda AKI apenas disponível para EOT, POT e Drag Knife'
+                                : `Testar sensor AKI com T${akiHeadIdx + 1}`
+                            }
+                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition disabled:opacity-45 disabled:cursor-not-allowed ${
                               akiTested
                                 ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200 font-bold'
                                 : 'bg-[#161f30] hover:bg-[#243049] border-[#2d3b55] text-slate-100'
                             }`}
                           >
                             <Ruler size={14} className={akiTested ? 'text-emerald-300' : 'text-amber-400'} />
-                            <span>{akiTested ? '✓ Sensor AKI Testado' : '2. Testar Sensor AKI'}</span>
+                            <span>
+                              {akiTested
+                                ? '✓ Sensor AKI Testado'
+                                : akiHeadIdx >= 0
+                                  ? `2. Testar Sensor AKI (T${akiHeadIdx + 1})`
+                                  : '2. Sensor AKI Indisponível'}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -1252,6 +1296,12 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                             <span>Parar</span>
                           </button>
                         </div>
+
+                        {akiCompatibleHeads.length === 0 && (
+                          <div className="bg-amber-950/35 border border-amber-500/40 rounded-md px-3 py-2 text-[11px] text-amber-200">
+                            Nenhuma cabeça montada (T1–T3) tem <b>EOT</b>, <b>POT</b> ou <b>Drag Knife</b> — o sensor AKI apenas funciona nessas ferramentas.
+                          </div>
+                        )}
 
                         {/* Ajuste inline das coordenadas do Sensor AKI */}
                         <div className="bg-[#111827] border border-[#263248] rounded-lg p-3 space-y-2.5">

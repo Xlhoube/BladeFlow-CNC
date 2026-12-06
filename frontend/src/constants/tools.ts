@@ -18,7 +18,7 @@ export const TPS_TOOLS: TpsToolDef[] = [
   { code: 3, label: 'Marcador / Caneta 2', shortLabel: 'Marcador / Caneta 2', operation: 'Pen', defaultColorHex: '#EC4899' },
   { code: 4, label: 'Meio Corte (Half Cut)', shortLabel: 'Meio Corte', operation: 'KissCut', defaultColorHex: '#A855F7' },
   { code: 5, label: 'Furador (Punch)', shortLabel: 'Furador (Punch)', operation: 'OscillatingKnife', defaultColorHex: '#F43F5E' },
-  { code: 6, label: 'Kiss-Cut / Arrasto', shortLabel: 'Kiss-Cut', operation: 'KissCut', defaultColorHex: '#3B82F6' },
+  { code: 6, label: 'Faca de Arrasto / Kiss-Cut (Drag Knife)', shortLabel: 'Drag Knife', operation: 'KissCut', defaultColorHex: '#3B82F6' },
   { code: 7, label: 'Fresa / Router', shortLabel: 'Fresa / Router', operation: 'Router', defaultColorHex: '#06B6D4' },
   { code: 8, label: 'Cortador de Fita (Tape cutter)', shortLabel: 'Cortador de Fita', operation: 'OscillatingKnife', defaultColorHex: '#14B8A6' },
   { code: 9, label: 'Faca Pneumática (POT)', shortLabel: 'Faca Pneumática', operation: 'OscillatingKnife', defaultColorHex: '#F97316' },
@@ -116,6 +116,12 @@ export function defaultToolCodeForOperation(op: CutOperationType): number {
 export function toolCodeToOperation(toolCode: number): CutOperationType {
   if (toolCode === IGNORE_TOOL_CODE) return 'Ignore';
   return BY_CODE.get(toolCode)?.operation ?? 'OscillatingKnife';
+}
+
+export const AKI_SUPPORTED_TOOL_CODES = new Set<number>([0, 6, 9]);
+
+export function toolSupportsAki(toolCode: number): boolean {
+  return AKI_SUPPORTED_TOOL_CODES.has(toolCode);
 }
 
 export function getContrastText(hex: string): string {

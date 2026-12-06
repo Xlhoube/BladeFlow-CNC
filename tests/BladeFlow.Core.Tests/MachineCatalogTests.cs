@@ -585,4 +585,37 @@ public class MachineCatalogTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TpsToolCatalogSupportsAkiOnlyForEotPotAndDragKnife()
+    {
+        Assert.True(TpsToolCatalog.SupportsAki(0));  // EOT
+        Assert.True(TpsToolCatalog.SupportsAki(6));  // Drag Knife
+        Assert.True(TpsToolCatalog.SupportsAki(9));  // POT
+
+        foreach (int disallowed in new[] { -1, 1, 2, 3, 4, 5, 7, 8, 10, 13 })
+            Assert.False(TpsToolCatalog.SupportsAki(disallowed));
+
+        var onlyRouterAndCrease = new MachineProfile
+        {
+            Cutters = new List<CutterHeadConfig>
+            {
+                new() { Index = 0, CurrentTool = 2, Active = true },
+                new() { Index = 1, CurrentTool = 7, Active = true },
+                new() { Index = 2, CurrentTool = 13, Active = true },
+            }
+        };
+        Assert.Null(TpsToolCatalog.FindFirstAkiCompatibleHeadIndex(onlyRouterAndCrease));
+
+        var withPotOnT2 = new MachineProfile
+        {
+            Cutters = new List<CutterHeadConfig>
+            {
+                new() { Index = 0, CurrentTool = 2, Active = true },
+                new() { Index = 1, CurrentTool = 9, Active = true },
+                new() { Index = 2, CurrentTool = 7, Active = true },
+            }
+        };
+        Assert.Equal(1, TpsToolCatalog.FindFirstAkiCompatibleHeadIndex(withPotOnT2));
+    }
 }

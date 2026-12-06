@@ -26,11 +26,13 @@ import {
   buildToolColorMap,
   defaultToolCodeForOperation,
   getToolColor,
+  getToolLabel,
   IGNORE_COLOR_HEX,
   IGNORE_TOOL_CODE,
   isValidHexColor,
   normalizeHexColor,
   toolCodeToOperation,
+  toolSupportsAki,
 } from '../constants/tools';
 import { computeDefaultVacuumGrid, normalizeVacuumGrid, resolveProfileVacuumGrid } from '../constants/vacuum';
 
@@ -831,7 +833,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.27',
+          appVersion: '0.7.28',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1758,10 +1760,27 @@ class NativeBridge {
         this.mockState.statusMessage = `Posicionado na origem (${this.mockState.x.toFixed(1)}, ${this.mockState.y.toFixed(1)})`;
         this.emitMock();
         return true;
-      case 'motion.measureHeight':
+      case 'motion.measureHeight': {
+        const headIdx = typeof params.headIndex === 'number' ? params.headIndex : -1;
+        if (headIdx >= 0) {
+          const cutter = this.mockActiveProfile.cutters.find((c) => c.index === headIdx);
+          if (!cutter || !toolSupportsAki(cutter.currentTool)) {
+            throw new Error(
+              `A sonda AKI não é compatível com '${getToolLabel(cutter?.currentTool ?? -1)}' (T${headIdx + 1}). O sensor AKI apenas pode ser usado em EOT, POT e Drag Knife.`
+            );
+          }
+        } else {
+          const anyCompat = this.mockActiveProfile.cutters.some((c) => toolSupportsAki(c.currentTool));
+          if (!anyCompat) {
+            throw new Error(
+              'Nenhuma cabeça montada (T1–T3) possui ferramenta compatível com o sensor AKI (apenas EOT, POT e Drag Knife).'
+            );
+          }
+        }
         this.mockState.calibratedToolZ = -2.5;
         this.emitMock();
         return true;
+      }
       case 'motion.vacuum':
         if (params.zoneIndex !== undefined) this.mockState.io.vacuumZonesOn[Number(params.zoneIndex)] = Boolean(params.enabled);
         else {

@@ -29,7 +29,7 @@ public static class TpsToolCatalog
         new(3, "Marcador / Caneta 2", "Marcador / Caneta 2", CutOperationType.Pen, "#EC4899"),
         new(4, "Meio Corte (Half Cut)", "Meio Corte", CutOperationType.KissCut, "#A855F7"),
         new(5, "Furador (Punch)", "Furador (Punch)", CutOperationType.OscillatingKnife, "#F43F5E"),
-        new(6, "Kiss-Cut / Arrasto", "Kiss-Cut", CutOperationType.KissCut, "#3B82F6"),
+        new(6, "Faca de Arrasto / Kiss-Cut (Drag Knife)", "Drag Knife", CutOperationType.KissCut, "#3B82F6"),
         new(7, "Fresa / Router", "Fresa / Router", CutOperationType.Router, "#06B6D4"),
         new(8, "Cortador de Fita (Tape cutter)", "Cortador de Fita", CutOperationType.OscillatingKnife, "#14B8A6"),
         new(9, "Faca Pneumática (POT)", "Faca Pneumática", CutOperationType.OscillatingKnife, "#F97316"),
@@ -124,6 +124,35 @@ public static class TpsToolCatalog
         return ByCode.TryGetValue(toolCode, out var def)
             ? def.Operation
             : CutOperationType.OscillatingKnife;
+    }
+
+    public static string GetLabel(int toolCode)
+    {
+        if (toolCode == IgnoreToolCode)
+            return "Ignorar";
+
+        return ByCode.TryGetValue(toolCode, out var def)
+            ? def.Label
+            : $"Ferramenta {toolCode}";
+    }
+
+    /// <summary>
+    /// O sensor de altura automático AKI apenas pode ser utilizado com EOT (0), Drag Knife (6) e POT (9).
+    /// </summary>
+    public static bool SupportsAki(int toolCode) => toolCode is 0 or 6 or 9;
+
+    public static int? FindFirstAkiCompatibleHeadIndex(MachineProfile profile)
+    {
+        if (profile?.Cutters == null)
+            return null;
+
+        var compatible = profile.Cutters
+            .Where(c => c.Index >= 0 && c.Index <= 2 && SupportsAki(c.CurrentTool))
+            .OrderByDescending(c => c.Active)
+            .ThenBy(c => c.Index)
+            .FirstOrDefault();
+
+        return compatible?.Index;
     }
 
     public static void SyncProfileToolColors(MachineProfile profile, IDictionary<int, string>? savedOverrides = null)

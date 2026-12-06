@@ -37,6 +37,7 @@ import {
   IGNORE_TOOL_CODE,
   resolveLayerTool,
   toolCodeToOperation,
+  toolSupportsAki,
   TPS_TOOLS,
 } from '../constants/tools';
 import { resolveProfileVacuumGrid } from '../constants/vacuum';
@@ -50,6 +51,7 @@ interface RightPanelProps {
   jobOptions: JobExecutionOptions;
   spindleConfig: SpindleConfig;
   technicianMode: boolean;
+  activeToolHead?: number;
   selectedLayerIds?: string[];
   onSelectLayers?: (layerIds: string[]) => void;
   onUpdateLayer: (layer: VectorLayer) => void;
@@ -64,7 +66,7 @@ interface RightPanelProps {
   onJog: (axis: string, deltaMm: number) => void;
   onSetOrigin: () => void;
   onGoToOrigin?: () => void;
-  onMeasureHeight: () => void;
+  onMeasureHeight: (headIndex: number) => void;
   onOpenCalibration?: (tab?: 'height' | 'aaxis' | 'offsets' | 'vcut' | 'heightmap') => void;
   onQuickCreasingUpdate?: (corrugationDirection: 'X' | 'Y', creasingHeightStepMm: number) => void;
   onToggleVacuumMaster: (enabled: boolean) => void;
@@ -91,6 +93,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   jobOptions,
   spindleConfig,
   technicianMode,
+  activeToolHead = 0,
   selectedLayerIds = [],
   onSelectLayers,
   onUpdateLayer,
@@ -1111,13 +1114,28 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <Home size={13} className="text-emerald-400" />
                   <span>Ir Origem (F8)</span>
                 </button>
-                <button
-                  onClick={onMeasureHeight}
-                  className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-2 rounded"
-                >
-                  <Ruler size={13} className="text-amber-400" />
-                  <span>Sonda AKI</span>
-                </button>
+                {(() => {
+                  const activeCutter =
+                    profile.cutters.find((c) => c.index === activeToolHead) ?? profile.cutters[0];
+                  const akiAllowed = activeCutter ? toolSupportsAki(activeCutter.currentTool) : false;
+                  return (
+                    <button
+                      type="button"
+                      data-testid="manual-aki-btn"
+                      disabled={!akiAllowed}
+                      onClick={() => onMeasureHeight(activeToolHead)}
+                      title={
+                        akiAllowed
+                          ? `Medir altura com sonda AKI em T${activeToolHead + 1}`
+                          : `T${activeToolHead + 1} incompatível — Sonda AKI apenas disponível para EOT, POT e Drag Knife`
+                      }
+                      className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] disabled:opacity-40 disabled:cursor-not-allowed border border-[#2d3b55] text-xs py-2 rounded"
+                    >
+                      <Ruler size={13} className="text-amber-400" />
+                      <span>Sonda AKI (T{activeToolHead + 1})</span>
+                    </button>
+                  );
+                })()}
                 <button
                   onClick={() => onOpenCalibration?.('height')}
                   className="flex items-center justify-center gap-1.5 bg-cyan-600/15 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-200 text-xs py-2 rounded font-semibold"

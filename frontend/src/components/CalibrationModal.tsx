@@ -28,7 +28,7 @@ import type {
   HeightMapScanProgressDto,
   MachineProfile,
 } from '../types/cnc';
-import { getToolShortLabel } from '../constants/tools';
+import { getToolLabel, getToolShortLabel, toolSupportsAki } from '../constants/tools';
 import { heightDeltaToRgba, sampleGridDeltaMm } from '../constants/heightMap';
 
 export type CalibrationTab = 'height' | 'aaxis' | 'offsets' | 'vcut' | 'heightmap';
@@ -89,7 +89,7 @@ interface CalibrationModalProps {
   onClose: () => void;
   onJog: (axis: string, deltaMm: number, speedMmPerSec?: number) => Promise<void>;
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<void>;
-  onMeasureHeight: () => Promise<boolean | void>;
+  onMeasureHeight: (headIndex: number) => Promise<boolean | void>;
   onToggleLaser: (enabled: boolean) => Promise<void>;
   onCaptureCamera: () => Promise<CameraFrameDto | null>;
   onUpdateCameraParams: (params: { exposure?: number; threshold?: number; mmPerPixel?: number }) => Promise<void>;
@@ -709,77 +709,116 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
               </div>
 
               <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3.5 space-y-3">
-                <div className="font-bold text-slate-100">Calibração Automática AKI &amp; Compensação</div>
-                <p className="text-[11px] text-slate-400 leading-relaxed">
-                  1) Ajuste manualmente a ponta até tocar no feltro e clique em <b>Definir (Set)</b>. 2) Execute a sonda AKI com compensação a zero. 3) Aplique a fórmula automática <code className="text-cyan-300">Manual − AKI</code>.
-                </p>
+                {(() => {
+                  const selectedToolCode = cutters[heightHead]?.currentTool ?? 0;
+                  const akiAllowed = toolSupportsAki(selectedToolCode);
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="font-bold text-slate-100">Calibração Automática AKI &amp; Compensação</div>
+                        {akiAllowed ? (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">
+                            AKI compatível ✓
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300">
+                            Sem AKI
+                          </span>
+                        )}
+                      </div>
 
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(async () => {
-                      await onMeasureHeight();
-                    }, 'Sonda AKI concluída. Verifique a altura medida abaixo.')
-                  }
-                  className="w-full flex items-center justify-center gap-1.5 bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 font-semibold py-2 rounded"
-                >
-                  <Play size={14} />
-                  <span>Executar Sonda Automática (AKI)</span>
-                </button>
+                      {!akiAllowed ? (
+                        <div
+                          data-testid="calib-aki-unsupported"
+                          className="bg-amber-950/35 border border-amber-500/40 rounded-md p-2.5 text-[11px] text-amber-200 leading-relaxed"
+                        >
+                          Sonda AKI indisponível para <b>T{heightHead + 1}</b> ({getToolLabel(selectedToolCode)}). O sensor AKI apenas pode ser usado em <b>EOT</b>, <b>POT</b> e <b>Drag Knife</b> — utiliza a Calibração Manual (Feltro) à esquerda.
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 leading-relaxed">
+                          1) Ajuste manualmente a ponta até tocar no feltro e clique em <b>Definir (Set)</b>. 2) Execute a sonda AKI com compensação a zero. 3) Aplique a fórmula automática <code className="text-cyan-300">Manual − AKI</code>.
+                        </p>
+                      )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="text-slate-400">
-                    Altura Medida AKI (mm)
-                    <input
-                      type="number"
-                      step={0.001}
-                      value={autoDepthVal}
-                      onChange={(e) => setAutoDepthVal(Number(e.target.value))}
-                      className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2.5 py-1.5 text-slate-100 font-mono"
-                    />
-                  </label>
-                  <label className="text-slate-400">
-                    Compensação AKI Guardada (mm)
-                    <input
-                      type="number"
-                      step={0.0001}
-                      value={autoComp}
-                      onChange={(e) => setAutoComp(Number(e.target.value))}
-                      className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2.5 py-1.5 text-cyan-300 font-mono"
-                    />
-                  </label>
-                </div>
+                      <button
+                        type="button"
+                        data-testid="calib-run-aki"
+                        disabled={busy || !akiAllowed}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await onMeasureHeight(heightHead);
+                          }, 'Sonda AKI concluída. Verifique a altura medida abaixo.')
+                        }
+                        className="w-full flex items-center justify-center gap-1.5 bg-amber-600/20 hover:bg-amber-600/35 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/50 text-amber-200 font-semibold py-2 rounded"
+                      >
+                        <Play size={14} />
+                        <span>Executar Sonda Automática (AKI)</span>
+                      </button>
 
-                <div className="bg-[#0b0f17] border border-cyan-500/30 rounded-md p-2.5 flex items-center justify-between">
-                  <div>
-                    <div className="text-[10px] text-slate-400 uppercase">Fórmula TPS: Manual − AKI</div>
-                    <div className="font-mono font-bold text-cyan-300">
-                      {manualMaxDepth.toFixed(3)} − {autoDepthVal.toFixed(3)} = {computedAkiComp} mm
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAutoComp(computedAkiComp)}
-                    className="bg-[#1a2234] hover:bg-[#243049] border border-cyan-500/40 text-cyan-200 px-2.5 py-1 rounded font-semibold"
-                  >
-                    Aplicar Fórmula
-                  </button>
-                </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="text-slate-400">
+                          Altura Medida AKI (mm)
+                          <input
+                            type="number"
+                            step={0.001}
+                            disabled={!akiAllowed}
+                            value={autoDepthVal}
+                            onChange={(e) => setAutoDepthVal(Number(e.target.value))}
+                            className="mt-1 w-full bg-[#0b0f17] disabled:opacity-45 border border-[#2d3b55] rounded px-2.5 py-1.5 text-slate-100 font-mono"
+                          />
+                        </label>
+                        <label className="text-slate-400">
+                          Compensação AKI Guardada (mm)
+                          <input
+                            type="number"
+                            step={0.0001}
+                            disabled={!akiAllowed}
+                            value={autoComp}
+                            onChange={(e) => setAutoComp(Number(e.target.value))}
+                            className="mt-1 w-full bg-[#0b0f17] disabled:opacity-45 border border-[#2d3b55] rounded px-2.5 py-1.5 text-cyan-300 font-mono"
+                          />
+                        </label>
+                      </div>
 
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(
-                      () => onSaveToolHeight(heightHead, manualMaxDepth, autoComp),
-                      `Calibração de altura T${heightHead + 1} guardada com sucesso.`,
-                      'height'
-                    )
-                  }
-                  className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2 rounded"
-                >
-                  <Save size={14} />
-                  <span>Guardar Altura &amp; Compensação T{heightHead + 1}</span>
-                </button>
+                      <div className="bg-[#0b0f17] border border-cyan-500/30 rounded-md p-2.5 flex items-center justify-between">
+                        <div>
+                          <div className="text-[10px] text-slate-400 uppercase">Fórmula TPS: Manual − AKI</div>
+                          <div className="font-mono font-bold text-cyan-300">
+                            {manualMaxDepth.toFixed(3)} − {autoDepthVal.toFixed(3)} = {computedAkiComp} mm
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!akiAllowed}
+                          onClick={() => setAutoComp(computedAkiComp)}
+                          className="bg-[#1a2234] hover:bg-[#243049] disabled:opacity-40 disabled:cursor-not-allowed border border-cyan-500/40 text-cyan-200 px-2.5 py-1 rounded font-semibold"
+                        >
+                          Aplicar Fórmula
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(
+                            () => onSaveToolHeight(heightHead, manualMaxDepth, akiAllowed ? autoComp : 0),
+                            `Calibração de altura T${heightHead + 1} guardada com sucesso.`,
+                            'height'
+                          )
+                        }
+                        className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2 rounded"
+                      >
+                        <Save size={14} />
+                        <span>
+                          {akiAllowed
+                            ? `Guardar Altura & Compensação T${heightHead + 1}`
+                            : `Guardar Altura Manual T${heightHead + 1}`}
+                        </span>
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}

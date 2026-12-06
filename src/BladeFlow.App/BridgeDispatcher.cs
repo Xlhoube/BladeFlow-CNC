@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.27";
+    public const string AppVersion = "0.7.28";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -388,7 +388,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.setOrigin" => await SetOriginAsync(),
                 "motion.setOriginAtLaser" => await SetOriginAtLaserAsync(),
                 "motion.goToOrigin" => await GoToOriginAsync(),
-                "motion.measureHeight" => await _controller.MeasureToolHeightAsync(),
+                "motion.measureHeight" => await MeasureToolHeightSafeAsync(p),
                 "motion.vacuum" => SetVacuum(p),
                 "motion.blowback" => CallVoid(() => _controller.SetBlowback(GetBool(p, "enabled"))),
                 "motion.spindle" => SetSpindle(p),
@@ -2387,6 +2387,30 @@ public sealed class BridgeDispatcher : IDisposable
         bool ok = await _controller.MoveToAsync(st.WorkOriginX, st.WorkOriginY, Math.Max(10.0, st.Z), 100.0);
         AppendLog($"Ir para origem (F8): {(ok ? "concluído" : "não executado")}.");
         return ok;
+    }
+
+    private async Task<bool> MeasureToolHeightSafeAsync(JsonElement p)
+    {
+        EnsureCuttersAndOverrides(_activeProfile);
+        int headIndex = GetInt(p, "headIndex", -1);
+
+        if (headIndex >= 0)
+        {
+            var cutter = _activeProfile.Cutters.FirstOrDefault(c => c.Index == headIndex);
+            if (cutter == null || !TpsToolCatalog.SupportsAki(cutter.CurrentTool))
+            {
+                string label = TpsToolCatalog.GetLabel(cutter?.CurrentTool ?? -1);
+                throw new InvalidOperationException(
+                    $"A sonda AKI não é compatível com '{label}' (T{headIndex + 1}). O sensor AKI apenas pode ser usado em EOT, POT e Drag Knife.");
+            }
+        }
+        else if (TpsToolCatalog.FindFirstAkiCompatibleHeadIndex(_activeProfile) == null)
+        {
+            throw new InvalidOperationException(
+                "Nenhuma cabeça montada (T1–T3) possui ferramenta compatível com o sensor AKI (apenas EOT, POT e Drag Knife).");
+        }
+
+        return await _controller.MeasureToolHeightAsync();
     }
 
     private bool SetVacuum(JsonElement p)

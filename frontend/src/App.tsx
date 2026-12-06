@@ -44,7 +44,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.27');
+  const [appVersion, setAppVersion] = useState<string>('0.7.28');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -1442,6 +1442,7 @@ export const App: React.FC = () => {
           jobOptions={jobOptions}
           spindleConfig={spindleConfig}
           technicianMode={technicianMode}
+          activeToolHead={activeToolHead}
           selectedLayerIds={selectedLayerIds}
           onSelectLayers={setSelectedLayerIds}
           onUpdateLayer={handleUpdateLayer}
@@ -1456,7 +1457,7 @@ export const App: React.FC = () => {
           onJog={(axis, deltaMm) => bridge.invoke('motion.jog', { axis, deltaMm })}
           onSetOrigin={() => void handleSetOriginAtLaser()}
           onGoToOrigin={() => void handleGoToOrigin()}
-          onMeasureHeight={() => bridge.invoke('motion.measureHeight')}
+          onMeasureHeight={(headIndex) => void bridge.invoke('motion.measureHeight', { headIndex })}
           onOpenCalibration={(t) => {
             setCalibrationTab(t ?? 'height');
             setCalibrationWizardMode(false);
@@ -1502,8 +1503,8 @@ export const App: React.FC = () => {
             await bridge.invoke('motion.stop');
           }}
           onHomeAxes={handleHomeAxes}
-          onMeasureHeight={async () => {
-            await bridge.invoke('motion.measureHeight');
+          onMeasureHeight={async (headIndex) => {
+            await bridge.invoke('motion.measureHeight', { headIndex });
           }}
           onSaveAkiPosition={handleSaveAkiPosition}
           onToggleVacuumMaster={async (enabled) => {
@@ -1585,7 +1586,7 @@ export const App: React.FC = () => {
             await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
           }}
           onHomeAxes={(axes) => handleHomeAxes(axes)}
-          onMeasureHeight={() => bridge.invoke<boolean>('motion.measureHeight')}
+          onMeasureHeight={(headIndex) => bridge.invoke<boolean>('motion.measureHeight', { headIndex })}
           onToggleLaser={(enabled) => handleToggleLaser(enabled)}
           onCaptureCamera={() => bridge.invoke<CameraFrameDto>('ccd.captureFrame')}
           onUpdateCameraParams={async (camPrm) => {
