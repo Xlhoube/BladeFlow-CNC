@@ -40,6 +40,7 @@ import {
   TPS_TOOLS,
 } from '../constants/tools';
 import { resolveProfileVacuumGrid } from '../constants/vacuum';
+import { resolveActiveHeightMap } from '../constants/heightMap';
 
 interface RightPanelProps {
   profile: MachineProfile;
@@ -62,7 +63,7 @@ interface RightPanelProps {
   onSetOrigin: () => void;
   onGoToOrigin?: () => void;
   onMeasureHeight: () => void;
-  onOpenCalibration?: (tab?: 'height' | 'aaxis' | 'offsets' | 'vcut') => void;
+  onOpenCalibration?: (tab?: 'height' | 'aaxis' | 'offsets' | 'vcut' | 'heightmap') => void;
   onQuickCreasingUpdate?: (corrugationDirection: 'X' | 'Y', creasingHeightStepMm: number) => void;
   onToggleVacuumMaster: (enabled: boolean) => void;
   onToggleBlowback?: (enabled: boolean) => void;
@@ -226,7 +227,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               <div className="font-semibold uppercase tracking-wider text-slate-400">
                 Opções de Execução
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="space-y-1.5">
                 <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
                   <input
                     type="checkbox"
@@ -236,15 +237,61 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   />
                   <span>Corte no Ar (Z Seguro)</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={jobOptions.applyHeightMap}
-                    onChange={(e) => onUpdateJobOptions({ applyHeightMap: e.target.checked })}
-                    className="accent-cyan-400"
-                  />
-                  <span>Compensar HeightMap Z</span>
-                </label>
+                {(() => {
+                  const hasSensor = Boolean(profile.features.hasHeightMapSensor);
+                  const activeHm = resolveActiveHeightMap(profile);
+                  const hasData = Boolean(activeHm?.stats?.hasData);
+                  const isRegional = Boolean(activeHm?.useTemporaryLocalMap);
+                  return (
+                    <div className="flex items-center justify-between gap-2 bg-[#0b0f17]/70 border border-[#263248] rounded px-2 py-1">
+                      <label
+                        className={`flex items-center gap-1.5 min-w-0 ${
+                          hasSensor ? 'text-slate-200 cursor-pointer' : 'text-slate-500 cursor-not-allowed'
+                        }`}
+                        title={
+                          hasSensor
+                            ? 'Compensa automaticamente desníveis da mesa durante o corte'
+                            : 'Este modelo não possui sensor de leitura de altura da mesa'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!hasSensor}
+                          checked={hasSensor && jobOptions.applyHeightMap}
+                          onChange={(e) => onUpdateJobOptions({ applyHeightMap: e.target.checked })}
+                          className="accent-cyan-400 shrink-0"
+                        />
+                        <span className="truncate">
+                          {hasSensor ? 'Compensar Altura Mesa (Z)' : 'Altura Mesa (Sem sensor)'}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {hasSensor && (
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                              hasData
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-slate-800 border-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {hasData
+                              ? `${isRegional ? 'Reg · ' : ''}Δ ${activeHm!.stats.rangeMm.toFixed(2)}`
+                              : 'Sem leitura'}
+                          </span>
+                        )}
+                        {onOpenCalibration && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCalibration('heightmap')}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#111827] hover:bg-cyan-500/20 border border-[#2d3b55] hover:border-cyan-400/60 text-cyan-300 transition"
+                          >
+                            Mapa
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <label className="text-slate-400">

@@ -733,6 +733,176 @@ public sealed class SimulatedMotionController : IMotionController
         }
     }
 
+    public async Task<HeightMapGrid?> ScanHeightMapAsync(
+        HeightMapScanRequest request,
+        Action<HeightMapScanProgress>? onProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        bool prevVacuum;
+        lock (_gate)
+        {
+            if (_state.RunState is MachineRunState.Disconnected or MachineRunState.EmergencyStop)
+                return null;
+            prevVacuum = _state.Io.VacuumMasterOn;
+            _paused = false;
+        }
+
+        _jobCts?.Cancel();
+        _jobCts?.Dispose();
+        _jobCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var linkedCt = _jobCts.Token;
+
+        double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+        double maxH = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+        int cx = Math.Clamp(request.CountX, 2, 50);
+        int cy = Math.Clamp(request.CountY, 2, 50);
+        double startX = Math.Clamp(request.StartX, 0.0, Math.Max(0.0, maxW - 10.0));
+        double startY = Math.Clamp(request.StartY, 0.0, Math.Max(0.0, maxH - 10.0));
+        double sizeX = Math.Clamp(request.SizeX > 1.0 ? request.SizeX : maxW, 10.0, maxW - startX);
+        double sizeY = Math.Clamp(request.SizeY > 1.0 ? request.SizeY : maxH, 10.0, maxH - startY);
+        int totalPoints = cx * cy;
+        int delayMs = Math.Clamp(900 / Math.Max(1, totalPoints), 4, 25);
+
+        var grid = new HeightMapGrid
+        {
+            StartX = startX,
+            StartY = startY,
+            CountX = cx,
+            CountY = cy,
+            SizeX = sizeX,
+            SizeY = sizeY,
+            Enabled = true,
+            DisplayOnBed = true,
+            UseTemporaryLocalMap = request.IsLocal,
+            MeasureMode = request.MeasureMode,
+            SensorPort = request.SensorPort,
+            ZValues = new double[cx, cy]
+        };
+
+        if (request.ActivateVacuum)
+            SetVacuumMaster(true);
+
+        lock (_gate)
+        {
+            _state.RunState = MachineRunState.Running;
+            _state.Z = 10.0;
+            _state.JobProgress = 0.0;
+            _state.StatusMessage = request.IsLocal
+                ? $"A mapear área regional ({cx}×{cy} pts)..."
+                : $"A mapear altura da mesa ({cx}×{cy} pts)...";
+        }
+        Notify();
+
+        double minZ = double.PositiveInfinity;
+        double maxZ = double.NegativeInfinity;
+        int done = 0;
+
+        try
+        {
+            for (int iy = 0; iy < cy; iy++)
+            {
+                bool reverseX = iy % 2 == 1;
+                for (int step = 0; step < cx; step++)
+                {
+                    linkedCt.ThrowIfCancellationRequested();
+                    int ix = reverseX ? (cx - 1 - step) : step;
+                    double px = cx > 1 ? startX + sizeX * ix / (cx - 1) : startX;
+                    double py = cy > 1 ? startY + sizeY * iy / (cy - 1) : startY;
+
+                    double measuredZ = 57.60
+                        + 0.22 * Math.Sin(px / 420.0) * Math.Cos(py / 380.0)
+                        + 0.12 * (px / Math.Max(1.0, maxW) - 0.5)
+                        - 0.08 * (py / Math.Max(1.0, maxH) - 0.5);
+                    measuredZ = Math.Round(measuredZ, 4);
+
+                    grid.ZValues[ix, iy] = measuredZ;
+                    if (measuredZ < minZ) minZ = measuredZ;
+                    if (measuredZ > maxZ) maxZ = measuredZ;
+                    done++;
+
+                    string msg = $"Leitura mesa {done}/{totalPoints} · ({px:0}, {py:0}) → Z {measuredZ:0.000} mm";
+                    lock (_gate)
+                    {
+                        if (_state.Io.EStopActive) return null;
+                        _state.X = px;
+                        _state.Y = py;
+                        _state.Z = 10.0;
+                        _state.JobProgress = (double)done / totalPoints;
+                        _state.StatusMessage = msg;
+                    }
+                    Notify();
+                    onProgress?.Invoke(new HeightMapScanProgress
+                    {
+                        Active = true,
+                        IsLocal = request.IsLocal,
+                        CurrentPoint = done,
+                        TotalPoints = totalPoints,
+                        Ix = ix,
+                        Iy = iy,
+                        X = px,
+                        Y = py,
+                        MeasuredZ = measuredZ,
+                        MinZ = minZ,
+                        MaxZ = maxZ,
+                        StatusMessage = msg
+                    });
+
+                    await Task.Delay(delayMs, linkedCt);
+                }
+            }
+
+            var stats = grid.ComputeStats();
+            grid.ReferenceZ = stats.MeanZ;
+
+            onProgress?.Invoke(new HeightMapScanProgress
+            {
+                Active = false,
+                IsLocal = request.IsLocal,
+                CurrentPoint = totalPoints,
+                TotalPoints = totalPoints,
+                Ix = cx - 1,
+                Iy = cy - 1,
+                X = _state.X,
+                Y = _state.Y,
+                MeasuredZ = stats.MeanZ,
+                MinZ = stats.MinZ,
+                MaxZ = stats.MaxZ,
+                StatusMessage = $"Mapa concluído ({totalPoints} pts, desnível {stats.RangeMm:0.00} mm)"
+            });
+
+            return grid;
+        }
+        catch (OperationCanceledException)
+        {
+            onProgress?.Invoke(new HeightMapScanProgress
+            {
+                Active = false,
+                IsLocal = request.IsLocal,
+                CurrentPoint = done,
+                TotalPoints = totalPoints,
+                StatusMessage = "Leitura de altura da mesa cancelada."
+            });
+            return null;
+        }
+        finally
+        {
+            if (request.ActivateVacuum && !prevVacuum)
+                SetVacuumMaster(false);
+            lock (_gate)
+            {
+                _state.JobProgress = 0.0;
+                if (_state.RunState == MachineRunState.Running)
+                {
+                    _state.RunState = MachineRunState.Idle;
+                    _state.StatusMessage = done == totalPoints
+                        ? $"Mapa da mesa concluído (Δ {(maxZ - minZ):0.00} mm)"
+                        : "Leitura de altura interrompida";
+                }
+            }
+            Notify();
+        }
+    }
+
     private void SyncDoBit(int oneBasedPort, bool value)
     {
         if (oneBasedPort is < 1 or > 16) return;

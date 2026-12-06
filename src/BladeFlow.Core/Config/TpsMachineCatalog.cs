@@ -371,7 +371,8 @@ public static class TpsMachineCatalog
             Router = true,
             TapeFunction = true,
             GcodeFunction = true,
-            CameraEnabled = true
+            CameraEnabled = true,
+            HasHeightMapSensor = true
         },
         Axes = new List<AxisConfig>
         {
@@ -437,7 +438,8 @@ public static class TpsMachineCatalog
             Router = false,
             TapeFunction = true,
             GcodeFunction = true,
-            CameraEnabled = true
+            CameraEnabled = true,
+            HasHeightMapSensor = false
         },
         Axes = new List<AxisConfig>
         {
@@ -494,7 +496,8 @@ public static class TpsMachineCatalog
             Router = true,
             TapeFunction = false,
             GcodeFunction = true,
-            CameraEnabled = true
+            CameraEnabled = true,
+            HasHeightMapSensor = true
         };
         if (cz.Ports.VacuumZonePorts.Count < 6)
             cz.Ports.VacuumZonePorts = new List<int> { 6, 7, 8, 9, 10, 11 };
@@ -527,6 +530,9 @@ public static class TpsMachineCatalog
         copy.IsCatalogPreset = isCatalogPreset;
         copy.IsAutoDetected = false;
         copy.SourceFolderPath = string.Empty;
+        copy.Features.HasHeightMapSensor =
+            modelType is MachineModelType.X9_2516 or MachineModelType.CZ &&
+            Math.Max(widthMm, heightMm) >= 1600.0;
 
         foreach (var axis in copy.Axes)
         {
@@ -576,7 +582,8 @@ public static class TpsMachineCatalog
                 Router = src.Features.Router,
                 TapeFunction = src.Features.TapeFunction,
                 GcodeFunction = src.Features.GcodeFunction,
-                CameraEnabled = src.Features.CameraEnabled
+                CameraEnabled = src.Features.CameraEnabled,
+                HasHeightMapSensor = src.Features.HasHeightMapSensor
             },
             Axes = src.Axes.Select(a => new AxisConfig
             {
@@ -647,19 +654,8 @@ public static class TpsMachineCatalog
                 ScaleA = src.Camera.ScaleA,
                 ScaleB = src.Camera.ScaleB
             },
-            HeightMap = src.HeightMap == null
-                ? null
-                : new HeightMapGrid
-                {
-                    StartX = src.HeightMap.StartX,
-                    StartY = src.HeightMap.StartY,
-                    CountX = src.HeightMap.CountX,
-                    CountY = src.HeightMap.CountY,
-                    SizeX = src.HeightMap.SizeX,
-                    SizeY = src.HeightMap.SizeY,
-                    Enabled = src.HeightMap.Enabled,
-                    ZValues = (double[,])src.HeightMap.ZValues.Clone()
-                }
+            HeightMap = src.HeightMap?.Clone(),
+            LocalHeightMap = src.LocalHeightMap?.Clone()
         };
     }
 }

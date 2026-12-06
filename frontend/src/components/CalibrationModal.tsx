@@ -11,21 +11,30 @@ import {
   ArrowUp,
   ArrowDown,
   Home,
+  Grid,
+  Upload,
+  Download,
+  Trash2,
+  Square,
 } from 'lucide-react';
 import type {
   CameraFrameDto,
   ControllerState,
   CutterHeadConfig,
+  HeightMapScanProgressDto,
   MachineProfile,
 } from '../types/cnc';
 import { getToolShortLabel } from '../constants/tools';
+import { heightDeltaToRgba, sampleGridDeltaMm } from '../constants/heightMap';
 
-export type CalibrationTab = 'height' | 'aaxis' | 'offsets' | 'vcut';
+export type CalibrationTab = 'height' | 'aaxis' | 'offsets' | 'vcut' | 'heightmap';
 
 interface CalibrationModalProps {
   profile: MachineProfile;
   state: ControllerState;
   initialTab?: CalibrationTab;
+  documentBounds?: { minX: number; minY: number; width: number; height: number } | null;
+  heightMapProgress?: HeightMapScanProgressDto | null;
   onClose: () => void;
   onJog: (axis: string, deltaMm: number, speedMmPerSec?: number) => Promise<void>;
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<void>;
@@ -46,12 +55,45 @@ interface CalibrationModalProps {
     eccentricY: number,
     vCutSideCompensationMm: number
   ) => Promise<void>;
+  onConfigureHeightMap?: (params: {
+    hasHeightMapSensor?: boolean;
+    isLocal: boolean;
+    enabled?: boolean;
+    displayOnBed?: boolean;
+    useTemporaryLocalMap?: boolean;
+    measureMode?: number;
+    sensorPort?: number;
+    startX?: number;
+    startY?: number;
+    sizeX?: number;
+    sizeY?: number;
+    countX?: number;
+    countY?: number;
+  }) => Promise<void>;
+  onScanHeightMap?: (params: {
+    isLocal: boolean;
+    startX: number;
+    startY: number;
+    sizeX: number;
+    sizeY: number;
+    countX: number;
+    countY: number;
+    measureMode: number;
+    sensorPort: number;
+    activateVacuum: boolean;
+  }) => Promise<void>;
+  onCancelHeightMapScan?: () => Promise<void>;
+  onClearHeightMap?: (isLocal: boolean) => Promise<void>;
+  onImportHeightMap?: (isLocal: boolean) => Promise<void>;
+  onExportHeightMap?: (isLocal: boolean) => Promise<void>;
 }
 
 export const CalibrationModal: React.FC<CalibrationModalProps> = ({
   profile,
   state,
   initialTab = 'height',
+  documentBounds = null,
+  heightMapProgress = null,
   onClose,
   onJog,
   onHomeAxes,
@@ -66,6 +108,12 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
   onSaveCameraOffset,
   onSaveCutterOffset,
   onSaveVCut,
+  onConfigureHeightMap,
+  onScanHeightMap,
+  onCancelHeightMapScan,
+  onClearHeightMap,
+  onImportHeightMap,
+  onExportHeightMap,
 }) => {
   const cutters: CutterHeadConfig[] = [0, 1, 2].map(
     (idx) =>
@@ -129,6 +177,29 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
   const [vcutExcY, setVcutExcY] = useState(cutters[defaultVCutHead]?.eccentricY ?? 0);
   const [vcutSideComp, setVcutSideComp] = useState(profile.vCutSideCompensationMm ?? 0);
 
+  // Table HeightMap state
+  const [hmIsLocal, setHmIsLocal] = useState(Boolean(profile.heightMap?.useTemporaryLocalMap));
+  const initialHm = hmIsLocal ? profile.localHeightMap : profile.heightMap;
+  const [hmStartX, setHmStartX] = useState(initialHm?.startX ?? 0);
+  const [hmStartY, setHmStartY] = useState(initialHm?.startY ?? 0);
+  const [hmSizeX, setHmSizeX] = useState(
+    initialHm?.sizeX && initialHm.sizeX > 1 ? initialHm.sizeX : (hmIsLocal ? Math.min(500, profile.tableWidthMm) : profile.tableWidthMm)
+  );
+  const [hmSizeY, setHmSizeY] = useState(
+    initialHm?.sizeY && initialHm.sizeY > 1 ? initialHm.sizeY : (hmIsLocal ? Math.min(500, profile.tableHeightMm) : profile.tableHeightMm)
+  );
+  const [hmCountX, setHmCountX] = useState(
+    initialHm?.countX && initialHm.countX >= 2 ? initialHm.countX : (hmIsLocal ? 5 : 10)
+  );
+  const [hmCountY, setHmCountY] = useState(
+    initialHm?.countY && initialHm.countY >= 2 ? initialHm.countY : (hmIsLocal ? 5 : 10)
+  );
+  const [hmMeasureMode, setHmMeasureMode] = useState(initialHm?.measureMode ?? 1);
+  const [hmSensorPort, setHmSensorPort] = useState(initialHm?.sensorPort ?? 15);
+  const [hmActivateVacuum, setHmActivateVacuum] = useState(true);
+  const [hmHover, setHmHover] = useState<{ x: number; y: number; dz: number } | null>(null);
+  const hmCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   useEffect(() => {
     const c = cutters[heightHead];
     setManualMaxDepth(c.maximalDepth ?? 10);
@@ -152,6 +223,97 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
     setVcutExcX(c.eccentricX ?? 0);
     setVcutExcY(c.eccentricY ?? 0);
   }, [vcutHead, profile.id]);
+
+  // Sync HeightMap form inputs when profile or Global/Regional sub-mode switches
+  useEffect(() => {
+    const g = hmIsLocal ? profile.localHeightMap : profile.heightMap;
+    setHmStartX(g?.startX ?? 0);
+    setHmStartY(g?.startY ?? 0);
+    setHmSizeX(
+      g?.sizeX && g.sizeX > 1
+        ? g.sizeX
+        : hmIsLocal
+          ? Math.min(500, profile.tableWidthMm)
+          : profile.tableWidthMm
+    );
+    setHmSizeY(
+      g?.sizeY && g.sizeY > 1
+        ? g.sizeY
+        : hmIsLocal
+          ? Math.min(500, profile.tableHeightMm)
+          : profile.tableHeightMm
+    );
+    setHmCountX(g?.countX && g.countX >= 2 ? g.countX : hmIsLocal ? 5 : 10);
+    setHmCountY(g?.countY && g.countY >= 2 ? g.countY : hmIsLocal ? 5 : 10);
+    setHmMeasureMode(g?.measureMode ?? 1);
+    setHmSensorPort(g?.sensorPort ?? 15);
+  }, [hmIsLocal, profile.id]);
+
+  // Draw 2D HeightMap heatmap preview
+  useEffect(() => {
+    if (tab !== 'heightmap' || !hmCanvasRef.current) return;
+    const canvas = hmCanvasRef.current;
+    const w = 360;
+    const h = 230;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#0b0f17';
+    ctx.fillRect(0, 0, w, h);
+
+    const grid = hmIsLocal ? profile.localHeightMap : profile.heightMap;
+    if (!grid || !grid.stats?.hasData || !grid.zGrid?.length) {
+      ctx.fillStyle = '#64748b';
+      ctx.font = '12px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Sem leitura de altura registada neste mapa.', w / 2, h / 2 - 6);
+      ctx.font = '11px Inter, system-ui, sans-serif';
+      ctx.fillText('Define os pontos e clica em "Iniciar Leitura da Mesa".', w / 2, h / 2 + 14);
+      ctx.textAlign = 'left';
+      return;
+    }
+
+    const cx = Math.min(grid.countX, grid.zGrid.length);
+    const cy = Math.min(grid.countY, grid.zGrid[0]?.length ?? 0);
+    if (cx <= 0 || cy <= 0) return;
+
+    const pad = 16;
+    const drawW = w - pad * 2;
+    const drawH = h - pad * 2;
+    const cellW = drawW / cx;
+    const cellH = drawH / cy;
+    const refZ = Math.abs(grid.stats.referenceZ) > 1e-6 ? grid.stats.referenceZ : grid.stats.meanZ;
+    const maxAbs = Math.max(0.15, grid.stats.rangeMm * 0.5);
+
+    for (let ix = 0; ix < cx; ix++) {
+      for (let iy = 0; iy < cy; iy++) {
+        const raw = grid.zGrid[ix]?.[iy] ?? refZ;
+        const val = Math.abs(raw) <= 1e-6 && Math.abs(grid.stats.meanZ) > 1 ? refZ : raw;
+        const delta = Math.max(-5, Math.min(5, val - refZ));
+        const px = pad + ix * cellW;
+        const py = pad + (cy - 1 - iy) * cellH;
+        ctx.fillStyle = heightDeltaToRgba(delta, maxAbs, 0.82);
+        ctx.fillRect(px, py, Math.max(1, cellW + 0.5), Math.max(1, cellH + 0.5));
+      }
+    }
+
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pad, pad, drawW, drawH);
+
+    // Highlight active probe point during live scan
+    if (heightMapProgress?.active) {
+      const px = pad + (heightMapProgress.ix + 0.5) * cellW;
+      const py = pad + (cy - 1 - heightMapProgress.iy + 0.5) * cellH;
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }, [tab, hmIsLocal, profile.heightMap, profile.localHeightMap, heightMapProgress]);
 
   // Draw CCD frame whenever captured
   useEffect(() => {
@@ -243,13 +405,14 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-4 border-b border-[#263248] bg-[#0e1420] text-xs font-semibold">
+        <div className="grid grid-cols-5 border-b border-[#263248] bg-[#0e1420] text-xs font-semibold">
           {(
             [
               { id: 'height', label: '1. Altura & AKI', icon: <Ruler size={14} /> },
               { id: 'aaxis', label: '2. Zero Eixo A', icon: <RotateCw size={14} /> },
               { id: 'offsets', label: '3. Câmara & Cabeças', icon: <Camera size={14} /> },
               { id: 'vcut', label: '4. Assistente V-Cut', icon: <Scissors size={14} /> },
+              { id: 'heightmap', label: '5. Mapa da Mesa', icon: <Grid size={14} /> },
             ] as const
           ).map((t) => (
             <button
@@ -1028,6 +1191,488 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* TAB 5: TABLE HEIGHT MAP */}
+          {tab === 'heightmap' && (() => {
+            const activeGrid = hmIsLocal ? profile.localHeightMap : profile.heightMap;
+            const hasSensor = Boolean(profile.features.hasHeightMapSensor);
+            const isScanning = Boolean(heightMapProgress?.active);
+            const stepX = hmCountX > 1 ? hmSizeX / (hmCountX - 1) : hmSizeX;
+            const stepY = hmCountY > 1 ? hmSizeY / (hmCountY - 1) : hmSizeY;
+
+            return (
+              <div className="space-y-4">
+                {/* Sensor capability toggle */}
+                <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-slate-100 flex items-center gap-2">
+                      <span>Capacidade de Leitura de Altura da Mesa</span>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded border ${
+                          hasSensor
+                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        }`}
+                      >
+                        {hasSensor ? 'Modelo com Sensor Activo' : 'Modelo sem Sensor de Mesa'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Compensa automaticamente diferenças de nivelamento da mesa durante o corte através de uma matriz 2D (HeightMap).
+                    </p>
+                  </div>
+                  {onConfigureHeightMap && (
+                    <label className="flex items-center gap-2 text-slate-200 cursor-pointer bg-[#0b0f17] px-3 py-1.5 rounded border border-[#2d3b55]">
+                      <input
+                        type="checkbox"
+                        checked={hasSensor}
+                        disabled={busy || isScanning}
+                        onChange={(e) =>
+                          void runAction(
+                            () =>
+                              onConfigureHeightMap({
+                                hasHeightMapSensor: e.target.checked,
+                                isLocal: hmIsLocal,
+                              }),
+                            e.target.checked
+                              ? 'Sensor de altura da mesa activado neste perfil.'
+                              : 'Sensor de altura da mesa desactivado neste perfil.'
+                          )
+                        }
+                        className="accent-cyan-400"
+                      />
+                      <span>Activar neste modelo</span>
+                    </label>
+                  )}
+                </div>
+
+                {/* Global vs Regional selector + Enable/Display flags */}
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-[#1a2234] border border-[#263248] rounded-lg p-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setHmIsLocal(false)}
+                      className={`px-3 py-1.5 rounded font-semibold border transition ${
+                        !hmIsLocal
+                          ? 'bg-cyan-600/25 border-cyan-400 text-cyan-200'
+                          : 'bg-[#0b0f17] border-[#2d3b55] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Mesa Completa (HeightMap.ini)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setHmIsLocal(true)}
+                      className={`px-3 py-1.5 rounded font-semibold border transition ${
+                        hmIsLocal
+                          ? 'bg-amber-600/25 border-amber-400 text-amber-200'
+                          : 'bg-[#0b0f17] border-[#2d3b55] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Área Regional (LocalHeightMap.ini)
+                    </button>
+                  </div>
+
+                  {onConfigureHeightMap && (
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={!hasSensor || busy}
+                          checked={Boolean(activeGrid?.enabled)}
+                          onChange={(e) =>
+                            void runAction(() =>
+                              onConfigureHeightMap({
+                                isLocal: hmIsLocal,
+                                enabled: e.target.checked,
+                                useTemporaryLocalMap: hmIsLocal ? e.target.checked : false,
+                              })
+                            )
+                          }
+                          className="accent-emerald-400"
+                        />
+                        <span>Compensar Z no corte</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={!hasSensor || busy}
+                          checked={Boolean(activeGrid?.displayOnBed)}
+                          onChange={(e) =>
+                            void runAction(() =>
+                              onConfigureHeightMap({
+                                isLocal: hmIsLocal,
+                                displayOnBed: e.target.checked,
+                              })
+                            )
+                          }
+                          className="accent-cyan-400"
+                        />
+                        <span>Mostrar na mesa</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Grid configuration + Live 2D heatmap */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Left: Config & Actions */}
+                  <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3.5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-100">
+                        Parâmetros da Grelha ({hmCountX}×{hmCountY} = {hmCountX * hmCountY} pts)
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Passo ≈ {stepX.toFixed(0)} × {stepY.toFixed(0)} mm
+                      </span>
+                    </div>
+
+                    {hmIsLocal && (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHmStartX(Number(Math.max(0, state.x).toFixed(1)));
+                            setHmStartY(Number(Math.max(0, state.y).toFixed(1)));
+                          }}
+                          className="flex-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-1.5 px-2 rounded text-[11px] font-semibold text-amber-300"
+                        >
+                          Usar Posição Actual ({state.x.toFixed(0)}, {state.y.toFixed(0)})
+                        </button>
+                        {documentBounds && documentBounds.width > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHmStartX(Number(Math.max(0, documentBounds.minX).toFixed(1)));
+                              setHmStartY(Number(Math.max(0, documentBounds.minY).toFixed(1)));
+                              setHmSizeX(Number(Math.max(20, documentBounds.width).toFixed(1)));
+                              setHmSizeY(Number(Math.max(20, documentBounds.height).toFixed(1)));
+                            }}
+                            className="flex-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-1.5 px-2 rounded text-[11px] font-semibold text-cyan-300"
+                          >
+                            Usar Área do Trabalho
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-slate-400">
+                        Pontos em X (2–50)
+                        <input
+                          type="number"
+                          min={2}
+                          max={50}
+                          value={hmCountX}
+                          onChange={(e) => setHmCountX(Math.max(2, Math.min(50, Number(e.target.value) || 2)))}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                      <label className="text-slate-400">
+                        Pontos em Y (2–50)
+                        <input
+                          type="number"
+                          min={2}
+                          max={50}
+                          value={hmCountY}
+                          onChange={(e) => setHmCountY(Math.max(2, Math.min(50, Number(e.target.value) || 2)))}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                      <label className="text-slate-400">
+                        Início X (mm)
+                        <input
+                          type="number"
+                          step={5}
+                          value={hmStartX}
+                          onChange={(e) => setHmStartX(Number(e.target.value) || 0)}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                      <label className="text-slate-400">
+                        Início Y (mm)
+                        <input
+                          type="number"
+                          step={5}
+                          value={hmStartY}
+                          onChange={(e) => setHmStartY(Number(e.target.value) || 0)}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                      <label className="text-slate-400">
+                        Largura Área X (mm)
+                        <input
+                          type="number"
+                          step={10}
+                          value={hmSizeX}
+                          onChange={(e) => setHmSizeX(Math.max(10, Number(e.target.value) || 10))}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                      <label className="text-slate-400">
+                        Altura Área Y (mm)
+                        <input
+                          type="number"
+                          step={10}
+                          value={hmSizeY}
+                          onChange={(e) => setHmSizeY(Math.max(10, Number(e.target.value) || 10))}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-slate-400">
+                        Modo de Sensor
+                        <select
+                          value={hmMeasureMode}
+                          onChange={(e) => setHmMeasureMode(Number(e.target.value))}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100"
+                        >
+                          <option value={1}>Sensor Laser (COM)</option>
+                          <option value={0}>Sonda Contacto Z (DI)</option>
+                        </select>
+                      </label>
+                      <label className="text-slate-400">
+                        {hmMeasureMode === 1 ? 'Porta COM Laser' : 'Porta DI Sonda'}
+                        <input
+                          type="number"
+                          min={1}
+                          max={32}
+                          value={hmSensorPort}
+                          onChange={(e) => setHmSensorPort(Math.max(1, Math.min(32, Number(e.target.value) || 1)))}
+                          className="mt-1 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1.5 text-slate-100 font-mono"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={hmActivateVacuum}
+                        onChange={(e) => setHmActivateVacuum(e.target.checked)}
+                        className="accent-emerald-400"
+                      />
+                      <span>Ligar vácuo da mesa automaticamente durante a leitura</span>
+                    </label>
+
+                    {heightMapProgress && (heightMapProgress.active || heightMapProgress.currentPoint > 0) && (
+                      <div className="bg-[#0b0f17] border border-[#263248] rounded p-2.5 space-y-1.5">
+                        <div className="flex justify-between text-[11px] font-mono text-cyan-300">
+                          <span>{heightMapProgress.statusMessage}</span>
+                          <span>
+                            {heightMapProgress.currentPoint}/{heightMapProgress.totalPoints}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-800 rounded overflow-hidden">
+                          <div
+                            className="h-full bg-cyan-400 transition-all"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                (heightMapProgress.currentPoint / Math.max(1, heightMapProgress.totalPoints)) * 100
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2">
+                      {isScanning && onCancelHeightMapScan ? (
+                        <button
+                          type="button"
+                          onClick={() => void onCancelHeightMapScan()}
+                          className="flex-1 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-500 text-white font-semibold py-2 px-3 rounded"
+                        >
+                          <Square size={13} />
+                          <span>Cancelar Leitura</span>
+                        </button>
+                      ) : (
+                        onScanHeightMap && (
+                          <button
+                            type="button"
+                            disabled={!hasSensor || busy}
+                            onClick={() =>
+                              void runAction(
+                                () =>
+                                  onScanHeightMap({
+                                    isLocal: hmIsLocal,
+                                    startX: hmStartX,
+                                    startY: hmStartY,
+                                    sizeX: hmSizeX,
+                                    sizeY: hmSizeY,
+                                    countX: hmCountX,
+                                    countY: hmCountY,
+                                    measureMode: hmMeasureMode,
+                                    sensorPort: hmSensorPort,
+                                    activateVacuum: hmActivateVacuum,
+                                  }),
+                                'Leitura da altura da mesa concluída e guardada.'
+                              )
+                            }
+                            className="flex-1 flex items-center justify-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold py-2 px-3 rounded"
+                          >
+                            <Play size={14} />
+                            <span>Iniciar Leitura da Mesa</span>
+                          </button>
+                        )
+                      )}
+
+                      {onConfigureHeightMap && (
+                        <button
+                          type="button"
+                          disabled={busy || isScanning}
+                          onClick={() =>
+                            void runAction(
+                              () =>
+                                onConfigureHeightMap({
+                                  isLocal: hmIsLocal,
+                                  startX: hmStartX,
+                                  startY: hmStartY,
+                                  sizeX: hmSizeX,
+                                  sizeY: hmSizeY,
+                                  countX: hmCountX,
+                                  countY: hmCountY,
+                                  measureMode: hmMeasureMode,
+                                  sensorPort: hmSensorPort,
+                                }),
+                              'Parâmetros do mapa de alturas guardados.'
+                            )
+                          }
+                          className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-2 px-3 rounded"
+                        >
+                          <Save size={14} />
+                          <span>Guardar</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {onImportHeightMap && (
+                        <button
+                          type="button"
+                          disabled={busy || isScanning}
+                          onClick={() =>
+                            void runAction(
+                              () => onImportHeightMap(hmIsLocal),
+                              'Mapa .ini importado com sucesso.'
+                            )
+                          }
+                          className="flex items-center justify-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-1.5 rounded text-slate-200"
+                        >
+                          <Upload size={13} />
+                          <span>Importar .ini</span>
+                        </button>
+                      )}
+                      {onExportHeightMap && (
+                        <button
+                          type="button"
+                          disabled={busy || isScanning}
+                          onClick={() =>
+                            void runAction(
+                              () => onExportHeightMap(hmIsLocal),
+                              'Mapa .ini exportado.'
+                            )
+                          }
+                          className="flex items-center justify-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-1.5 rounded text-slate-200"
+                        >
+                          <Download size={13} />
+                          <span>Exportar .ini</span>
+                        </button>
+                      )}
+                      {onClearHeightMap && (
+                        <button
+                          type="button"
+                          disabled={busy || isScanning}
+                          onClick={() =>
+                            void runAction(
+                              () => onClearHeightMap(hmIsLocal),
+                              'Mapa de alturas limpo.'
+                            )
+                          }
+                          className="flex items-center justify-center gap-1 bg-[#0b0f17] hover:bg-red-950/60 border border-[#2d3b55] hover:border-red-500/50 py-1.5 rounded text-red-300"
+                        >
+                          <Trash2 size={13} />
+                          <span>Limpar</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right: Interactive 2D Heatmap & Stats */}
+                  <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3.5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-100">Mapa 2D de Nivelamento</span>
+                      {hmHover && (
+                        <span className="text-[11px] font-mono text-cyan-300">
+                          ({hmHover.x.toFixed(0)}, {hmHover.y.toFixed(0)}) → ΔZ {hmHover.dz >= 0 ? '+' : ''}
+                          {hmHover.dz.toFixed(3)} mm
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex justify-center">
+                      <canvas
+                        ref={hmCanvasRef}
+                        onMouseMove={(e) => {
+                          if (!activeGrid?.stats?.hasData) {
+                            setHmHover(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pad = 16;
+                          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left - pad) / Math.max(1, rect.width - pad * 2)));
+                          const ny = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top - pad) / Math.max(1, rect.height - pad * 2)));
+                          const mx = activeGrid.startX + nx * activeGrid.sizeX;
+                          const my = activeGrid.startY + ny * activeGrid.sizeY;
+                          const dz = sampleGridDeltaMm(activeGrid, mx, my, true);
+                          if (dz !== null) setHmHover({ x: mx, y: my, dz });
+                        }}
+                        onMouseLeave={() => setHmHover(null)}
+                        className="rounded border border-[#2d3b55] w-full max-w-[360px] h-[230px]"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-1">
+                      <span className="text-blue-400">■ Mais Baixo (−ΔZ)</span>
+                      <span className="text-emerald-400">■ Plano Ref. (0.00)</span>
+                      <span className="text-red-400">■ Mais Alto (+ΔZ)</span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2 text-center font-mono text-[11px]">
+                      <div className="bg-[#0b0f17] border border-[#263248] rounded p-2">
+                        <div className="text-[10px] text-slate-400">Mín Z</div>
+                        <div className="font-bold text-blue-300">
+                          {activeGrid?.stats?.hasData ? `${activeGrid.stats.minZ.toFixed(2)}` : '—'}
+                        </div>
+                      </div>
+                      <div className="bg-[#0b0f17] border border-[#263248] rounded p-2">
+                        <div className="text-[10px] text-slate-400">Máx Z</div>
+                        <div className="font-bold text-red-300">
+                          {activeGrid?.stats?.hasData ? `${activeGrid.stats.maxZ.toFixed(2)}` : '—'}
+                        </div>
+                      </div>
+                      <div className="bg-[#0b0f17] border border-[#263248] rounded p-2">
+                        <div className="text-[10px] text-slate-400">Desnível</div>
+                        <div className="font-bold text-amber-300">
+                          {activeGrid?.stats?.hasData ? `${activeGrid.stats.rangeMm.toFixed(2)} mm` : '—'}
+                        </div>
+                      </div>
+                      <div className="bg-[#0b0f17] border border-[#263248] rounded p-2">
+                        <div className="text-[10px] text-slate-400">Pontos</div>
+                        <div className="font-bold text-emerald-300">
+                          {activeGrid?.stats?.hasData ? activeGrid.stats.measuredCount : 0}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

@@ -22,6 +22,8 @@ public static class ToolpathPlanner
         double rapidSpeed = Math.Max(40.0, profile.Axes.FirstOrDefault()?.MachiningSpeed * 5 ?? 120.0);
         double largeAngleThreshold = profile.LargeAngleDeg > 0 ? profile.LargeAngleDeg : 15.0;
         double currentAngle = 0.0;
+        bool useHeightMap = applyHeightMap && profile.HasActiveHeightMapData();
+        double heightMapSubStepMm = useHeightMap ? ResolveHeightMapSubStepMm(profile) : double.PositiveInfinity;
 
         foreach (var layer in activeLayers)
         {
@@ -87,8 +89,8 @@ public static class ToolpathPlanner
                         plan.EstimatedDurationSec += rapidDist / rapidSpeed;
                     }
 
-                    double baseZ = applyHeightMap && profile.HeightMap != null
-                        ? profile.HeightMap.SampleZ(start.X, start.Y)
+                    double baseZ = useHeightMap
+                        ? profile.SampleHeightCompensationMm(start.X, start.Y)
                         : 0.0;
                     double initialSegDepth = ComputeSegmentPassDepth(passDepth, layer.Operation, profile, pts[0], pts[1]);
 
@@ -121,8 +123,8 @@ public static class ToolpathPlanner
 
                         if (i > 0 && IsTangentialTool(layer.Operation) && deltaAngle > largeAngleThreshold)
                         {
-                            double cornerBaseZ = applyHeightMap && profile.HeightMap != null
-                                ? profile.HeightMap.SampleZ(p1.X, p1.Y)
+                            double cornerBaseZ = useHeightMap
+                                ? profile.SampleHeightCompensationMm(p1.X, p1.Y)
                                 : 0.0;
 
                             plan.Segments.Add(new MotionSegment
@@ -151,22 +153,52 @@ public static class ToolpathPlanner
                             plan.EstimatedDurationSec += 0.08;
                         }
 
-                        double endBaseZ = applyHeightMap && profile.HeightMap != null
-                            ? profile.HeightMap.SampleZ(p2.X, p2.Y)
-                            : 0.0;
-
-                        plan.Segments.Add(new MotionSegment
+                        if (useHeightMap && segLen > heightMapSubStepMm)
                         {
-                            Type = MotionSegmentType.Cut,
-                            X1 = p1.X, Y1 = p1.Y,
-                            X2 = p2.X, Y2 = p2.Y,
-                            Z = endBaseZ + segPassDepth,
-                            TangentialAngleDeg = angle,
-                            SpeedMmPerSec = speed,
-                            LayerId = layer.Id,
-                            Operation = layer.Operation,
-                            PassIndex = pass
-                        });
+                            int subCount = (int)Math.Ceiling(segLen / heightMapSubStepMm);
+                            for (int s = 0; s < subCount; s++)
+                            {
+                                double t0 = (double)s / subCount;
+                                double t1 = (double)(s + 1) / subCount;
+                                double sx1 = p1.X + (p2.X - p1.X) * t0;
+                                double sy1 = p1.Y + (p2.Y - p1.Y) * t0;
+                                double sx2 = p1.X + (p2.X - p1.X) * t1;
+                                double sy2 = p1.Y + (p2.Y - p1.Y) * t1;
+                                double endBaseZ = profile.SampleHeightCompensationMm(sx2, sy2);
+
+                                plan.Segments.Add(new MotionSegment
+                                {
+                                    Type = MotionSegmentType.Cut,
+                                    X1 = sx1, Y1 = sy1,
+                                    X2 = sx2, Y2 = sy2,
+                                    Z = endBaseZ + segPassDepth,
+                                    TangentialAngleDeg = angle,
+                                    SpeedMmPerSec = speed,
+                                    LayerId = layer.Id,
+                                    Operation = layer.Operation,
+                                    PassIndex = pass
+                                });
+                            }
+                        }
+                        else
+                        {
+                            double endBaseZ = useHeightMap
+                                ? profile.SampleHeightCompensationMm(p2.X, p2.Y)
+                                : 0.0;
+
+                            plan.Segments.Add(new MotionSegment
+                            {
+                                Type = MotionSegmentType.Cut,
+                                X1 = p1.X, Y1 = p1.Y,
+                                X2 = p2.X, Y2 = p2.Y,
+                                Z = endBaseZ + segPassDepth,
+                                TangentialAngleDeg = angle,
+                                SpeedMmPerSec = speed,
+                                LayerId = layer.Id,
+                                Operation = layer.Operation,
+                                PassIndex = pass
+                            });
+                        }
 
                         plan.TotalCutLengthMm += segLen;
                         plan.EstimatedDurationSec += segLen / speed;
@@ -506,6 +538,20 @@ public static class ToolpathPlanner
             }
         }
         return ordered;
+    }
+
+    private static double ResolveHeightMapSubStepMm(MachineProfile profile)
+    {
+        bool preferLocal = (profile.HeightMap?.UseTemporaryLocalMap ?? false) || (profile.LocalHeightMap?.Enabled ?? false);
+        var grid = (preferLocal && profile.LocalHeightMap != null && profile.LocalHeightMap.ComputeStats().HasData)
+            ? profile.LocalHeightMap
+            : profile.HeightMap;
+        if (grid == null)
+            return 30.0;
+
+        double stepX = grid.CountX > 1 && grid.SizeX > 0 ? grid.SizeX / (grid.CountX - 1) : 30.0;
+        double stepY = grid.CountY > 1 && grid.SizeY > 0 ? grid.SizeY / (grid.CountY - 1) : 30.0;
+        return Math.Clamp(Math.Min(stepX, stepY), 15.0, 50.0);
     }
 
     private static bool IsTangentialTool(CutOperationType op)

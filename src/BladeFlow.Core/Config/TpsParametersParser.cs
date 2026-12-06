@@ -247,6 +247,15 @@ public static class TpsParametersParser
         if (File.Exists(hmPath))
             profile.HeightMap = ParseHeightMap(hmPath);
 
+        var localHmPath = Path.Combine(folderPath, "LocalHeightMap.ini");
+        if (File.Exists(localHmPath))
+            profile.LocalHeightMap = ParseHeightMap(localHmPath);
+
+        double maxBed = Math.Max(tableW, tableH);
+        profile.Features.HasHeightMapSensor =
+            (profile.HeightMap != null && (profile.HeightMap.MeasureMode > 0 || profile.HeightMap.SensorPort > 0 || profile.HeightMap.ComputeStats().HasData)) ||
+            (profile.ModelType is MachineModelType.X9_2516 or MachineModelType.CZ && maxBed >= 1600.0);
+
         TpsToolCatalog.SyncProfileToolColors(profile);
 
         return profile;
@@ -359,7 +368,7 @@ public static class TpsParametersParser
         };
     }
 
-    private static HeightMapGrid ParseHeightMap(string path)
+    public static HeightMapGrid ParseHeightMap(string path)
     {
         var sec = ParseIniSections(path).GetValueOrDefault("HeightMapData") ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int cx = Math.Clamp(GetInt(sec, "m_ixCount", 0), 0, 500);
@@ -373,6 +382,10 @@ public static class TpsParametersParser
             SizeX = GetDouble(sec, "m_dSizeX", 0.0),
             SizeY = GetDouble(sec, "m_dSizeY", 0.0),
             Enabled = GetInt(sec, "m_bStartHeightMap", 0) == 1,
+            DisplayOnBed = GetInt(sec, "m_bDisplayHeightMap", 0) == 1,
+            UseTemporaryLocalMap = GetInt(sec, "m_bStartTemporaryHeightMap", 0) == 1,
+            MeasureMode = GetInt(sec, "m_bHeightMapMeasureMode", 1),
+            SensorPort = GetInt(sec, "m_comboPort4HeightMode", 15),
             ZValues = cx > 0 && cy > 0 ? new double[cx, cy] : new double[0, 0]
         };
 
@@ -383,7 +396,56 @@ public static class TpsParametersParser
                 grid.ZValues[ix, iy] = GetDouble(sec, $"Point_{ix}_{iy}_m_dzCoordinates", 0.0);
             }
         }
+        double refZ = GetDouble(sec, "m_dReferenceZ", 0.0);
+        if (Math.Abs(refZ) > 1e-6)
+        {
+            grid.ReferenceZ = refZ;
+        }
+        else
+        {
+            var stats = grid.ComputeStats();
+            if (stats.HasData)
+                grid.ReferenceZ = stats.MeanZ;
+        }
         return grid;
+    }
+
+    public static void WriteHeightMap(string path, HeightMapGrid grid)
+    {
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        int cx = Math.Clamp(grid.CountX, 0, 500);
+        int cy = Math.Clamp(grid.CountY, 0, 500);
+        var sb = new StringBuilder();
+        sb.AppendLine("[HeightMapData]");
+        sb.AppendLine(FormattableString.Invariant($"m_StartXPos={grid.StartX:e6}"));
+        sb.AppendLine(FormattableString.Invariant($"m_StartYPos={grid.StartY:e6}"));
+        sb.AppendLine(FormattableString.Invariant($"m_ixCount={cx}"));
+        sb.AppendLine(FormattableString.Invariant($"m_iyCount={cy}"));
+        sb.AppendLine(FormattableString.Invariant($"m_dSizeX={grid.SizeX:e6}"));
+        sb.AppendLine(FormattableString.Invariant($"m_dSizeY={grid.SizeY:e6}"));
+        sb.AppendLine($"m_bStartHeightMap={(grid.Enabled ? 1 : 0)}");
+        sb.AppendLine($"m_bDisplayHeightMap={(grid.DisplayOnBed ? 1 : 0)}");
+        sb.AppendLine($"m_bStartTemporaryHeightMap={(grid.UseTemporaryLocalMap ? 1 : 0)}");
+        sb.AppendLine($"m_bHeightMapMeasureMode={grid.MeasureMode}");
+        sb.AppendLine($"m_comboPort4HeightMode={grid.SensorPort}");
+        if (Math.Abs(grid.ReferenceZ) > 1e-6)
+            sb.AppendLine(FormattableString.Invariant($"m_dReferenceZ={grid.ReferenceZ:e6}"));
+
+        int lenX = grid.ZValues.GetLength(0);
+        int lenY = grid.ZValues.GetLength(1);
+        for (int ix = 0; ix < cx; ix++)
+        {
+            for (int iy = 0; iy < cy; iy++)
+            {
+                double val = ix < lenX && iy < lenY ? grid.ZValues[ix, iy] : 0.0;
+                sb.AppendLine(FormattableString.Invariant($"Point_{ix}_{iy}_m_dzCoordinates={val:e6}"));
+            }
+        }
+
+        File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
     }
 
     private static Dictionary<string, Dictionary<string, string>> ParseIniSections(string path)

@@ -74,6 +74,7 @@ interface MachineLibraryModalProps {
   onConfigureCustom: (familyCode: string, widthMm: number, heightMm: number, name: string) => Promise<void>;
   onSetOriginPosition: (originPosition: string | null, useFactory?: boolean) => Promise<void>;
   onSetVacuumZones: (cols: number, rows: number, useAuto?: boolean) => Promise<void>;
+  onToggleHeightMapSensor?: (enabled: boolean) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onImportTpsFolder: () => void;
   onSetProductionReady: (ready: boolean) => Promise<void>;
@@ -91,6 +92,7 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
   onConfigureCustom,
   onSetOriginPosition,
   onSetVacuumZones,
+  onToggleHeightMapSensor,
   onDeleteProfile,
   onImportTpsFolder,
   onSetProductionReady,
@@ -666,6 +668,34 @@ export const MachineLibraryModal: React.FC<MachineLibraryModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {onToggleHeightMapSensor && (
+              <label className="flex items-center justify-between gap-3 bg-[#0e1420] border border-[#263248] rounded-md px-3 py-2.5 cursor-pointer mt-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-200 flex items-center gap-2">
+                    <span>Sensor de Leitura de Altura da Mesa (HeightMap)</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                        activeProfile.features.hasHeightMapSensor
+                          ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                          : 'bg-slate-800 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {activeProfile.features.hasHeightMapSensor ? 'Suportado' : 'Não instalado'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    Permite mapear automaticamente as diferenças de altura da mesa para compensar o eixo Z durante o corte (habitual em modelos de grande formato como X9/CZ).
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeProfile.features.hasHeightMapSensor)}
+                  onChange={(e) => void onToggleHeightMapSensor(e.target.checked)}
+                  className="accent-cyan-500 w-4 h-4 shrink-0 cursor-pointer"
+                />
+              </label>
+            )}
           </div>
 
           {/* 6. Auto-detected / Imported TPSParameters & Custom Saved Presets */}

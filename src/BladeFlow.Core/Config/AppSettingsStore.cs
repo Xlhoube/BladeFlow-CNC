@@ -55,6 +55,7 @@ public sealed class SystemParamsOverrideRecord
     public double? CameraScaleB { get; set; }
     public List<AxisConfig>? Axes { get; set; }
     public PortMapping? Ports { get; set; }
+    public bool? HasHeightMapSensor { get; set; }
 }
 
 public sealed class AppSettings
@@ -109,6 +110,15 @@ public sealed class AppSettingsStore
     }
 
     public string FilePath => _filePath;
+
+    public string GetHeightMapFilePath(string profileId, bool isLocal)
+    {
+        string baseDir = Path.GetDirectoryName(_filePath) ?? Environment.CurrentDirectory;
+        string hmDir = Path.Combine(baseDir, "heightmaps");
+        string safeId = string.Concat((profileId ?? "default").Select(ch =>
+            char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_'));
+        return Path.Combine(hmDir, isLocal ? $"{safeId}_local.ini" : $"{safeId}.ini");
+    }
 
     public AppSettings Load()
     {

@@ -27,6 +27,7 @@ public sealed class MachineFeatures
     public bool TapeFunction { get; set; }
     public bool GcodeFunction { get; set; }
     public bool CameraEnabled { get; set; } = true;
+    public bool HasHeightMapSensor { get; set; }
 }
 
 public sealed class AxisConfig
@@ -149,8 +150,19 @@ public sealed class CameraConfig
     public double ScaleB { get; set; }
 }
 
+public sealed record HeightMapStats(
+    bool HasData,
+    double MinZ,
+    double MaxZ,
+    double MeanZ,
+    double ReferenceZ,
+    double RangeMm,
+    int MeasuredCount);
+
 public sealed class HeightMapGrid
 {
+    public const double MaxCompensationDeltaMm = 5.0;
+
     public double StartX { get; set; }
     public double StartY { get; set; }
     public int CountX { get; set; }
@@ -158,29 +170,87 @@ public sealed class HeightMapGrid
     public double SizeX { get; set; }
     public double SizeY { get; set; }
     public bool Enabled { get; set; }
+    public bool DisplayOnBed { get; set; }
+    public bool UseTemporaryLocalMap { get; set; }
+    public int MeasureMode { get; set; } = 1;
+    public int SensorPort { get; set; } = 15;
+    public double ReferenceZ { get; set; }
     public double[,] ZValues { get; set; } = new double[0, 0];
 
     /// <summary>
-    /// Performs clamped bilinear interpolation of Z height at machine coordinates (x, y).
+    /// Computes min, max, mean, reference, and total range over measured points.
+    /// Zero values are treated as unmeasured sentinels whenever non-zero points exist.
+    /// </summary>
+    public HeightMapStats ComputeStats()
+    {
+        int lenX = ZValues.GetLength(0);
+        int lenY = ZValues.GetLength(1);
+        int cx = Math.Min(CountX, lenX);
+        int cy = Math.Min(CountY, lenY);
+        if (cx <= 0 || cy <= 0)
+            return new HeightMapStats(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0);
+
+        double minNonZero = double.PositiveInfinity;
+        double maxNonZero = double.NegativeInfinity;
+        double sumNonZero = 0.0;
+        int nonZeroCount = 0;
+
+        for (int ix = 0; ix < cx; ix++)
+        {
+            for (int iy = 0; iy < cy; iy++)
+            {
+                double v = ZValues[ix, iy];
+                if (double.IsNaN(v) || double.IsInfinity(v)) continue;
+                if (Math.Abs(v) > 1e-6)
+                {
+                    if (v < minNonZero) minNonZero = v;
+                    if (v > maxNonZero) maxNonZero = v;
+                    sumNonZero += v;
+                    nonZeroCount++;
+                }
+            }
+        }
+
+        if (nonZeroCount == 0)
+            return new HeightMapStats(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0);
+
+        double meanZ = sumNonZero / nonZeroCount;
+        double refZ = Math.Abs(ReferenceZ) > 1e-6 ? ReferenceZ : meanZ;
+        return new HeightMapStats(
+            HasData: true,
+            MinZ: minNonZero,
+            MaxZ: maxNonZero,
+            MeanZ: meanZ,
+            ReferenceZ: refZ,
+            RangeMm: maxNonZero - minNonZero,
+            MeasuredCount: nonZeroCount);
+    }
+
+    /// <summary>
+    /// Performs clamped bilinear interpolation of raw Z height at machine coordinates (x, y).
     /// </summary>
     public double SampleZ(double x, double y)
     {
-        if (CountX <= 0 || CountY <= 0 || ZValues.GetLength(0) == 0 || ZValues.GetLength(1) == 0)
+        int lenX = ZValues.GetLength(0);
+        int lenY = ZValues.GetLength(1);
+        int cx = Math.Min(CountX, lenX);
+        int cy = Math.Min(CountY, lenY);
+        if (cx <= 0 || cy <= 0)
             return 0.0;
 
-        if (CountX == 1 && CountY == 1)
+        if (cx == 1 && cy == 1)
             return ZValues[0, 0];
 
-        double stepX = CountX > 1 && SizeX > 0 ? SizeX / (CountX - 1) : 1.0;
-        double stepY = CountY > 1 && SizeY > 0 ? SizeY / (CountY - 1) : 1.0;
+        double stepX = cx > 1 && SizeX > 0 ? SizeX / (cx - 1) : 1.0;
+        double stepY = cy > 1 && SizeY > 0 ? SizeY / (cy - 1) : 1.0;
 
-        double fx = Math.Clamp((x - StartX) / stepX, 0.0, CountX - 1);
-        double fy = Math.Clamp((y - StartY) / stepY, 0.0, CountY - 1);
+        double fx = Math.Clamp((x - StartX) / stepX, 0.0, cx - 1);
+        double fy = Math.Clamp((y - StartY) / stepY, 0.0, cy - 1);
 
         int x0 = (int)Math.Floor(fx);
         int y0 = (int)Math.Floor(fy);
-        int x1 = Math.Min(x0 + 1, CountX - 1);
-        int y1 = Math.Min(y0 + 1, CountY - 1);
+        int x1 = Math.Min(x0 + 1, cx - 1);
+        int y1 = Math.Min(y0 + 1, cy - 1);
 
         double tx = fx - x0;
         double ty = fy - y0;
@@ -193,6 +263,117 @@ public sealed class HeightMapGrid
         double z0 = z00 + (z10 - z00) * tx;
         double z1 = z01 + (z11 - z01) * tx;
         return z0 + (z1 - z0) * ty;
+    }
+
+    /// <summary>
+    /// Returns the signed Z deviation relative to the calibrated reference plane,
+    /// safely clamped to [-5.0, +5.0] mm so absolute probe coordinates never offset cut depth directly.
+    /// </summary>
+    public double SampleDeltaZ(double x, double y, bool clampToBounds = true)
+    {
+        var stats = ComputeStats();
+        if (!stats.HasData)
+            return 0.0;
+
+        int lenX = ZValues.GetLength(0);
+        int lenY = ZValues.GetLength(1);
+        int cx = Math.Min(CountX, lenX);
+        int cy = Math.Min(CountY, lenY);
+        if (cx <= 0 || cy <= 0)
+            return 0.0;
+
+        if (!clampToBounds && (x < StartX || x > StartX + SizeX || y < StartY || y > StartY + SizeY))
+            return 0.0;
+
+        double stepX = cx > 1 && SizeX > 0 ? SizeX / (cx - 1) : 1.0;
+        double stepY = cy > 1 && SizeY > 0 ? SizeY / (cy - 1) : 1.0;
+
+        double fx = Math.Clamp((x - StartX) / stepX, 0.0, cx - 1);
+        double fy = Math.Clamp((y - StartY) / stepY, 0.0, cy - 1);
+
+        int x0 = (int)Math.Floor(fx);
+        int y0 = (int)Math.Floor(fy);
+        int x1 = Math.Min(x0 + 1, cx - 1);
+        int y1 = Math.Min(y0 + 1, cy - 1);
+
+        double tx = fx - x0;
+        double ty = fy - y0;
+
+        double z00 = ResolveCellOrRef(ZValues[x0, y0], stats);
+        double z10 = ResolveCellOrRef(ZValues[x1, y0], stats);
+        double z01 = ResolveCellOrRef(ZValues[x0, y1], stats);
+        double z11 = ResolveCellOrRef(ZValues[x1, y1], stats);
+
+        double z0 = z00 + (z10 - z00) * tx;
+        double z1 = z01 + (z11 - z01) * tx;
+        double interpolated = z0 + (z1 - z0) * ty;
+        return Math.Clamp(interpolated - stats.ReferenceZ, -MaxCompensationDeltaMm, MaxCompensationDeltaMm);
+    }
+
+    private static double ResolveCellOrRef(double raw, HeightMapStats stats)
+    {
+        if (double.IsNaN(raw) || double.IsInfinity(raw))
+            return stats.ReferenceZ;
+        // Guard against partial INI scans where unmeasured cells remain 0.0 while valid heights sit around ~57 mm
+        if (Math.Abs(raw) <= 1e-6 && Math.Abs(stats.MeanZ) > 1.0)
+            return stats.ReferenceZ;
+        return raw;
+    }
+
+    public HeightMapGrid Clone() => new()
+    {
+        StartX = StartX,
+        StartY = StartY,
+        CountX = CountX,
+        CountY = CountY,
+        SizeX = SizeX,
+        SizeY = SizeY,
+        Enabled = Enabled,
+        DisplayOnBed = DisplayOnBed,
+        UseTemporaryLocalMap = UseTemporaryLocalMap,
+        MeasureMode = MeasureMode,
+        SensorPort = SensorPort,
+        ReferenceZ = ReferenceZ,
+        ZValues = (double[,])ZValues.Clone()
+    };
+
+    public double[][] ToJaggedArray()
+    {
+        int lenX = ZValues.GetLength(0);
+        int lenY = ZValues.GetLength(1);
+        int cx = Math.Min(CountX, lenX);
+        int cy = Math.Min(CountY, lenY);
+        if (cx <= 0 || cy <= 0)
+            return Array.Empty<double[]>();
+
+        var rows = new double[cx][];
+        for (int ix = 0; ix < cx; ix++)
+        {
+            rows[ix] = new double[cy];
+            for (int iy = 0; iy < cy; iy++)
+            {
+                rows[ix][iy] = ZValues[ix, iy];
+            }
+        }
+        return rows;
+    }
+
+    public static double[,] FromJaggedArray(double[][]? data, int countX, int countY)
+    {
+        int cx = Math.Clamp(countX, 0, 500);
+        int cy = Math.Clamp(countY, 0, 500);
+        var arr = new double[cx, cy];
+        if (data == null) return arr;
+        for (int ix = 0; ix < Math.Min(cx, data.Length); ix++)
+        {
+            var col = data[ix];
+            if (col == null) continue;
+            for (int iy = 0; iy < Math.Min(cy, col.Length); iy++)
+            {
+                arr[ix, iy] = col[iy];
+            }
+        }
+        return arr;
     }
 }
 
@@ -228,8 +409,39 @@ public sealed class MachineProfile
     public List<ToolInfoRecord> Tools { get; set; } = new();
     public CameraConfig Camera { get; set; } = new();
     public HeightMapGrid? HeightMap { get; set; }
+    public HeightMapGrid? LocalHeightMap { get; set; }
     public string SourceFolderPath { get; set; } = string.Empty;
     public string ModelFamily { get; set; } = string.Empty;
     public bool IsCatalogPreset { get; set; }
     public bool IsAutoDetected { get; set; }
+
+    /// <summary>
+    /// Samples the active height compensation delta (in mm) at machine coordinates (x, y),
+    /// giving precedence to LocalHeightMap within its regional bounds when temporary local mode is active.
+    /// </summary>
+    public double SampleHeightCompensationMm(double x, double y)
+    {
+        bool preferLocal = (HeightMap?.UseTemporaryLocalMap ?? false) || (LocalHeightMap?.Enabled ?? false);
+        if (preferLocal && LocalHeightMap != null && LocalHeightMap.ComputeStats().HasData)
+        {
+            if (x >= LocalHeightMap.StartX && x <= LocalHeightMap.StartX + LocalHeightMap.SizeX &&
+                y >= LocalHeightMap.StartY && y <= LocalHeightMap.StartY + LocalHeightMap.SizeY)
+            {
+                return LocalHeightMap.SampleDeltaZ(x, y, clampToBounds: false);
+            }
+        }
+
+        if (HeightMap != null && HeightMap.ComputeStats().HasData)
+            return HeightMap.SampleDeltaZ(x, y, clampToBounds: true);
+
+        return 0.0;
+    }
+
+    public bool HasActiveHeightMapData()
+    {
+        if (HeightMap != null && HeightMap.ComputeStats().HasData)
+            return true;
+        bool preferLocal = (HeightMap?.UseTemporaryLocalMap ?? false) || (LocalHeightMap?.Enabled ?? false);
+        return preferLocal && LocalHeightMap != null && LocalHeightMap.ComputeStats().HasData;
+    }
 }

@@ -132,6 +132,7 @@ export interface MachineProfile {
     tapeFunction: boolean;
     gcodeFunction: boolean;
     cameraEnabled: boolean;
+    hasHeightMapSensor?: boolean;
   };
   axes: AxisConfig[];
   cutters: CutterHeadConfig[];
@@ -160,6 +161,50 @@ export interface MachineProfile {
     sizeX: number;
     sizeY: number;
   };
+  heightMap?: HeightMapDto | null;
+  localHeightMap?: HeightMapDto | null;
+}
+
+export interface HeightMapStatsDto {
+  hasData: boolean;
+  minZ: number;
+  maxZ: number;
+  meanZ: number;
+  referenceZ: number;
+  rangeMm: number;
+  measuredCount: number;
+}
+
+export interface HeightMapDto {
+  startX: number;
+  startY: number;
+  countX: number;
+  countY: number;
+  sizeX: number;
+  sizeY: number;
+  enabled: boolean;
+  displayOnBed: boolean;
+  useTemporaryLocalMap: boolean;
+  measureMode: number;
+  sensorPort: number;
+  referenceZ: number;
+  stats: HeightMapStatsDto;
+  zGrid: number[][];
+}
+
+export interface HeightMapScanProgressDto {
+  active: boolean;
+  isLocal: boolean;
+  currentPoint: number;
+  totalPoints: number;
+  ix: number;
+  iy: number;
+  x: number;
+  y: number;
+  measuredZ: number;
+  minZ: number;
+  maxZ: number;
+  statusMessage: string;
 }
 
 export interface Point2D {

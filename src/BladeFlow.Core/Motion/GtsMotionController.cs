@@ -1,6 +1,9 @@
 using System;
+using System.Globalization;
 using System.IO;
+using System.IO.Ports;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using BladeFlow.Core.Models;
@@ -636,6 +639,267 @@ public sealed class GtsMotionController : IMotionController
         }
         Notify();
         return true;
+    }
+
+    public async Task<HeightMapGrid?> ScanHeightMapAsync(
+        HeightMapScanRequest request,
+        Action<HeightMapScanProgress>? onProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!CanMoveHardware(out var reason))
+        {
+            SetStatus(GetRunStateUnsafe(), reason);
+            return null;
+        }
+
+        if (request.MeasureMode == 0 && _profile.Ports.AutoHeightPort <= 0 && request.SensorPort <= 0)
+        {
+            SetStatus(GetRunStateUnsafe(), "Porta da sonda de altura não configurada.");
+            return null;
+        }
+
+        if (request.MeasureMode == 1 && request.SensorPort <= 0)
+        {
+            SetStatus(GetRunStateUnsafe(), "Porta COM do sensor laser de altura não configurada.");
+            return null;
+        }
+
+        _jobCts?.Cancel();
+        _jobCts?.Dispose();
+        _jobCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var linkedCt = _jobCts.Token;
+
+        double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+        double maxH = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+        int cx = Math.Clamp(request.CountX, 2, 50);
+        int cy = Math.Clamp(request.CountY, 2, 50);
+        double startX = Math.Clamp(request.StartX, 0.0, Math.Max(0.0, maxW - 10.0));
+        double startY = Math.Clamp(request.StartY, 0.0, Math.Max(0.0, maxH - 10.0));
+        double sizeX = Math.Clamp(request.SizeX > 1.0 ? request.SizeX : maxW, 10.0, maxW - startX);
+        double sizeY = Math.Clamp(request.SizeY > 1.0 ? request.SizeY : maxH, 10.0, maxH - startY);
+        int totalPoints = cx * cy;
+
+        bool prevVacuum;
+        lock (_stateLock)
+        {
+            prevVacuum = _state.Io.VacuumMasterOn;
+            _paused = false;
+            _state.RunState = MachineRunState.Running;
+            _state.JobProgress = 0.0;
+            _state.StatusMessage = request.IsLocal
+                ? $"A mapear área regional ({cx}×{cy} pts)..."
+                : $"A mapear altura da mesa ({cx}×{cy} pts)...";
+        }
+        Notify();
+
+        var grid = new HeightMapGrid
+        {
+            StartX = startX,
+            StartY = startY,
+            CountX = cx,
+            CountY = cy,
+            SizeX = sizeX,
+            SizeY = sizeY,
+            Enabled = true,
+            DisplayOnBed = true,
+            UseTemporaryLocalMap = request.IsLocal,
+            MeasureMode = request.MeasureMode,
+            SensorPort = request.SensorPort,
+            ZValues = new double[cx, cy]
+        };
+
+        SerialPort? laserSerial = null;
+        int done = 0;
+        double minZ = double.PositiveInfinity;
+        double maxZ = double.NegativeInfinity;
+
+        try
+        {
+            if (request.MeasureMode == 1)
+            {
+                laserSerial = new SerialPort($"COM{request.SensorPort}", 9600, Parity.None, 8, StopBits.One)
+                {
+                    ReadTimeout = 600,
+                    WriteTimeout = 600,
+                    NewLine = "\r\n"
+                };
+                laserSerial.Open();
+            }
+
+            if (request.ActivateVacuum)
+            {
+                SetVacuumMaster(true);
+                await Task.Delay(350, linkedCt);
+            }
+
+            if (!ExecuteTrapMove(3, 10.0, 15.0))
+                return null;
+            await WaitForAxisDoneAsync(3, linkedCt);
+
+            int probePort = _profile.Ports.AutoHeightPort > 0 ? _profile.Ports.AutoHeightPort : request.SensorPort;
+
+            for (int iy = 0; iy < cy; iy++)
+            {
+                bool reverseX = iy % 2 == 1;
+                for (int step = 0; step < cx; step++)
+                {
+                    linkedCt.ThrowIfCancellationRequested();
+                    if (IsSafetyTripped())
+                        return null;
+
+                    int ix = reverseX ? (cx - 1 - step) : step;
+                    double px = cx > 1 ? startX + sizeX * ix / (cx - 1) : startX;
+                    double py = cy > 1 ? startY + sizeY * iy / (cy - 1) : startY;
+
+                    double tx = ClampAxisTarget(1, px);
+                    double ty = ClampAxisTarget(2, py);
+                    if (!ExecuteTrapMove(1, tx, 80.0) || !ExecuteTrapMove(2, ty, 80.0))
+                        return null;
+                    await WaitForAxisDoneAsync(1, linkedCt);
+                    await WaitForAxisDoneAsync(2, linkedCt);
+
+                    double measuredZ;
+                    if (request.MeasureMode == 1)
+                    {
+                        await Task.Delay(80, linkedCt);
+                        measuredZ = ReadLaserSensorDisplacementMm(laserSerial!);
+                    }
+                    else
+                    {
+                        double zCursor = 10.0;
+                        bool triggered = false;
+                        while (zCursor >= -40.0 && !IsSafetyTripped() && !linkedCt.IsCancellationRequested)
+                        {
+                            zCursor -= 0.5;
+                            if (!ExecuteTrapMove(3, zCursor, 5.0))
+                                break;
+                            await WaitForAxisDoneAsync(3, linkedCt);
+
+                            int di;
+                            lock (_hwLock) _gts.GetDi(GtsNativeBridge.MC_GPI, out di);
+                            if (IsInputActive(di, probePort, _options.EStopActiveLow))
+                            {
+                                lock (_hwLock) _gts.Stop(1 << 2, 1 << 2);
+                                triggered = true;
+                                break;
+                            }
+                        }
+
+                        ExecuteTrapMove(3, 10.0, 15.0);
+                        await WaitForAxisDoneAsync(3, linkedCt);
+
+                        if (!triggered)
+                        {
+                            SetStatus(MachineRunState.Idle, $"Sonda sem contacto no ponto ({px:0}, {py:0}) até -40 mm.");
+                            return null;
+                        }
+                        measuredZ = zCursor;
+                    }
+
+                    grid.ZValues[ix, iy] = measuredZ;
+                    if (measuredZ < minZ) minZ = measuredZ;
+                    if (measuredZ > maxZ) maxZ = measuredZ;
+                    done++;
+
+                    string msg = $"Leitura mesa {done}/{totalPoints} · ({px:0}, {py:0}) → Z {measuredZ:0.000} mm";
+                    lock (_stateLock)
+                    {
+                        _state.JobProgress = (double)done / totalPoints;
+                        _state.StatusMessage = msg;
+                    }
+                    Notify();
+                    onProgress?.Invoke(new HeightMapScanProgress
+                    {
+                        Active = true,
+                        IsLocal = request.IsLocal,
+                        CurrentPoint = done,
+                        TotalPoints = totalPoints,
+                        Ix = ix,
+                        Iy = iy,
+                        X = px,
+                        Y = py,
+                        MeasuredZ = measuredZ,
+                        MinZ = minZ,
+                        MaxZ = maxZ,
+                        StatusMessage = msg
+                    });
+                }
+            }
+
+            var stats = grid.ComputeStats();
+            grid.ReferenceZ = stats.MeanZ;
+
+            onProgress?.Invoke(new HeightMapScanProgress
+            {
+                Active = false,
+                IsLocal = request.IsLocal,
+                CurrentPoint = totalPoints,
+                TotalPoints = totalPoints,
+                Ix = cx - 1,
+                Iy = cy - 1,
+                X = _state.X,
+                Y = _state.Y,
+                MeasuredZ = stats.MeanZ,
+                MinZ = stats.MinZ,
+                MaxZ = stats.MaxZ,
+                StatusMessage = $"Mapa da mesa concluído ({totalPoints} pts, desnível {stats.RangeMm:0.00} mm)"
+            });
+
+            return grid;
+        }
+        catch (OperationCanceledException)
+        {
+            onProgress?.Invoke(new HeightMapScanProgress
+            {
+                Active = false,
+                IsLocal = request.IsLocal,
+                CurrentPoint = done,
+                TotalPoints = totalPoints,
+                StatusMessage = "Leitura de altura da mesa cancelada."
+            });
+            return null;
+        }
+        catch (Exception ex)
+        {
+            SetStatus(MachineRunState.Idle, $"Falha na leitura de altura da mesa (COM{request.SensorPort}): {ex.Message}");
+            onProgress?.Invoke(new HeightMapScanProgress
+            {
+                Active = false,
+                IsLocal = request.IsLocal,
+                CurrentPoint = done,
+                TotalPoints = totalPoints,
+                StatusMessage = $"Erro na leitura: {ex.Message}"
+            });
+            return null;
+        }
+        finally
+        {
+            try { laserSerial?.Close(); laserSerial?.Dispose(); } catch { }
+            if (request.ActivateVacuum && !prevVacuum)
+                SetVacuumMaster(false);
+            lock (_stateLock)
+            {
+                _state.JobProgress = 0.0;
+                if (_state.RunState == MachineRunState.Running)
+                {
+                    _state.RunState = MachineRunState.Idle;
+                    if (done == totalPoints)
+                        _state.StatusMessage = $"Mapa da mesa concluído (Δ {(maxZ - minZ):0.00} mm)";
+                }
+            }
+            Notify();
+        }
+    }
+
+    private static double ReadLaserSensorDisplacementMm(SerialPort port)
+    {
+        port.DiscardInBuffer();
+        string raw = port.ReadLine();
+        var m = Regex.Match(raw ?? string.Empty, @"[-+]?\d+(?:[.,]\d+)?");
+        if (!m.Success)
+            throw new InvalidOperationException($"Resposta inválida do sensor laser: '{raw}'");
+        string normalized = m.Value.Replace(',', '.');
+        return double.Parse(normalized, CultureInfo.InvariantCulture);
     }
 
     public async Task StopAsync()

@@ -112,6 +112,36 @@ public sealed class ControllerState
     public DigitalIoSnapshot Io { get; set; } = new();
 }
 
+public sealed class HeightMapScanRequest
+{
+    public bool IsLocal { get; set; }
+    public double StartX { get; set; }
+    public double StartY { get; set; }
+    public double SizeX { get; set; } = 1000.0;
+    public double SizeY { get; set; } = 1000.0;
+    public int CountX { get; set; } = 10;
+    public int CountY { get; set; } = 10;
+    public int MeasureMode { get; set; } = 1;
+    public int SensorPort { get; set; } = 15;
+    public bool ActivateVacuum { get; set; } = true;
+}
+
+public sealed class HeightMapScanProgress
+{
+    public bool Active { get; set; }
+    public bool IsLocal { get; set; }
+    public int CurrentPoint { get; set; }
+    public int TotalPoints { get; set; }
+    public int Ix { get; set; }
+    public int Iy { get; set; }
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double MeasuredZ { get; set; }
+    public double MinZ { get; set; }
+    public double MaxZ { get; set; }
+    public string StatusMessage { get; set; } = string.Empty;
+}
+
 public interface IMotionController : IDisposable
 {
     ControllerMode Mode { get; }
@@ -128,6 +158,10 @@ public interface IMotionController : IDisposable
     Task<bool> MoveToAsync(double x, double y, double z, double speedMmPerSec, CancellationToken ct = default);
     Task SetWorkOriginHereAsync();
     Task<bool> MeasureToolHeightAsync();
+    Task<HeightMapGrid?> ScanHeightMapAsync(
+        HeightMapScanRequest request,
+        Action<HeightMapScanProgress>? onProgress = null,
+        CancellationToken cancellationToken = default);
     Task StopAsync();
     void EmergencyStop();
     bool ResetAlarm();

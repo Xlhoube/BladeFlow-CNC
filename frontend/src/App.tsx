@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { bridge, SAMPLE_PACKAGING_DOC } from './bridge/nativeBridge';
 import { resolveKeyboardJog, type KeyboardJogTier } from './constants/jog';
 import { TopBar } from './components/TopBar';
@@ -24,6 +24,7 @@ import type {
   CutterHeadConfig,
   CutPlan,
   DiagnosticExportResultDto,
+  HeightMapScanProgressDto,
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
@@ -35,7 +36,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.14');
+  const [appVersion, setAppVersion] = useState<string>('0.7.15');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -91,6 +92,27 @@ export const App: React.FC = () => {
   const jogInFlightRef = useRef(false);
   const [activeJogTier, setActiveJogTier] = useState<KeyboardJogTier | null>(null);
   const jogHudTimerRef = useRef<number | null>(null);
+  const [heightMapProgress, setHeightMapProgress] = useState<HeightMapScanProgressDto | null>(null);
+
+  const documentBounds = useMemo(() => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const layer of doc.layers) {
+      if (!layer.visible || layer.operation === 'Ignore') continue;
+      for (const path of layer.paths) {
+        for (const pt of path.points) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+    return { minX, minY, width: maxX - minX, height: maxY - minY };
+  }, [doc]);
 
   const refreshCommissioning = async () => {
     const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.get');
@@ -121,6 +143,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     let unsub: (() => void) | undefined;
     let unsubUpd: (() => void) | undefined;
+    let unsubHm: (() => void) | undefined;
     let autoCheckTimer: number | undefined;
     (async () => {
       const init = await bridge.invoke<{
@@ -161,6 +184,7 @@ export const App: React.FC = () => {
 
       unsub = bridge.subscribeTelemetry((st) => setState(st));
       unsubUpd = bridge.subscribeUpdateProgress((prog) => setUpdateProgress(prog));
+      unsubHm = bridge.subscribeHeightMapProgress((prog) => setHeightMapProgress(prog));
       autoCheckTimer = window.setTimeout(() => {
         void checkForUpdates(false);
       }, 1500);
@@ -168,6 +192,7 @@ export const App: React.FC = () => {
     return () => {
       unsub?.();
       unsubUpd?.();
+      unsubHm?.();
       if (autoCheckTimer !== undefined) window.clearTimeout(autoCheckTimer);
     };
   }, []);
@@ -180,7 +205,7 @@ export const App: React.FC = () => {
 
   const handleSelectProfile = async (id: string) => {
     const res = await bridge.invoke<
-      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean; document?: VectorDocument; plan?: CutPlan; state?: ControllerState }
+      MachineProfile | { activeProfile: MachineProfile; productionReady: boolean; document?: VectorDocument; plan?: CutPlan; jobOptions?: JobExecutionOptions; state?: ControllerState }
     >('profile.select', { profileId: id });
     if (!res) return;
     if ('activeProfile' in res) {
@@ -188,6 +213,7 @@ export const App: React.FC = () => {
       setProductionReady(Boolean(res.productionReady));
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
+      if (res.jobOptions) setJobOptions(res.jobOptions);
       if (res.state) setState(res.state);
     } else {
       setActiveProfile(res);
@@ -541,7 +567,7 @@ export const App: React.FC = () => {
     state,
   ]);
 
-  const syncProfilePayload = (res?: { profiles?: MachineProfile[]; activeProfile?: MachineProfile; plan?: CutPlan; document?: VectorDocument; state?: ControllerState }) => {
+  const syncProfilePayload = (res?: { profiles?: MachineProfile[]; activeProfile?: MachineProfile; plan?: CutPlan; document?: VectorDocument; state?: ControllerState; jobOptions?: JobExecutionOptions }) => {
     if (!res) return;
     if (res.activeProfile) {
       setActiveProfile(res.activeProfile);
@@ -551,7 +577,65 @@ export const App: React.FC = () => {
     }
     if (res.document) setDoc(res.document);
     if (res.plan) setPlan(res.plan);
+    if (res.jobOptions) setJobOptions(res.jobOptions);
     if (res.state) setState(res.state);
+  };
+
+  const handleConfigureHeightMap = async (params: Record<string, unknown>) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      plan: CutPlan;
+      jobOptions: JobExecutionOptions;
+    }>('heightMap.configure', params);
+    syncProfilePayload(res);
+  };
+
+  const handleScanHeightMap = async (params: Record<string, unknown>) => {
+    const res = await bridge.invoke<{
+      completed?: boolean;
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      plan: CutPlan;
+      jobOptions: JobExecutionOptions;
+    }>('heightMap.scan', params);
+    syncProfilePayload(res);
+  };
+
+  const handleCancelHeightMapScan = async () => {
+    await bridge.invoke('heightMap.cancelScan');
+  };
+
+  const handleClearHeightMap = async (isLocal: boolean) => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile;
+      plan: CutPlan;
+      jobOptions: JobExecutionOptions;
+    }>('heightMap.clear', { isLocal });
+    syncProfilePayload(res);
+  };
+
+  const handleImportHeightMap = async (isLocal: boolean) => {
+    if (!bridge.isHosted()) {
+      alert('Na aplicação desktop (.exe), selecciona o ficheiro HeightMap.ini.');
+      return;
+    }
+    const res = await bridge.invoke<{
+      imported?: boolean;
+      profiles?: MachineProfile[];
+      activeProfile?: MachineProfile;
+      plan?: CutPlan;
+    }>('heightMap.importIni', { isLocal });
+    syncProfilePayload(res);
+  };
+
+  const handleExportHeightMap = async (isLocal: boolean) => {
+    if (!bridge.isHosted()) {
+      alert('Exportação .ini disponível na aplicação desktop (.exe).');
+      return;
+    }
+    await bridge.invoke('heightMap.exportIni', { isLocal });
   };
 
   const handleSetOriginAtLaser = async () => {
@@ -1030,6 +1114,9 @@ export const App: React.FC = () => {
           onConfigureCustom={handleConfigureCustomMachine}
           onSetOriginPosition={handleSetOriginPosition}
           onSetVacuumZones={handleSetVacuumZones}
+          onToggleHeightMapSensor={(enabled) =>
+            handleConfigureHeightMap({ hasHeightMapSensor: enabled, isLocal: false })
+          }
           onDeleteProfile={handleDeleteProfile}
           onImportTpsFolder={() => void handleImportTpsFolder()}
           onSetProductionReady={handleSetProductionReady}
@@ -1043,6 +1130,8 @@ export const App: React.FC = () => {
           profile={activeProfile}
           state={state}
           initialTab={calibrationTab}
+          documentBounds={documentBounds}
+          heightMapProgress={heightMapProgress}
           onClose={() => setShowCalibrationModal(false)}
           onJog={async (axis, deltaMm, speedMmPerSec) => {
             await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
@@ -1061,6 +1150,12 @@ export const App: React.FC = () => {
           onSaveCameraOffset={handleSaveCameraOffset}
           onSaveCutterOffset={handleSaveCutterOffset}
           onSaveVCut={handleSaveVCut}
+          onConfigureHeightMap={handleConfigureHeightMap}
+          onScanHeightMap={handleScanHeightMap}
+          onCancelHeightMapScan={handleCancelHeightMapScan}
+          onClearHeightMap={handleClearHeightMap}
+          onImportHeightMap={handleImportHeightMap}
+          onExportHeightMap={handleExportHeightMap}
         />
       )}
 

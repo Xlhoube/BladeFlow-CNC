@@ -2,6 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControllerState, CutPlan, MachineProfile, VectorDocument } from '../types/cnc';
 import { resolveLayerTool } from '../constants/tools';
 import { getVacuumZoneLabel, resolveProfileVacuumGrid } from '../constants/vacuum';
+import {
+  heightDeltaToRgba,
+  resolveActiveHeightMap,
+  sampleGridDeltaMm,
+  sampleProfileHeightDeltaMm,
+} from '../constants/heightMap';
 import type { KeyboardJogTier } from '../constants/jog';
 
 interface BedCanvasProps {
@@ -125,6 +131,54 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     // Machine bed surface
     ctx.fillStyle = '#111927';
     ctx.fillRect(bedLeft, bedTop, bedW, bedH);
+
+    // Table surface HeightMap heatmap overlay (when model supports sensor & displayOnBed is enabled)
+    const activeHm = profile.features.hasHeightMapSensor ? resolveActiveHeightMap(profile) : null;
+    if (activeHm && activeHm.displayOnBed && activeHm.stats?.hasData && activeHm.zGrid?.length > 0) {
+      const cx = Math.min(activeHm.countX, activeHm.zGrid.length);
+      const cy = Math.min(activeHm.countY, activeHm.zGrid[0]?.length ?? 0);
+      if (cx >= 2 && cy >= 2) {
+        const refZ = Math.abs(activeHm.stats.referenceZ) > 1e-6 ? activeHm.stats.referenceZ : activeHm.stats.meanZ;
+        const maxAbs = Math.max(0.15, activeHm.stats.rangeMm * 0.5);
+        const stepX = activeHm.sizeX / (cx - 1);
+        const stepY = activeHm.sizeY / (cy - 1);
+        for (let ix = 0; ix < cx; ix++) {
+          const x0 = Math.max(activeHm.startX, activeHm.startX + (ix - 0.5) * stepX);
+          const x1 = Math.min(activeHm.startX + activeHm.sizeX, activeHm.startX + (ix + 0.5) * stepX);
+          for (let iy = 0; iy < cy; iy++) {
+            const raw = activeHm.zGrid[ix]?.[iy] ?? refZ;
+            const val = Math.abs(raw) <= 1e-6 && Math.abs(activeHm.stats.meanZ) > 1 ? refZ : raw;
+            const delta = Math.max(-5, Math.min(5, val - refZ));
+            const y0 = Math.max(activeHm.startY, activeHm.startY + (iy - 0.5) * stepY);
+            const y1 = Math.min(activeHm.startY + activeHm.sizeY, activeHm.startY + (iy + 0.5) * stepY);
+            const pA = toScreen(x0, y0);
+            const pB = toScreen(x1, y1);
+            const rx = Math.min(pA.sx, pB.sx);
+            const ry = Math.min(pA.sy, pB.sy);
+            const rw = Math.max(1, Math.abs(pB.sx - pA.sx));
+            const rh = Math.max(1, Math.abs(pB.sy - pA.sy));
+            ctx.fillStyle = heightDeltaToRgba(delta, maxAbs, 0.36);
+            ctx.fillRect(rx, ry, rw, rh);
+          }
+        }
+
+        if (activeHm.useTemporaryLocalMap) {
+          const lA = toScreen(activeHm.startX, activeHm.startY);
+          const lB = toScreen(activeHm.startX + activeHm.sizeX, activeHm.startY + activeHm.sizeY);
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(
+            Math.min(lA.sx, lB.sx),
+            Math.min(lA.sy, lB.sy),
+            Math.abs(lB.sx - lA.sx),
+            Math.abs(lB.sy - lA.sy)
+          );
+          ctx.restore();
+        }
+      }
+    }
 
     // Vacuum zones (dynamic cols x rows across bed: row 0 = Frente, row vacRows-1 = Trás)
     if (showVacuumZones || vacuumPaintMode !== null) {
@@ -627,14 +681,36 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
       </div>
 
       {/* HUD Bottom-Right Coordinates */}
-      <div className="absolute bottom-3 right-3 bg-[#111827]/90 border border-[#263248] rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300 flex items-center gap-4">
-        <span>
-          Rato: X {cursorMm.x.toFixed(1)} · Y {cursorMm.y.toFixed(1)} mm
-        </span>
-        <span className="text-cyan-400">
-          Cabeça: X {state.x.toFixed(1)} · Y {state.y.toFixed(1)} · Z {state.z.toFixed(1)} · A {state.angleDeg.toFixed(0)}°
-        </span>
-      </div>
+      {(() => {
+        const hmOverlay = profile.features.hasHeightMapSensor ? resolveActiveHeightMap(profile) : null;
+        const showHmOverlay = Boolean(hmOverlay?.displayOnBed && hmOverlay?.stats?.hasData);
+        const cursorDz =
+          showHmOverlay && hmOverlay
+            ? hmOverlay.useTemporaryLocalMap
+              ? sampleGridDeltaMm(hmOverlay, cursorMm.x, cursorMm.y, false)
+              : sampleProfileHeightDeltaMm(profile, cursorMm.x, cursorMm.y)
+            : null;
+        return (
+          <div className="absolute bottom-3 right-3 bg-[#111827]/90 border border-[#263248] rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300 flex items-center gap-4">
+            <span>
+              Rato: X {cursorMm.x.toFixed(1)} · Y {cursorMm.y.toFixed(1)} mm
+              {cursorDz !== null && (
+                <span className="ml-2 text-emerald-300">
+                  · ΔZ {cursorDz >= 0 ? '+' : ''}{cursorDz.toFixed(2)} mm
+                </span>
+              )}
+            </span>
+            {showHmOverlay && hmOverlay?.stats && (
+              <span className="text-amber-300">
+                Mapa: Δ {hmOverlay.stats.rangeMm.toFixed(2)} mm
+              </span>
+            )}
+            <span className="text-cyan-400">
+              Cabeça: X {state.x.toFixed(1)} · Y {state.y.toFixed(1)} · Z {state.z.toFixed(1)} · A {state.angleDeg.toFixed(0)}°
+            </span>
+          </div>
+        );
+      })()}
     </div>
   );
 };

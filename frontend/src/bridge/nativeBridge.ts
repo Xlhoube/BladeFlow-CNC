@@ -10,6 +10,8 @@ import type {
   CutOperationType,
   CutPlan,
   CutterHeadConfig,
+  HeightMapDto,
+  HeightMapScanProgressDto,
   JobExecutionOptions,
   MachineProfile,
   SpindleConfig,
@@ -57,6 +59,7 @@ interface RpcEvent {
 
 type TelemetryListener = (state: ControllerState) => void;
 type UpdateProgressListener = (progress: UpdateProgressDto) => void;
+type HeightMapProgressListener = (progress: HeightMapScanProgressDto) => void;
 
 const EXPECTED_TECH_HASH = 'eeb2d2bec53a678e3b7bc11d3cc9d2fe09822f46e7eb6077283fcbcfff67cc17';
 
@@ -127,6 +130,7 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       tapeFunction: true,
       gcodeFunction: true,
       cameraEnabled: true,
+      hasHeightMapSensor: true,
     },
     axes: [
       { index: 0, name: 'X1', pulseStep: 119.873, maxTravel: 2560, minTravel: 0, homingSpeed: 7, machiningSpeed: 15, manualAcc: 1, manualDec: 0.8 },
@@ -183,6 +187,7 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       tapeFunction: true,
       gcodeFunction: true,
       cameraEnabled: true,
+      hasHeightMapSensor: false,
     },
     axes: [
       { index: 0, name: 'X1', pulseStep: 200, maxTravel: 975, minTravel: -115, homingSpeed: 4, machiningSpeed: 15, manualAcc: 1, manualDec: 0.8 },
@@ -235,6 +240,7 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       tapeFunction: false,
       gcodeFunction: true,
       cameraEnabled: true,
+      hasHeightMapSensor: true,
     },
     axes: [
       { index: 0, name: 'X1', pulseStep: 119.873, maxTravel: 2560, minTravel: 0, homingSpeed: 7, machiningSpeed: 15, manualAcc: 1, manualDec: 0.8 },
@@ -457,6 +463,7 @@ class NativeBridge {
   private pending = new Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
   private telemetryListeners = new Set<TelemetryListener>();
   private updateProgressListeners = new Set<UpdateProgressListener>();
+  private heightMapProgressListeners = new Set<HeightMapProgressListener>();
   private mockProfiles = [...SAMPLE_PROFILES];
   private mockActiveProfile = SAMPLE_PROFILES[0];
   private mockOrigDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
@@ -546,6 +553,11 @@ class NativeBridge {
           this.updateProgressListeners.forEach((cb) => cb(prog));
           return;
         }
+        if (msg.event === 'heightMapProgress') {
+          const prog = msg.data as HeightMapScanProgressDto;
+          this.heightMapProgressListeners.forEach((cb) => cb(prog));
+          return;
+        }
         if (msg.id && this.pending.has(msg.id)) {
           const entry = this.pending.get(msg.id)!;
           this.pending.delete(msg.id);
@@ -574,6 +586,13 @@ class NativeBridge {
     this.updateProgressListeners.add(cb);
     return () => {
       this.updateProgressListeners.delete(cb);
+    };
+  }
+
+  public subscribeHeightMapProgress(cb: HeightMapProgressListener): () => void {
+    this.heightMapProgressListeners.add(cb);
+    return () => {
+      this.heightMapProgressListeners.delete(cb);
     };
   }
 
@@ -810,7 +829,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.14',
+          appVersion: '0.7.15',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1572,6 +1591,187 @@ class NativeBridge {
           ],
         };
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
+      }
+      case 'heightMap.configure': {
+        if (typeof params.hasHeightMapSensor === 'boolean') {
+          this.mockActiveProfile = {
+            ...this.mockActiveProfile,
+            features: {
+              ...this.mockActiveProfile.features,
+              hasHeightMapSensor: params.hasHeightMapSensor,
+            },
+          };
+        }
+        const isLocal = Boolean(params.isLocal);
+        const prevGrid: HeightMapDto = (isLocal ? this.mockActiveProfile.localHeightMap : this.mockActiveProfile.heightMap) ?? {
+          startX: 0,
+          startY: 0,
+          countX: isLocal ? 5 : 10,
+          countY: isLocal ? 5 : 10,
+          sizeX: isLocal ? 500 : this.mockActiveProfile.tableWidthMm,
+          sizeY: isLocal ? 500 : this.mockActiveProfile.tableHeightMm,
+          enabled: false,
+          displayOnBed: false,
+          useTemporaryLocalMap: isLocal,
+          measureMode: 1,
+          sensorPort: 15,
+          referenceZ: 0,
+          stats: { hasData: false, minZ: 0, maxZ: 0, meanZ: 0, referenceZ: 0, rangeMm: 0, measuredCount: 0 },
+          zGrid: [],
+        };
+        const cx = Math.max(2, Math.min(50, Number(params.countX ?? prevGrid.countX)));
+        const cy = Math.max(2, Math.min(50, Number(params.countY ?? prevGrid.countY)));
+        const sizeChanged = cx !== prevGrid.countX || cy !== prevGrid.countY;
+        const enabled = typeof params.enabled === 'boolean' ? params.enabled : prevGrid.enabled;
+        const nextGrid: HeightMapDto = {
+          ...prevGrid,
+          startX: Number(params.startX ?? prevGrid.startX),
+          startY: Number(params.startY ?? prevGrid.startY),
+          sizeX: Number(params.sizeX ?? prevGrid.sizeX),
+          sizeY: Number(params.sizeY ?? prevGrid.sizeY),
+          countX: cx,
+          countY: cy,
+          measureMode: Number(params.measureMode ?? prevGrid.measureMode),
+          sensorPort: Number(params.sensorPort ?? prevGrid.sensorPort),
+          displayOnBed: typeof params.displayOnBed === 'boolean' ? params.displayOnBed : prevGrid.displayOnBed,
+          useTemporaryLocalMap:
+            typeof params.useTemporaryLocalMap === 'boolean' ? params.useTemporaryLocalMap : prevGrid.useTemporaryLocalMap,
+          enabled,
+          zGrid: sizeChanged ? Array.from({ length: cx }, () => Array(cy).fill(0)) : prevGrid.zGrid,
+          stats: sizeChanged
+            ? { hasData: false, minZ: 0, maxZ: 0, meanZ: 0, referenceZ: 0, rangeMm: 0, measuredCount: 0 }
+            : prevGrid.stats,
+        };
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          heightMap: isLocal
+            ? this.mockActiveProfile.heightMap
+              ? { ...this.mockActiveProfile.heightMap, useTemporaryLocalMap: nextGrid.useTemporaryLocalMap }
+              : this.mockActiveProfile.heightMap
+            : nextGrid,
+          localHeightMap: isLocal ? nextGrid : this.mockActiveProfile.localHeightMap,
+        };
+        if (typeof params.enabled === 'boolean') {
+          this.mockJobOptions.applyHeightMap = enabled && Boolean(this.mockActiveProfile.features.hasHeightMapSensor);
+        }
+        this.syncMockProfileAndDoc();
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          plan: buildMockCutPlan(this.mockDoc),
+          jobOptions: this.mockJobOptions,
+        };
+      }
+      case 'heightMap.scan': {
+        const isLocal = Boolean(params.isLocal);
+        const cx = Math.max(2, Math.min(50, Number(params.countX ?? (isLocal ? 5 : 10))));
+        const cy = Math.max(2, Math.min(50, Number(params.countY ?? (isLocal ? 5 : 10))));
+        const startX = Number(params.startX ?? 0);
+        const startY = Number(params.startY ?? 0);
+        const sizeX = Number(params.sizeX ?? this.mockActiveProfile.tableWidthMm);
+        const sizeY = Number(params.sizeY ?? this.mockActiveProfile.tableHeightMm);
+        const total = cx * cy;
+        const zGrid: number[][] = Array.from({ length: cx }, () => Array(cy).fill(0));
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        let sumZ = 0;
+        let done = 0;
+        for (let iy = 0; iy < cy; iy++) {
+          for (let ix = 0; ix < cx; ix++) {
+            const px = cx > 1 ? startX + (sizeX * ix) / (cx - 1) : startX;
+            const py = cy > 1 ? startY + (sizeY * iy) / (cy - 1) : startY;
+            const val = Number(
+              (
+                57.6 +
+                0.22 * Math.sin(px / 420) * Math.cos(py / 380) +
+                0.12 * (px / Math.max(1, this.mockActiveProfile.tableWidthMm) - 0.5) -
+                0.08 * (py / Math.max(1, this.mockActiveProfile.tableHeightMm) - 0.5)
+              ).toFixed(4)
+            );
+            zGrid[ix][iy] = val;
+            minZ = Math.min(minZ, val);
+            maxZ = Math.max(maxZ, val);
+            sumZ += val;
+            done++;
+          }
+        }
+        const meanZ = sumZ / total;
+        const scanned: HeightMapDto = {
+          startX,
+          startY,
+          countX: cx,
+          countY: cy,
+          sizeX,
+          sizeY,
+          enabled: true,
+          displayOnBed: true,
+          useTemporaryLocalMap: isLocal,
+          measureMode: Number(params.measureMode ?? 1),
+          sensorPort: Number(params.sensorPort ?? 15),
+          referenceZ: meanZ,
+          stats: {
+            hasData: true,
+            minZ,
+            maxZ,
+            meanZ,
+            referenceZ: meanZ,
+            rangeMm: maxZ - minZ,
+            measuredCount: total,
+          },
+          zGrid,
+        };
+        this.heightMapProgressListeners.forEach((cb) =>
+          cb({
+            active: false,
+            isLocal,
+            currentPoint: total,
+            totalPoints: total,
+            ix: cx - 1,
+            iy: cy - 1,
+            x: startX + sizeX,
+            y: startY + sizeY,
+            measuredZ: meanZ,
+            minZ,
+            maxZ,
+            statusMessage: `Mapa concluído (${total} pts, desnível ${(maxZ - minZ).toFixed(2)} mm)`,
+          })
+        );
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          heightMap: isLocal
+            ? this.mockActiveProfile.heightMap
+              ? { ...this.mockActiveProfile.heightMap, useTemporaryLocalMap: true }
+              : this.mockActiveProfile.heightMap
+            : scanned,
+          localHeightMap: isLocal ? scanned : this.mockActiveProfile.localHeightMap,
+        };
+        this.mockJobOptions.applyHeightMap = true;
+        this.syncMockProfileAndDoc();
+        return {
+          completed: true,
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          plan: buildMockCutPlan(this.mockDoc),
+          jobOptions: this.mockJobOptions,
+        };
+      }
+      case 'heightMap.cancelScan':
+        return { cancelled: true };
+      case 'heightMap.clear': {
+        const isLocal = Boolean(params.isLocal);
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          heightMap: isLocal ? this.mockActiveProfile.heightMap : null,
+          localHeightMap: isLocal ? null : this.mockActiveProfile.localHeightMap,
+        };
+        this.mockJobOptions.applyHeightMap = false;
+        this.syncMockProfileAndDoc();
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          plan: buildMockCutPlan(this.mockDoc),
+          jobOptions: this.mockJobOptions,
+        };
       }
       case 'motion.spindle':
         this.mockState.io.spindleOn = Boolean(params.enabled);

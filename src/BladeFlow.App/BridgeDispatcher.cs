@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.14";
+    public const string AppVersion = "0.7.15";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -64,6 +64,8 @@ public sealed class BridgeDispatcher : IDisposable
 
         _activeProfile = _profiles.FirstOrDefault(p => string.Equals(p.Id, _settings.ActiveProfileId, StringComparison.OrdinalIgnoreCase))
                          ?? _profiles[0];
+        _jobOptions.ApplyHeightMap = _activeProfile.Features.HasHeightMapSensor &&
+            ((_activeProfile.HeightMap?.Enabled ?? false) || (_activeProfile.LocalHeightMap?.Enabled ?? false));
 
         _hardwareSafety = new HardwareSafetyOptions
         {
@@ -284,6 +286,12 @@ public sealed class BridgeDispatcher : IDisposable
         _emitEventJson(payload);
     }
 
+    private void EmitHeightMapProgress(HeightMapScanProgress prog)
+    {
+        var payload = JsonSerializer.Serialize(new { eventName = "heightMapProgress", @event = "heightMapProgress", data = prog }, JsonOptions);
+        _emitEventJson(payload);
+    }
+
     public async Task<string> HandleMessageAsync(string rawJson)
     {
         string id = "";
@@ -362,6 +370,12 @@ public sealed class BridgeDispatcher : IDisposable
                 "calibration.saveVCut" => SaveVCutCalibration(p),
                 "calibration.cutTestCircle" => CutTestCircle(p),
                 "calibration.generateVCutTest" => GenerateVCutTest(p),
+                "heightMap.configure" => ConfigureHeightMap(p),
+                "heightMap.scan" => await ScanHeightMapAsync(p),
+                "heightMap.cancelScan" => await CancelHeightMapScanAsync(),
+                "heightMap.clear" => ClearHeightMap(p),
+                "heightMap.importIni" => await ImportHeightMapOnUiAsync(p),
+                "heightMap.exportIni" => await ExportHeightMapOnUiAsync(p),
                 "commissioning.get" => BuildCommissioningSnapshot(),
                 "commissioning.setStep" => UpdateCommissioningStep(p),
                 "commissioning.reset" => ResetCommissioning(),
@@ -700,6 +714,8 @@ public sealed class BridgeDispatcher : IDisposable
         _camera.UpdateParameters(_settings.Camera ?? BuildCameraParamsFromProfile(_activeProfile));
         TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
         TpsToolCatalog.SyncDocumentLayersWithProfile(_originalDocument, _activeProfile);
+        _jobOptions.ApplyHeightMap = _activeProfile.Features.HasHeightMapSensor &&
+            ((_activeProfile.HeightMap?.Enabled ?? false) || (_activeProfile.LocalHeightMap?.Enabled ?? false));
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog($"Perfil alterado para '{_activeProfile.Name}'.");
         return new
@@ -708,6 +724,7 @@ public sealed class BridgeDispatcher : IDisposable
             productionReady = ready,
             document = _document,
             plan = _plan,
+            jobOptions = _jobOptions,
             state = _controller.GetState()
         };
     }
@@ -1547,6 +1564,7 @@ public sealed class BridgeDispatcher : IDisposable
 
         if (_settings.SystemOverridesByProfile.TryGetValue(profile.Id, out var sysOv))
         {
+            if (sysOv.HasHeightMapSensor.HasValue) profile.Features.HasHeightMapSensor = sysOv.HasHeightMapSensor.Value;
             if (sysOv.AutoToolHeightX.HasValue) profile.AutoToolHeightX = sysOv.AutoToolHeightX.Value;
             if (sysOv.AutoToolHeightY.HasValue) profile.AutoToolHeightY = sysOv.AutoToolHeightY.Value;
             if (sysOv.LargeAngleDeg.HasValue) profile.LargeAngleDeg = sysOv.LargeAngleDeg.Value;
@@ -1603,12 +1621,25 @@ public sealed class BridgeDispatcher : IDisposable
                 };
             }
         }
+
+        string savedGlobalHm = _settingsStore.GetHeightMapFilePath(profile.Id, isLocal: false);
+        if (File.Exists(savedGlobalHm))
+        {
+            try { profile.HeightMap = TpsParametersParser.ParseHeightMap(savedGlobalHm); } catch { }
+        }
+
+        string savedLocalHm = _settingsStore.GetHeightMapFilePath(profile.Id, isLocal: true);
+        if (File.Exists(savedLocalHm))
+        {
+            try { profile.LocalHeightMap = TpsParametersParser.ParseHeightMap(savedLocalHm); } catch { }
+        }
     }
 
     private void SaveSystemOverridesFromProfile(MachineProfile profile)
     {
         _settings.SystemOverridesByProfile[profile.Id] = new SystemParamsOverrideRecord
         {
+            HasHeightMapSensor = profile.Features.HasHeightMapSensor,
             AutoToolHeightX = profile.AutoToolHeightX,
             AutoToolHeightY = profile.AutoToolHeightY,
             LargeAngleDeg = profile.LargeAngleDeg,
@@ -1870,6 +1901,289 @@ public sealed class BridgeDispatcher : IDisposable
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog($"Padrão bidireccional V-Cut carregado em ({ox:0.0}, {oy:0.0}) · T{headIndex + 1}.");
         return new { document = _document, plan = _plan };
+    }
+
+    private HeightMapGrid EnsureHeightMapGrid(MachineProfile profile, bool isLocal)
+    {
+        var existing = isLocal ? profile.LocalHeightMap : profile.HeightMap;
+        if (existing != null)
+            return existing;
+
+        int defCx = isLocal ? 5 : 10;
+        int defCy = isLocal ? 5 : 10;
+        double defSizeX = isLocal ? Math.Min(500.0, profile.TableWidthMm) : profile.TableWidthMm;
+        double defSizeY = isLocal ? Math.Min(500.0, profile.TableHeightMm) : profile.TableHeightMm;
+        var created = new HeightMapGrid
+        {
+            StartX = 0.0,
+            StartY = 0.0,
+            CountX = defCx,
+            CountY = defCy,
+            SizeX = defSizeX,
+            SizeY = defSizeY,
+            Enabled = false,
+            DisplayOnBed = false,
+            UseTemporaryLocalMap = isLocal,
+            MeasureMode = 1,
+            SensorPort = 15,
+            ZValues = new double[defCx, defCy]
+        };
+        if (isLocal) profile.LocalHeightMap = created;
+        else profile.HeightMap = created;
+        return created;
+    }
+
+    private object ConfigureHeightMap(JsonElement p)
+    {
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("hasHeightMapSensor", out var hsEl))
+        {
+            _activeProfile.Features.HasHeightMapSensor = hsEl.ValueKind == JsonValueKind.True;
+            SaveSystemOverridesFromProfile(_activeProfile);
+        }
+
+        bool isLocal = GetBool(p, "isLocal");
+        var grid = EnsureHeightMapGrid(_activeProfile, isLocal);
+
+        if (p.ValueKind == JsonValueKind.Object)
+        {
+            if (p.TryGetProperty("startX", out var sxEl) && sxEl.TryGetDouble(out double sx))
+                grid.StartX = Math.Clamp(sx, 0.0, Math.Max(0.0, _activeProfile.TableWidthMm - 10.0));
+            if (p.TryGetProperty("startY", out var syEl) && syEl.TryGetDouble(out double sy))
+                grid.StartY = Math.Clamp(sy, 0.0, Math.Max(0.0, _activeProfile.TableHeightMm - 10.0));
+            if (p.TryGetProperty("sizeX", out var wEl) && wEl.TryGetDouble(out double sizeX))
+                grid.SizeX = Math.Clamp(sizeX, 10.0, Math.Max(10.0, _activeProfile.TableWidthMm - grid.StartX));
+            if (p.TryGetProperty("sizeY", out var hEl) && hEl.TryGetDouble(out double sizeY))
+                grid.SizeY = Math.Clamp(sizeY, 10.0, Math.Max(10.0, _activeProfile.TableHeightMm - grid.StartY));
+
+            int newCx = p.TryGetProperty("countX", out var cxEl) && cxEl.TryGetInt32(out int cxVal) ? Math.Clamp(cxVal, 2, 50) : grid.CountX;
+            int newCy = p.TryGetProperty("countY", out var cyEl) && cyEl.TryGetInt32(out int cyVal) ? Math.Clamp(cyVal, 2, 50) : grid.CountY;
+            if (newCx != grid.CountX || newCy != grid.CountY)
+            {
+                grid.CountX = newCx;
+                grid.CountY = newCy;
+                grid.ZValues = new double[newCx, newCy];
+                grid.ReferenceZ = 0.0;
+            }
+
+            if (p.TryGetProperty("measureMode", out var mmEl) && mmEl.TryGetInt32(out int mmVal))
+                grid.MeasureMode = mmVal == 0 ? 0 : 1;
+            if (p.TryGetProperty("sensorPort", out var spEl) && spEl.TryGetInt32(out int spVal))
+                grid.SensorPort = Math.Clamp(spVal, 0, 32);
+            if (p.TryGetProperty("referenceZ", out var rzEl) && rzEl.TryGetDouble(out double rzVal))
+                grid.ReferenceZ = rzVal;
+            if (p.TryGetProperty("displayOnBed", out var dbEl))
+                grid.DisplayOnBed = dbEl.ValueKind == JsonValueKind.True;
+            if (p.TryGetProperty("useTemporaryLocalMap", out var ulEl))
+            {
+                bool useLocal = ulEl.ValueKind == JsonValueKind.True;
+                EnsureHeightMapGrid(_activeProfile, false).UseTemporaryLocalMap = useLocal;
+                grid.UseTemporaryLocalMap = useLocal;
+            }
+            if (p.TryGetProperty("enabled", out var enEl))
+            {
+                bool en = enEl.ValueKind == JsonValueKind.True;
+                grid.Enabled = en;
+                _jobOptions.ApplyHeightMap = en && _activeProfile.Features.HasHeightMapSensor;
+            }
+        }
+
+        TpsParametersParser.WriteHeightMap(_settingsStore.GetHeightMapFilePath(_activeProfile.Id, isLocal), grid);
+        if (isLocal && _activeProfile.HeightMap != null)
+            TpsParametersParser.WriteHeightMap(_settingsStore.GetHeightMapFilePath(_activeProfile.Id, false), _activeProfile.HeightMap);
+        SaveSettings();
+
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Configuração HeightMap ({(isLocal ? "Regional" : "Mesa Completa")}) actualizada ({grid.CountX}×{grid.CountY} pts).");
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            plan = _plan,
+            jobOptions = _jobOptions
+        };
+    }
+
+    private async Task<object> ScanHeightMapAsync(JsonElement p)
+    {
+        if (!_activeProfile.Features.HasHeightMapSensor)
+            throw new InvalidOperationException("Este modelo de máquina não está configurado com sensor de altura de mesa.");
+
+        var st = _controller.GetState();
+        if (st.MonitorOnly)
+            throw new InvalidOperationException("Modo Só Leitura activo — desactive em Controlo Manual para executar o mapeamento da mesa.");
+        if (_controller.Mode == ControllerMode.GtsHardware && !st.ServoEnabled)
+            throw new InvalidOperationException("Active os servos antes de iniciar a leitura de altura da mesa.");
+
+        bool isLocal = GetBool(p, "isLocal");
+        var baseGrid = EnsureHeightMapGrid(_activeProfile, isLocal);
+        var req = new HeightMapScanRequest
+        {
+            IsLocal = isLocal,
+            StartX = GetDouble(p, "startX", baseGrid.StartX),
+            StartY = GetDouble(p, "startY", baseGrid.StartY),
+            SizeX = GetDouble(p, "sizeX", baseGrid.SizeX > 1 ? baseGrid.SizeX : _activeProfile.TableWidthMm),
+            SizeY = GetDouble(p, "sizeY", baseGrid.SizeY > 1 ? baseGrid.SizeY : _activeProfile.TableHeightMm),
+            CountX = Math.Clamp(GetInt(p, "countX", Math.Max(2, baseGrid.CountX)), 2, 50),
+            CountY = Math.Clamp(GetInt(p, "countY", Math.Max(2, baseGrid.CountY)), 2, 50),
+            MeasureMode = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("measureMode", out var mmEl) && mmEl.TryGetInt32(out int mm) ? (mm == 0 ? 0 : 1) : baseGrid.MeasureMode,
+            SensorPort = Math.Clamp(GetInt(p, "sensorPort", baseGrid.SensorPort > 0 ? baseGrid.SensorPort : 15), 0, 32),
+            ActivateVacuum = p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("activateVacuum", out var av) || av.ValueKind == JsonValueKind.True
+        };
+
+        var scanned = await _controller.ScanHeightMapAsync(req, EmitHeightMapProgress);
+        if (scanned == null)
+        {
+            return new
+            {
+                completed = false,
+                profiles = _profiles.Select(MapProfileDto).ToList(),
+                activeProfile = MapProfileDto(_activeProfile),
+                plan = _plan,
+                jobOptions = _jobOptions
+            };
+        }
+
+        scanned.Enabled = true;
+        scanned.DisplayOnBed = true;
+        scanned.UseTemporaryLocalMap = isLocal;
+        if (isLocal)
+        {
+            _activeProfile.LocalHeightMap = scanned;
+            EnsureHeightMapGrid(_activeProfile, false).UseTemporaryLocalMap = true;
+            TpsParametersParser.WriteHeightMap(_settingsStore.GetHeightMapFilePath(_activeProfile.Id, false), _activeProfile.HeightMap!);
+        }
+        else
+        {
+            _activeProfile.HeightMap = scanned;
+        }
+
+        TpsParametersParser.WriteHeightMap(_settingsStore.GetHeightMapFilePath(_activeProfile.Id, isLocal), scanned);
+        _jobOptions.ApplyHeightMap = true;
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        var stats = scanned.ComputeStats();
+        AppendLog($"Leitura HeightMap ({(isLocal ? "Regional" : "Mesa")}) concluída: {stats.MeasuredCount} pts, desnível {stats.RangeMm:0.00} mm.");
+
+        return new
+        {
+            completed = true,
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            plan = _plan,
+            jobOptions = _jobOptions
+        };
+    }
+
+    private async Task<object> CancelHeightMapScanAsync()
+    {
+        await _controller.StopAsync();
+        return new { cancelled = true };
+    }
+
+    private object ClearHeightMap(JsonElement p)
+    {
+        bool isLocal = GetBool(p, "isLocal");
+        var grid = EnsureHeightMapGrid(_activeProfile, isLocal);
+        grid.ZValues = new double[Math.Max(1, grid.CountX), Math.Max(1, grid.CountY)];
+        grid.ReferenceZ = 0.0;
+        grid.Enabled = false;
+        if (isLocal && _activeProfile.HeightMap != null)
+            _activeProfile.HeightMap.UseTemporaryLocalMap = false;
+
+        TpsParametersParser.WriteHeightMap(_settingsStore.GetHeightMapFilePath(_activeProfile.Id, isLocal), grid);
+        _jobOptions.ApplyHeightMap = _activeProfile.Features.HasHeightMapSensor && _activeProfile.HasActiveHeightMapData() &&
+            ((_activeProfile.HeightMap?.Enabled ?? false) || (_activeProfile.LocalHeightMap?.Enabled ?? false));
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Mapa de alturas ({(isLocal ? "Regional" : "Mesa Completa")}) limpo.");
+
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            plan = _plan,
+            jobOptions = _jobOptions
+        };
+    }
+
+    private Task<object> ImportHeightMapOnUiAsync(JsonElement p)
+    {
+        bool isLocal = GetBool(p, "isLocal");
+        var tcs = new TaskCompletionSource<object>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = isLocal ? "Importar LocalHeightMap.ini" : "Importar HeightMap.ini",
+                    Filter = "Ficheiro HeightMap TPS (*.ini)|*.ini|Todos os ficheiros (*.*)|*.*",
+                    FileName = isLocal ? "LocalHeightMap.ini" : "HeightMap.ini"
+                };
+
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    var imported = TpsParametersParser.ParseHeightMap(dlg.FileName);
+                    imported.UseTemporaryLocalMap = isLocal;
+                    if (isLocal) _activeProfile.LocalHeightMap = imported;
+                    else _activeProfile.HeightMap = imported;
+
+                    TpsParametersParser.WriteHeightMap(_settingsStore.GetHeightMapFilePath(_activeProfile.Id, isLocal), imported);
+                    _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+                    AppendLog($"Mapa de alturas importado de '{dlg.FileName}' ({imported.CountX}×{imported.CountY}).");
+                    tcs.SetResult(new
+                    {
+                        imported = true,
+                        profiles = _profiles.Select(MapProfileDto).ToList(),
+                        activeProfile = MapProfileDto(_activeProfile),
+                        plan = _plan
+                    });
+                }
+                else
+                {
+                    tcs.SetResult(new { imported = false });
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private Task<object> ExportHeightMapOnUiAsync(JsonElement p)
+    {
+        bool isLocal = GetBool(p, "isLocal");
+        var grid = EnsureHeightMapGrid(_activeProfile, isLocal);
+        var tcs = new TaskCompletionSource<object>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new SaveFileDialog
+                {
+                    Title = isLocal ? "Exportar LocalHeightMap.ini" : "Exportar HeightMap.ini",
+                    Filter = "Ficheiro HeightMap TPS (*.ini)|*.ini",
+                    FileName = isLocal ? "LocalHeightMap.ini" : "HeightMap.ini",
+                    DefaultExt = "ini"
+                };
+
+                if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    TpsParametersParser.WriteHeightMap(dlg.FileName, grid);
+                    AppendLog($"Mapa de alturas exportado para '{dlg.FileName}'.");
+                    tcs.SetResult(new { exported = true, path = dlg.FileName });
+                }
+                else
+                {
+                    tcs.SetResult(new { exported = false });
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
     }
 
     private object UpdateToolHead(JsonElement p)
@@ -2150,8 +2464,42 @@ public sealed class BridgeDispatcher : IDisposable
                 p.HeightMap.CountY,
                 p.HeightMap.SizeX,
                 p.HeightMap.SizeY
-            }
+            },
+        heightMap = MapHeightMapDto(p.HeightMap),
+        localHeightMap = MapHeightMapDto(p.LocalHeightMap)
     };
+
+    private static object? MapHeightMapDto(HeightMapGrid? g)
+    {
+        if (g == null) return null;
+        var st = g.ComputeStats();
+        return new
+        {
+            g.StartX,
+            g.StartY,
+            g.CountX,
+            g.CountY,
+            g.SizeX,
+            g.SizeY,
+            g.Enabled,
+            g.DisplayOnBed,
+            g.UseTemporaryLocalMap,
+            g.MeasureMode,
+            g.SensorPort,
+            g.ReferenceZ,
+            stats = new
+            {
+                st.HasData,
+                st.MinZ,
+                st.MaxZ,
+                st.MeanZ,
+                st.ReferenceZ,
+                st.RangeMm,
+                st.MeasuredCount
+            },
+            zGrid = g.ToJaggedArray()
+        };
+    }
 
     private static string GetStr(JsonElement p, string name)
         => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) ? v.GetString() ?? "" : "";
