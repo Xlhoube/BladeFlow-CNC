@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Layers,
   Gamepad2,
@@ -50,6 +50,8 @@ interface RightPanelProps {
   jobOptions: JobExecutionOptions;
   spindleConfig: SpindleConfig;
   technicianMode: boolean;
+  selectedLayerId?: string | null;
+  onSelectLayer?: (layerId: string | null) => void;
   onUpdateLayer: (layer: VectorLayer) => void;
   onReorderLayer: (layerId: string, dir: -1 | 1) => void;
   onOpenToolParams?: (headIndex: number) => void;
@@ -89,6 +91,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   jobOptions,
   spindleConfig,
   technicianMode,
+  selectedLayerId = null,
+  onSelectLayer,
   onUpdateLayer,
   onReorderLayer,
   onOpenToolParams,
@@ -120,12 +124,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [spindleRpm, setSpindleRpm] = useState(24000);
   const [selectedMaterial, setSelectedMaterial] = useState(profile.materials[0]?.name || '');
   const [localSpindle, setLocalSpindle] = useState<SpindleConfig>(spindleConfig);
+  const layerCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (!technicianMode && tab === 'tuning') {
       setTab('job');
     }
   }, [technicianMode, tab]);
+
+  useEffect(() => {
+    if (!selectedLayerId) return;
+    const el = layerCardRefs.current[selectedLayerId];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [selectedLayerId]);
 
   const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
   const mountedSlots = [0, 1, 2]
@@ -390,12 +403,20 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 const reverseDirection = layer.reverseDirection ?? false;
                 const offsetMode: CutOffsetMode = layer.offsetMode ?? 'Middle';
                 const toolDiameter = layer.toolDiameterMm ?? 0;
+                const isSelectedCard = selectedLayerId === layer.id;
 
                 return (
                 <div
                   key={layer.id}
-                  className={`bg-[#1a2234] border rounded-lg p-2.5 space-y-2 ${
-                    layer.visible ? 'border-[#2d3b55]' : 'border-[#1e2638] opacity-60'
+                  ref={(el) => {
+                    layerCardRefs.current[layer.id] = el;
+                  }}
+                  className={`border rounded-lg p-2.5 space-y-2 transition ${
+                    isSelectedCard
+                      ? 'bg-[#1e2a40] border-cyan-400 ring-1 ring-cyan-400/50'
+                      : layer.visible
+                        ? 'bg-[#1a2234] border-[#2d3b55]'
+                        : 'bg-[#1a2234] border-[#1e2638] opacity-60'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -444,7 +465,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           Sem T
                         </span>
                       ) : null}
-                      <span className="text-xs font-semibold text-slate-100 truncate">{layer.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectLayer?.(isSelectedCard ? null : layer.id)}
+                        title="Seleccionar camada na mesa"
+                        className="text-xs font-semibold text-slate-100 hover:text-cyan-300 truncate text-left transition"
+                      >
+                        {layer.name}
+                      </button>
                       <span
                         className="text-[10px] text-slate-400 shrink-0"
                         title={`${layer.paths.length} ${layer.paths.length === 1 ? 'linha vectorial' : 'linhas vectoriais'} nesta camada`}

@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { ControllerState, CutPlan, MachineProfile, VectorDocument } from '../types/cnc';
-import { resolveLayerTool } from '../constants/tools';
+import { Eye, EyeOff, X } from 'lucide-react';
+import type { ControllerState, CutPlan, CutterHeadConfig, MachineProfile, VectorDocument } from '../types/cnc';
+import { getContrastText, getToolColor, getToolShortLabel, resolveLayerTool, TPS_TOOLS } from '../constants/tools';
 import { getVacuumZoneLabel, resolveProfileVacuumGrid } from '../constants/vacuum';
+import {
+  computeLayerBounds,
+  hitTestLayerAtScreen,
+  type LayerToolTarget,
+} from '../constants/canvasHitTest';
 import {
   heightDeltaToRgba,
   resolveActiveHeightMap,
@@ -19,6 +25,10 @@ interface BedCanvasProps {
   showVacuumZones: boolean;
   fitSignal: number;
   activeJogTier?: KeyboardJogTier | null;
+  selectedLayerId?: string | null;
+  onSelectLayer?: (layerId: string | null) => void;
+  onAssignLayerTool?: (layerId: string, target: LayerToolTarget) => void;
+  onToggleLayerVisible?: (layerId: string) => void;
   onSetVacuumZone: (zoneIndex: number, enabled: boolean) => void;
   onFileDropped: (fileName: string, contentBase64: string) => void;
 }
@@ -32,6 +42,10 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   showVacuumZones,
   fitSignal,
   activeJogTier = null,
+  selectedLayerId = null,
+  onSelectLayer,
+  onAssignLayerTool,
+  onToggleLayerVisible,
   onSetVacuumZone,
   onFileDropped,
 }) => {
@@ -41,8 +55,9 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   const [view, setView] = useState({ scale: 0.35, offsetX: 80, offsetY: 80 });
   const [cursorMm, setCursorMm] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
-  const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
+  const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0, moved: false, button: 0 });
   const [dragOver, setDragOver] = useState(false);
+  const [hoveredLayerId, setHoveredLayerId] = useState<string | null>(null);
   const vacuumZonesOnRef = useRef(state.io.vacuumZonesOn);
   vacuumZonesOnRef.current = state.io.vacuumZonesOn;
   const vacuumPaintRef = useRef<{
@@ -314,12 +329,28 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     );
     ctx.textAlign = 'left';
 
-    // Draw Vector Layers
-    for (const layer of document.layers) {
+    // Draw Vector Layers (non-selected first, hovered/selected highlighted on top)
+    const hasSelection = Boolean(selectedLayerId && document.layers.some((l) => l.id === selectedLayerId && l.visible));
+    const orderedDrawLayers = [...document.layers].sort((a, b) => {
+      if (a.id === selectedLayerId) return 1;
+      if (b.id === selectedLayerId) return -1;
+      if (a.id === hoveredLayerId) return 1;
+      if (b.id === hoveredLayerId) return -1;
+      return 0;
+    });
+
+    for (const layer of orderedDrawLayers) {
       if (!layer.visible) continue;
+      const isSelected = layer.id === selectedLayerId;
+      const isHovered = layer.id === hoveredLayerId;
       const resolvedColor = resolveLayerTool(layer, profile).colorHex;
-      ctx.strokeStyle = layer.operation === 'Ignore' ? '#475569' : resolvedColor;
-      ctx.lineWidth = layer.operation === 'Ignore' ? 1 : 2;
+      const baseColor = layer.operation === 'Ignore' ? '#64748b' : resolvedColor;
+
+      ctx.save();
+      if (hasSelection && !isSelected) {
+        ctx.globalAlpha = isHovered ? 0.85 : 0.42;
+      }
+
       if (layer.operation === 'CreasingWheel') ctx.setLineDash([6, 4]);
       else ctx.setLineDash([]);
 
@@ -332,8 +363,38 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
           const pi = toScreen(path.points[i].x, path.points[i].y);
           ctx.lineTo(pi.sx, pi.sy);
         }
+
+        if (isSelected) {
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+          ctx.lineWidth = 6.5;
+          ctx.stroke();
+        } else if (isHovered) {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+          ctx.lineWidth = 5;
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = isSelected ? 3 : isHovered ? 2.6 : layer.operation === 'Ignore' ? 1.2 : 2;
         ctx.stroke();
       }
+
+      if (isSelected) {
+        const bounds = computeLayerBounds(layer);
+        if (bounds) {
+          const b0 = toScreen(bounds.minX, bounds.minY);
+          const b1 = toScreen(bounds.maxX, bounds.maxY);
+          const rx = Math.min(b0.sx, b1.sx) - 5;
+          const ry = Math.min(b0.sy, b1.sy) - 5;
+          const rw = Math.max(8, Math.abs(b1.sx - b0.sx) + 10);
+          const rh = Math.max(8, Math.abs(b1.sy - b0.sy) + 10);
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(rx, ry, rw, rh);
+        }
+      }
+      ctx.restore();
     }
     ctx.setLineDash([]);
 
@@ -484,7 +545,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
+  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, selectedLayerId, hoveredLayerId, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
 
   const getVacuumZoneAtScreen = useCallback(
     (sx: number, sy: number): number | null => {
@@ -565,7 +626,14 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
 
     if (e.button === 0 || e.button === 1) {
       setDragging(true);
-      dragStartRef.current = { x: e.clientX, y: e.clientY, ox: view.offsetX, oy: view.offsetY };
+      dragStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        ox: view.offsetX,
+        oy: view.offsetY,
+        moved: e.button === 1,
+        button: e.button,
+      };
     }
   };
 
@@ -593,12 +661,34 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         endPointerGestures();
         return;
       }
-      setView((prev) => ({
-        ...prev,
-        offsetX: dragStartRef.current.ox + (e.clientX - dragStartRef.current.x),
-        offsetY: dragStartRef.current.oy + (e.clientY - dragStartRef.current.y),
-      }));
+      const dx = e.clientX - dragStartRef.current.x;
+      const dy = e.clientY - dragStartRef.current.y;
+      if (!dragStartRef.current.moved && Math.hypot(dx, dy) >= 4) {
+        dragStartRef.current.moved = true;
+      }
+      if (dragStartRef.current.moved) {
+        setView((prev) => ({
+          ...prev,
+          offsetX: dragStartRef.current.ox + dx,
+          offsetY: dragStartRef.current.oy + dy,
+        }));
+      }
+      return;
     }
+
+    const hitId = hitTestLayerAtScreen(document.layers, toScreen, sx, sy, 10);
+    setHoveredLayerId((prev) => (prev === hitId ? prev : hitId));
+  };
+
+  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button === 0 && dragging && !dragStartRef.current.moved) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const hitId = hitTestLayerAtScreen(document.layers, toScreen, sx, sy, 10);
+      onSelectLayer?.(hitId);
+    }
+    endPointerGestures();
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -629,11 +719,178 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
-        onMouseUp={endPointerGestures}
-        onMouseLeave={() => setHoveredZone(null)}
+        onMouseUp={handleCanvasMouseUp}
+        onMouseLeave={() => {
+          setHoveredZone(null);
+          setHoveredLayerId(null);
+        }}
         onContextMenu={(e) => e.preventDefault()}
-        className="w-full h-full block cursor-crosshair"
+        className={`w-full h-full block ${
+          dragging && dragStartRef.current.moved
+            ? 'cursor-grabbing'
+            : hoveredLayerId
+              ? 'cursor-pointer'
+              : 'cursor-crosshair'
+        }`}
       />
+
+      {/* Floating Quick-Assign Layer Bar */}
+      {(() => {
+        const selectedLayer = selectedLayerId
+          ? document.layers.find((l) => l.id === selectedLayerId) ?? null
+          : null;
+        if (selectedLayer) {
+          const resolved = resolveLayerTool(selectedLayer, profile);
+          const mountedSlots = [0, 1, 2]
+            .map((idx) => profile.cutters.find((c) => c.index === idx))
+            .filter((c): c is CutterHeadConfig => Boolean(c));
+          const mountedToolCodes = new Set(mountedSlots.map((c) => c.currentTool));
+          const selectValue =
+            resolved.operation === 'Ignore'
+              ? 'ignore'
+              : resolved.mountedHeadIndex >= 0
+                ? `slot:${resolved.mountedHeadIndex}:${resolved.toolCode}`
+                : `tool:${resolved.toolCode}`;
+
+          return (
+            <div
+              data-testid="layer-quick-assign-bar"
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#111827]/95 backdrop-blur-md border border-cyan-500/50 rounded-xl px-3 py-2 shadow-2xl flex flex-wrap items-center gap-2.5 max-w-[92%]"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-3 h-3 rounded-full shrink-0 border border-white/30"
+                  style={{ backgroundColor: resolved.colorHex }}
+                />
+                <span className="text-xs font-bold text-slate-100 truncate max-w-[140px]">
+                  {selectedLayer.name}
+                </span>
+                <span className="text-[11px] text-slate-400 shrink-0">
+                  · {selectedLayer.paths.length} {selectedLayer.paths.length === 1 ? 'linha' : 'linhas'}
+                </span>
+              </div>
+
+              <div className="h-4 w-px bg-[#263248] hidden sm:block" />
+
+              {onAssignLayerTool && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {mountedSlots.map((slot) => {
+                    const slotColor = getToolColor(profile.toolColors, slot.currentTool, slot.colorHex);
+                    const isCurrent =
+                      resolved.operation !== 'Ignore' && resolved.mountedHeadIndex === slot.index;
+                    return (
+                      <button
+                        key={slot.index}
+                        type="button"
+                        onClick={() =>
+                          onAssignLayerTool(selectedLayer.id, { kind: 'slot', headIndex: slot.index })
+                        }
+                        title={`Atribuir '${selectedLayer.name}' à cabeça T${slot.index + 1} (${getToolShortLabel(slot.currentTool)})`}
+                        style={{
+                          backgroundColor: isCurrent ? slotColor : '#161f30',
+                          color: isCurrent ? getContrastText(slotColor) : '#e2e8f0',
+                          borderColor: isCurrent ? '#f8fafc' : slotColor,
+                        }}
+                        className={`px-2 py-1 rounded-md text-[11px] font-bold border-2 transition flex items-center gap-1 ${
+                          isCurrent ? 'ring-2 ring-cyan-400/50' : 'hover:brightness-110'
+                        }`}
+                      >
+                        <span>T{slot.index + 1}</span>
+                        <span className="font-normal opacity-90 hidden md:inline">
+                          · {getToolShortLabel(slot.currentTool)}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  <select
+                    aria-label={`Atribuir ferramenta à camada ${selectedLayer.name}`}
+                    value={selectValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'ignore') {
+                        onAssignLayerTool(selectedLayer.id, { kind: 'ignore' });
+                      } else if (val.startsWith('slot:')) {
+                        const [, headStr] = val.split(':');
+                        onAssignLayerTool(selectedLayer.id, { kind: 'slot', headIndex: Number(headStr) });
+                      } else if (val.startsWith('tool:')) {
+                        onAssignLayerTool(selectedLayer.id, { kind: 'tool', toolCode: Number(val.slice(5)) });
+                      }
+                    }}
+                    className="bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2 py-1 text-[11px] text-slate-100"
+                  >
+                    {mountedSlots.length > 0 && (
+                      <optgroup label="Cabeças Montadas (T1–T3)">
+                        {mountedSlots.map((slot) => (
+                          <option
+                            key={`qslot:${slot.index}:${slot.currentTool}`}
+                            value={`slot:${slot.index}:${slot.currentTool}`}
+                          >
+                            T{slot.index + 1} · {getToolShortLabel(slot.currentTool)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Outras Ferramentas TPS">
+                      {TPS_TOOLS.filter((t) => !mountedToolCodes.has(t.code)).map((t) => (
+                        <option key={`qtool:${t.code}`} value={`tool:${t.code}`}>
+                          {t.shortLabel} ({t.label})
+                        </option>
+                      ))}
+                    </optgroup>
+                    <option value="ignore">Ignorar (não cortar)</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center gap-1 ml-1">
+                {onToggleLayerVisible && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleLayerVisible(selectedLayer.id)}
+                    title={selectedLayer.visible ? 'Ocultar camada' : 'Mostrar camada'}
+                    className="p-1 rounded text-slate-300 hover:text-white hover:bg-[#1f293d]"
+                  >
+                    {selectedLayer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
+                  </button>
+                )}
+                {onSelectLayer && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectLayer(null)}
+                    title="Limpar selecção (Esc)"
+                    className="p-1 rounded text-slate-400 hover:text-white hover:bg-[#1f293d]"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        const hoveredLayer = hoveredLayerId
+          ? document.layers.find((l) => l.id === hoveredLayerId) ?? null
+          : null;
+        if (hoveredLayer && vacuumPaintMode === null) {
+          const resolved = resolveLayerTool(hoveredLayer, profile);
+          return (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#111827]/90 border border-[#2d3b55] rounded-lg px-3 py-1 text-[11px] text-slate-200 pointer-events-none flex items-center gap-2 shadow-lg">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: resolved.colorHex }}
+              />
+              <span className="font-semibold">{hoveredLayer.name}</span>
+              <span className="text-slate-400">
+                · {resolved.mountedHeadIndex >= 0 ? `T${resolved.mountedHeadIndex + 1} · ` : ''}
+                {resolved.shortLabel} — clica para seleccionar
+              </span>
+            </div>
+          );
+        }
+        return null;
+      })()}
 
       {vacuumPaintMode !== null && (
         <div
@@ -677,7 +934,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
 
       {/* HUD Bottom-Left Control Hint */}
       <div className="absolute bottom-3 left-3 bg-[#111827]/85 border border-[#263248] rounded-lg px-2.5 py-1 text-[11px] text-slate-400 pointer-events-none">
-        Botão dir.: vácuo (clicar/arrastar) · Botão esq.: mover · Setas: cabeça (Shift: rápido · Ctrl: lento · PgUp/PgDn: Z)
+        Clique esq.: seleccionar camada (arrastar: mover) · Botão dir.: vácuo · Setas: cabeça (Shift: rápido · Ctrl: lento · PgUp/PgDn: Z)
       </div>
 
       {/* HUD Bottom-Right Coordinates */}

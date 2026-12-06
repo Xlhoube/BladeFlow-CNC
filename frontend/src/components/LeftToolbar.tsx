@@ -18,6 +18,7 @@ interface LeftToolbarProps {
   cutters: CutterHeadConfig[];
   toolColors?: Record<string, string>;
   activeToolHead: number;
+  selectedLayerName?: string | null;
   showToolpath: boolean;
   showVacuumZones: boolean;
   showCameraPip: boolean;
@@ -34,6 +35,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   cutters,
   toolColors,
   activeToolHead,
+  selectedLayerName = null,
   showToolpath,
   showVacuumZones,
   showCameraPip,
@@ -76,7 +78,11 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
               e.preventDefault();
               onOpenToolParams(index);
             }}
-            title={`${label}: ${toolName} (${toolColor}) · Clique esq.: seleccionar | Botão direito: abrir parâmetros`}
+            title={
+              selectedLayerName
+                ? `${label}: ${toolName} · Clique esq.: atribuir à camada '${selectedLayerName}' | Botão direito: parâmetros`
+                : `${label}: ${toolName} (${toolColor}) · Clique esq.: seleccionar | Botão direito: abrir parâmetros`
+            }
             style={
               isSelected
                 ? {
@@ -94,6 +100,12 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
               !isEnabled ? 'opacity-40' : ''
             }`}
           >
+            {selectedLayerName && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-cyan-400 absolute top-0.5 right-0.5"
+                title={`Atribuir a '${selectedLayerName}'`}
+              />
+            )}
             <span className={isSelected ? '' : 'text-slate-100 leading-none'}>{label}</span>
             {!isSelected && (
               <span

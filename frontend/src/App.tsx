@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { bridge, SAMPLE_PACKAGING_DOC } from './bridge/nativeBridge';
 import { resolveKeyboardJog, type KeyboardJogTier } from './constants/jog';
+import { buildLayerToolUpdate, type LayerToolTarget } from './constants/canvasHitTest';
 import { TopBar } from './components/TopBar';
 import { LeftToolbar } from './components/LeftToolbar';
 import { BedCanvas } from './components/BedCanvas';
@@ -36,7 +37,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.15');
+  const [appVersion, setAppVersion] = useState<string>('0.7.16');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -93,6 +94,13 @@ export const App: React.FC = () => {
   const [activeJogTier, setActiveJogTier] = useState<KeyboardJogTier | null>(null);
   const jogHudTimerRef = useRef<number | null>(null);
   const [heightMapProgress, setHeightMapProgress] = useState<HeightMapScanProgressDto | null>(null);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedLayerId && !doc.layers.some((l) => l.id === selectedLayerId)) {
+      setSelectedLayerId(null);
+    }
+  }, [doc.layers, selectedLayerId]);
 
   const documentBounds = useMemo(() => {
     let minX = Infinity;
@@ -434,6 +442,21 @@ export const App: React.FC = () => {
       }
       if (!state) return;
 
+      if (
+        e.key === 'Escape' &&
+        selectedLayerId !== null &&
+        !showMachineLibrary &&
+        !showCommissioning &&
+        !showUpdateModal &&
+        !showCalibrationModal &&
+        !showSystemParamsModal &&
+        editingToolIndex === null &&
+        pendingAuthAction === null
+      ) {
+        setSelectedLayerId(null);
+        return;
+      }
+
       if (e.key === 'F5') {
         e.preventDefault();
         if (state.runState === 'Running') void bridge.invoke('motion.pause');
@@ -484,7 +507,18 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state, jobOptions]);
+  }, [
+    state,
+    jobOptions,
+    selectedLayerId,
+    showMachineLibrary,
+    showCommissioning,
+    showUpdateModal,
+    showCalibrationModal,
+    showSystemParamsModal,
+    editingToolIndex,
+    pendingAuthAction,
+  ]);
 
   useEffect(() => {
     const onArrowJogKeyDown = (e: KeyboardEvent) => {
@@ -822,6 +856,20 @@ export const App: React.FC = () => {
     setPlan(res.plan);
   };
 
+  const handleAssignLayerTool = async (layerId: string, target: LayerToolTarget) => {
+    if (!activeProfile) return;
+    const layer = doc.layers.find((l) => l.id === layerId);
+    if (!layer) return;
+    const updated = buildLayerToolUpdate(layer, activeProfile, target);
+    await handleUpdateLayer(updated);
+  };
+
+  const handleToggleLayerVisible = async (layerId: string) => {
+    const layer = doc.layers.find((l) => l.id === layerId);
+    if (!layer) return;
+    await handleUpdateLayer({ ...layer, visible: !layer.visible });
+  };
+
   const handleReorderLayer = async (layerId: string, direction: -1 | 1) => {
     const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('layer.reorder', {
       layerId,
@@ -1006,10 +1054,20 @@ export const App: React.FC = () => {
           cutters={activeProfile.cutters}
           toolColors={activeProfile.toolColors}
           activeToolHead={activeToolHead}
+          selectedLayerName={
+            selectedLayerId
+              ? doc.layers.find((l) => l.id === selectedLayerId)?.name ?? null
+              : null
+          }
           showToolpath={showToolpath}
           showVacuumZones={showVacuumZones}
           showCameraPip={showCameraPip}
-          onSelectToolHead={setActiveToolHead}
+          onSelectToolHead={(idx) => {
+            setActiveToolHead(idx);
+            if (selectedLayerId && doc.layers.some((l) => l.id === selectedLayerId)) {
+              void handleAssignLayerTool(selectedLayerId, { kind: 'slot', headIndex: idx });
+            }
+          }}
           onOpenToolParams={(idx) => setEditingToolIndex(idx)}
           onToggleToolpath={() => setShowToolpath((v) => !v)}
           onToggleVacuumZones={() => setShowVacuumZones((v) => !v)}
@@ -1028,6 +1086,10 @@ export const App: React.FC = () => {
             showVacuumZones={showVacuumZones}
             fitSignal={fitSignal}
             activeJogTier={activeJogTier}
+            selectedLayerId={selectedLayerId}
+            onSelectLayer={setSelectedLayerId}
+            onAssignLayerTool={(layerId, target) => void handleAssignLayerTool(layerId, target)}
+            onToggleLayerVisible={(layerId) => void handleToggleLayerVisible(layerId)}
             onSetVacuumZone={(z, enabled) =>
               bridge.invoke('motion.vacuum', {
                 zoneIndex: z,
@@ -1059,6 +1121,8 @@ export const App: React.FC = () => {
           jobOptions={jobOptions}
           spindleConfig={spindleConfig}
           technicianMode={technicianMode}
+          selectedLayerId={selectedLayerId}
+          onSelectLayer={setSelectedLayerId}
           onUpdateLayer={handleUpdateLayer}
           onReorderLayer={handleReorderLayer}
           onOpenToolParams={(idx) => setEditingToolIndex(idx)}
