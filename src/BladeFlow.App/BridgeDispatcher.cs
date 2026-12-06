@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using BladeFlow.Core.Calibration;
 using BladeFlow.Core.Commissioning;
 using BladeFlow.Core.Config;
 using BladeFlow.Core.Importers;
@@ -22,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.12";
+    public const string AppVersion = "0.7.13";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -308,6 +309,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "profile.setProductionReady" => SetProductionReady(p),
                 "profile.setOrigin" => SetProfileOrigin(p),
                 "profile.setVacuumZones" => SetProfileVacuumZones(p),
+                "profile.updateSystemParams" => UpdateSystemParams(p),
                 "profile.importFolder" => await ImportTpsFolderOnUiAsync(),
                 "file.openDialog" => await OpenFileOnUiAsync(),
                 "file.importContent" => ImportFromBase64(GetStr(p, "fileName"), GetStr(p, "contentBase64")),
@@ -331,8 +333,11 @@ public sealed class BridgeDispatcher : IDisposable
                     GetDouble(p, "deltaMm"),
                     Math.Clamp(GetDouble(p, "speedMmPerSec", 30.0), 1.0, 500.0)),
                 "motion.setOrigin" => await SetOriginAsync(),
+                "motion.setOriginAtLaser" => await SetOriginAtLaserAsync(),
+                "motion.goToOrigin" => await GoToOriginAsync(),
                 "motion.measureHeight" => await _controller.MeasureToolHeightAsync(),
                 "motion.vacuum" => SetVacuum(p),
+                "motion.blowback" => CallVoid(() => _controller.SetBlowback(GetBool(p, "enabled"))),
                 "motion.spindle" => SetSpindle(p),
                 "motion.laser" => CallVoid(() => _controller.SetLaser(GetBool(p, "enabled"))),
                 "motion.laserPreview" => StartLaserPreview(),
@@ -350,6 +355,13 @@ public sealed class BridgeDispatcher : IDisposable
                 "ccd.scanAndAlign" => await ScanAndAlignAsync(),
                 "ccd.resetAlignment" => ResetAlignment(),
                 "ccd.detectMarks" => _document.RegistrationMarks,
+                "calibration.saveToolHeight" => SaveToolHeightCalibration(p),
+                "calibration.saveAAxisHomeOffset" => SaveAAxisHomeOffset(p),
+                "calibration.saveCameraOffset" => SaveCameraOffsetCalibration(p),
+                "calibration.saveCutterOffset" => SaveCutterOffsetCalibration(p),
+                "calibration.saveVCut" => SaveVCutCalibration(p),
+                "calibration.cutTestCircle" => CutTestCircle(p),
+                "calibration.generateVCutTest" => GenerateVCutTest(p),
                 "commissioning.get" => BuildCommissioningSnapshot(),
                 "commissioning.setStep" => UpdateCommissioningStep(p),
                 "commissioning.reset" => ResetCommissioning(),
@@ -1254,6 +1266,7 @@ public sealed class BridgeDispatcher : IDisposable
                     loaded.ModelFamily = TpsMachineCatalog.InferFamily(loaded.ModelType);
                     _settings.OriginOverridesByProfile.Remove(loaded.Id);
                     _settings.VacuumGridOverridesByProfile.Remove(loaded.Id);
+                    _settings.SystemOverridesByProfile.Remove(loaded.Id);
                     EnsureCuttersAndOverrides(loaded);
                     int idx = _profiles.FindIndex(p => string.Equals(p.Id, loaded.Id, StringComparison.OrdinalIgnoreCase));
                     if (idx >= 0)
@@ -1428,6 +1441,27 @@ public sealed class BridgeDispatcher : IDisposable
         return true;
     }
 
+    private async Task<bool> SetOriginAtLaserAsync()
+    {
+        await _controller.SetWorkOriginHereAsync();
+        var st = _controller.GetState();
+        AppendLog($"Origem de trabalho definida no ponto laser (F10): X={st.WorkOriginX:0.0} Y={st.WorkOriginY:0.0} mm.");
+        return true;
+    }
+
+    private async Task<bool> GoToOriginAsync()
+    {
+        var st = _controller.GetState();
+        if (st.MonitorOnly)
+            throw new InvalidOperationException("Modo Só Leitura activo — desactive para movimentar até à origem.");
+        if (_controller.Mode == ControllerMode.GtsHardware && !st.ServoEnabled)
+            throw new InvalidOperationException("Active os servos antes de deslocar até à origem.");
+
+        bool ok = await _controller.MoveToAsync(st.WorkOriginX, st.WorkOriginY, Math.Max(10.0, st.Z), 100.0);
+        AppendLog($"Ir para origem (F8): {(ok ? "concluído" : "não executado")}.");
+        return ok;
+    }
+
     private bool SetVacuum(JsonElement p)
     {
         if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("zoneIndex", out var zEl))
@@ -1510,6 +1544,332 @@ public sealed class BridgeDispatcher : IDisposable
                 profile.VacuumZonesY);
             profile.VacuumZonesIsManualOverride = false;
         }
+
+        if (_settings.SystemOverridesByProfile.TryGetValue(profile.Id, out var sysOv))
+        {
+            if (sysOv.AutoToolHeightX.HasValue) profile.AutoToolHeightX = sysOv.AutoToolHeightX.Value;
+            if (sysOv.AutoToolHeightY.HasValue) profile.AutoToolHeightY = sysOv.AutoToolHeightY.Value;
+            if (sysOv.LargeAngleDeg.HasValue) profile.LargeAngleDeg = sysOv.LargeAngleDeg.Value;
+            if (sysOv.PublicAcc.HasValue) profile.PublicAcc = sysOv.PublicAcc.Value;
+            if (sysOv.CreasingHeightStepMm.HasValue) profile.CreasingHeightStepMm = sysOv.CreasingHeightStepMm.Value;
+            if (!string.IsNullOrWhiteSpace(sysOv.CorrugationDirection))
+                profile.CorrugationDirection = string.Equals(sysOv.CorrugationDirection, "X", StringComparison.OrdinalIgnoreCase) ? "X" : "Y";
+            if (sysOv.VCutSideCompensationMm.HasValue) profile.VCutSideCompensationMm = sysOv.VCutSideCompensationMm.Value;
+            if (sysOv.CameraOffsetToLightX.HasValue) profile.Camera.OffsetToLightX = sysOv.CameraOffsetToLightX.Value;
+            if (sysOv.CameraOffsetToLightY.HasValue) profile.Camera.OffsetToLightY = sysOv.CameraOffsetToLightY.Value;
+            if (sysOv.CameraScaleA.HasValue) profile.Camera.ScaleA = sysOv.CameraScaleA.Value;
+            if (sysOv.CameraScaleB.HasValue) profile.Camera.ScaleB = sysOv.CameraScaleB.Value;
+
+            if (sysOv.Axes != null && sysOv.Axes.Count > 0)
+            {
+                foreach (var ovAx in sysOv.Axes)
+                {
+                    var targetAx = profile.Axes.FirstOrDefault(a => a.Index == ovAx.Index);
+                    if (targetAx != null)
+                    {
+                        targetAx.PulseStep = ovAx.PulseStep;
+                        targetAx.EncodePulseStep = ovAx.EncodePulseStep;
+                        targetAx.Backlash = ovAx.Backlash;
+                        targetAx.HomeOffset = ovAx.HomeOffset;
+                        targetAx.MaxTravel = ovAx.MaxTravel;
+                        targetAx.MinTravel = ovAx.MinTravel;
+                        targetAx.HomingSpeed = ovAx.HomingSpeed;
+                        targetAx.MachiningSpeed = ovAx.MachiningSpeed;
+                        targetAx.DirFlag = ovAx.DirFlag;
+                        targetAx.HomeDir = ovAx.HomeDir;
+                        targetAx.ManualAcc = ovAx.ManualAcc;
+                        targetAx.ManualDec = ovAx.ManualDec;
+                    }
+                }
+            }
+
+            if (sysOv.Ports != null)
+            {
+                profile.Ports = new PortMapping
+                {
+                    StopPort = sysOv.Ports.StopPort,
+                    PausePort = sysOv.Ports.PausePort,
+                    CollisionAvoidancePort = sysOv.Ports.CollisionAvoidancePort,
+                    VacuumPumpPort = sysOv.Ports.VacuumPumpPort,
+                    DualVacuumPumpPort = sysOv.Ports.DualVacuumPumpPort,
+                    SpindlePort = sysOv.Ports.SpindlePort,
+                    PenPort = sysOv.Ports.PenPort,
+                    TapeCutPort = sysOv.Ports.TapeCutPort,
+                    AutoHeightPort = sysOv.Ports.AutoHeightPort,
+                    VCutPort = sysOv.Ports.VCutPort,
+                    LaserPort = sysOv.Ports.LaserPort,
+                    BlowbackPort = sysOv.Ports.BlowbackPort,
+                    VacuumZonePorts = sysOv.Ports.VacuumZonePorts.ToList()
+                };
+            }
+        }
+    }
+
+    private void SaveSystemOverridesFromProfile(MachineProfile profile)
+    {
+        _settings.SystemOverridesByProfile[profile.Id] = new SystemParamsOverrideRecord
+        {
+            AutoToolHeightX = profile.AutoToolHeightX,
+            AutoToolHeightY = profile.AutoToolHeightY,
+            LargeAngleDeg = profile.LargeAngleDeg,
+            PublicAcc = profile.PublicAcc,
+            CreasingHeightStepMm = profile.CreasingHeightStepMm,
+            CorrugationDirection = profile.CorrugationDirection,
+            VCutSideCompensationMm = profile.VCutSideCompensationMm,
+            CameraOffsetToLightX = profile.Camera.OffsetToLightX,
+            CameraOffsetToLightY = profile.Camera.OffsetToLightY,
+            CameraScaleA = profile.Camera.ScaleA,
+            CameraScaleB = profile.Camera.ScaleB,
+            Axes = profile.Axes.Select(a => new AxisConfig
+            {
+                Index = a.Index,
+                Name = a.Name,
+                PulseStep = a.PulseStep,
+                EncodePulseStep = a.EncodePulseStep,
+                Backlash = a.Backlash,
+                HomeOffset = a.HomeOffset,
+                MaxTravel = a.MaxTravel,
+                MinTravel = a.MinTravel,
+                HomingSpeed = a.HomingSpeed,
+                MachiningSpeed = a.MachiningSpeed,
+                DirFlag = a.DirFlag,
+                HomeDir = a.HomeDir,
+                ManualAcc = a.ManualAcc,
+                ManualDec = a.ManualDec
+            }).ToList(),
+            Ports = new PortMapping
+            {
+                StopPort = profile.Ports.StopPort,
+                PausePort = profile.Ports.PausePort,
+                CollisionAvoidancePort = profile.Ports.CollisionAvoidancePort,
+                VacuumPumpPort = profile.Ports.VacuumPumpPort,
+                DualVacuumPumpPort = profile.Ports.DualVacuumPumpPort,
+                SpindlePort = profile.Ports.SpindlePort,
+                PenPort = profile.Ports.PenPort,
+                TapeCutPort = profile.Ports.TapeCutPort,
+                AutoHeightPort = profile.Ports.AutoHeightPort,
+                VCutPort = profile.Ports.VCutPort,
+                LaserPort = profile.Ports.LaserPort,
+                BlowbackPort = profile.Ports.BlowbackPort,
+                VacuumZonePorts = profile.Ports.VacuumZonePorts.ToList()
+            }
+        };
+    }
+
+    private object UpdateSystemParams(JsonElement p)
+    {
+        bool quickCreasingOnly = GetBool(p, "quickCreasingOnly");
+        if (!quickCreasingOnly && !_adminUnlocked)
+            throw new UnauthorizedAccessException("É necessário desbloquear o Modo Técnico para alterar parâmetros de sistema e I/O.");
+
+        EnsureCuttersAndOverrides(_activeProfile);
+
+        if (quickCreasingOnly)
+        {
+            if (p.TryGetProperty("creasingHeightStepMm", out var chs) && chs.TryGetDouble(out double stepVal))
+                _activeProfile.CreasingHeightStepMm = Math.Clamp(stepVal, -10.0, 10.0);
+            string dir = GetStr(p, "corrugationDirection");
+            if (!string.IsNullOrWhiteSpace(dir))
+                _activeProfile.CorrugationDirection = string.Equals(dir, "X", StringComparison.OrdinalIgnoreCase) ? "X" : "Y";
+        }
+        else
+        {
+            _activeProfile.AutoToolHeightX = GetDouble(p, "autoToolHeightX", _activeProfile.AutoToolHeightX);
+            _activeProfile.AutoToolHeightY = GetDouble(p, "autoToolHeightY", _activeProfile.AutoToolHeightY);
+            _activeProfile.LargeAngleDeg = Math.Clamp(GetDouble(p, "largeAngleDeg", _activeProfile.LargeAngleDeg), 1.0, 180.0);
+            _activeProfile.PublicAcc = Math.Clamp(GetDouble(p, "publicAcc", _activeProfile.PublicAcc), 0.1, 20.0);
+            _activeProfile.CreasingHeightStepMm = Math.Clamp(GetDouble(p, "creasingHeightStepMm", _activeProfile.CreasingHeightStepMm), -10.0, 10.0);
+            string dir = GetStr(p, "corrugationDirection");
+            if (!string.IsNullOrWhiteSpace(dir))
+                _activeProfile.CorrugationDirection = string.Equals(dir, "X", StringComparison.OrdinalIgnoreCase) ? "X" : "Y";
+            _activeProfile.VCutSideCompensationMm = Math.Clamp(GetDouble(p, "vCutSideCompensationMm", _activeProfile.VCutSideCompensationMm), -20.0, 20.0);
+
+            if (p.TryGetProperty("axes", out var axesEl) && axesEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var axEl in axesEl.EnumerateArray())
+                {
+                    int axIdx = GetInt(axEl, "index", -1);
+                    var target = _activeProfile.Axes.FirstOrDefault(a => a.Index == axIdx);
+                    if (target == null) continue;
+                    double pulse = GetDouble(axEl, "pulseStep", target.PulseStep);
+                    if (pulse > 0.0) target.PulseStep = pulse;
+                    target.HomeOffset = GetDouble(axEl, "homeOffset", target.HomeOffset);
+                    target.MaxTravel = GetDouble(axEl, "maxTravel", target.MaxTravel);
+                    target.MinTravel = GetDouble(axEl, "minTravel", target.MinTravel);
+                    target.HomingSpeed = Math.Clamp(GetDouble(axEl, "homingSpeed", target.HomingSpeed), 0.1, 500.0);
+                    target.MachiningSpeed = Math.Clamp(GetDouble(axEl, "machiningSpeed", target.MachiningSpeed), 0.5, 1000.0);
+                    target.ManualAcc = Math.Clamp(GetDouble(axEl, "manualAcc", target.ManualAcc), 0.05, 50.0);
+                    target.ManualDec = Math.Clamp(GetDouble(axEl, "manualDec", target.ManualDec), 0.05, 50.0);
+                    target.Backlash = Math.Clamp(GetDouble(axEl, "backlash", target.Backlash), -5.0, 5.0);
+                    if (axEl.TryGetProperty("dirFlag", out var dfEl) && dfEl.TryGetInt32(out int df))
+                        target.DirFlag = df >= 0 ? 1 : -1;
+                    if (axEl.TryGetProperty("homeDir", out var hdEl) && hdEl.TryGetInt32(out int hd))
+                        target.HomeDir = hd >= 0 ? 1 : -1;
+                }
+            }
+
+            if (p.TryGetProperty("ports", out var portsEl) && portsEl.ValueKind == JsonValueKind.Object)
+            {
+                _activeProfile.Ports.StopPort = Math.Clamp(GetInt(portsEl, "stopPort", _activeProfile.Ports.StopPort), -1, 16);
+                _activeProfile.Ports.CollisionAvoidancePort = Math.Clamp(GetInt(portsEl, "collisionAvoidancePort", _activeProfile.Ports.CollisionAvoidancePort), 0, 16);
+                _activeProfile.Ports.AutoHeightPort = Math.Clamp(GetInt(portsEl, "autoHeightPort", _activeProfile.Ports.AutoHeightPort), 0, 16);
+                _activeProfile.Ports.VacuumPumpPort = Math.Clamp(GetInt(portsEl, "vacuumPumpPort", _activeProfile.Ports.VacuumPumpPort), 0, 16);
+                _activeProfile.Ports.BlowbackPort = Math.Clamp(GetInt(portsEl, "blowbackPort", _activeProfile.Ports.BlowbackPort), 0, 16);
+                _activeProfile.Ports.LaserPort = Math.Clamp(GetInt(portsEl, "laserPort", _activeProfile.Ports.LaserPort), 0, 16);
+                _activeProfile.Ports.SpindlePort = Math.Clamp(GetInt(portsEl, "spindlePort", _activeProfile.Ports.SpindlePort), 0, 16);
+                _activeProfile.Ports.PenPort = Math.Clamp(GetInt(portsEl, "penPort", _activeProfile.Ports.PenPort), 0, 16);
+                _activeProfile.Ports.VCutPort = Math.Clamp(GetInt(portsEl, "vCutPort", _activeProfile.Ports.VCutPort), 0, 16);
+                _activeProfile.Ports.TapeCutPort = Math.Clamp(GetInt(portsEl, "tapeCutPort", _activeProfile.Ports.TapeCutPort), 0, 16);
+            }
+        }
+
+        SaveSystemOverridesFromProfile(_activeProfile);
+        SaveSettings();
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog(quickCreasingOnly
+            ? $"Vinco ajustado: canelado={_activeProfile.CorrugationDirection}, Δ={_activeProfile.CreasingHeightStepMm:0.##} mm."
+            : $"Parâmetros de sistema e I/O guardados ({_activeProfile.Name}).");
+
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = MapProfileDto(_activeProfile),
+            plan = _plan,
+            state = _controller.GetState()
+        };
+    }
+
+    private object SaveToolHeightCalibration(JsonElement p)
+    {
+        int headIndex = Math.Clamp(GetInt(p, "headIndex", 0), 0, 2);
+        EnsureCuttersAndOverrides(_activeProfile);
+        var cutter = _activeProfile.Cutters.First(c => c.Index == headIndex);
+        cutter.MaximalDepth = Math.Clamp(GetDouble(p, "maximalDepth", cutter.MaximalDepth), 0.0, 200.0);
+        cutter.AutoHeightComp = Math.Clamp(GetDouble(p, "autoHeightComp", cutter.AutoHeightComp), -50.0, 50.0);
+
+        _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters.Select(c => c.Clone()).ToList();
+        SaveSettings();
+        AppendLog($"Calibração de altura T{headIndex + 1} guardada: Max={cutter.MaximalDepth:0.###} mm, CompAKI={cutter.AutoHeightComp:0.#####} mm.");
+        return new { activeProfile = MapProfileDto(_activeProfile) };
+    }
+
+    private object SaveAAxisHomeOffset(JsonElement p)
+    {
+        int axisIndex = GetInt(p, "axisIndex", 3);
+        EnsureCuttersAndOverrides(_activeProfile);
+        var ax = _activeProfile.Axes.FirstOrDefault(a => a.Index == axisIndex)
+                 ?? _activeProfile.Axes.FirstOrDefault(a => a.Index == 3);
+        if (ax == null)
+            throw new InvalidOperationException($"Eixo {axisIndex} não encontrado neste perfil.");
+
+        ax.HomeOffset = Math.Clamp(GetDouble(p, "homeOffset", ax.HomeOffset), -360.0, 360.0);
+        SaveSystemOverridesFromProfile(_activeProfile);
+        SaveSettings();
+        AppendLog($"Zero do eixo {ax.Name} guardado: HomeOffset={ax.HomeOffset:0.###}°.");
+        return new { activeProfile = MapProfileDto(_activeProfile) };
+    }
+
+    private object SaveCameraOffsetCalibration(JsonElement p)
+    {
+        EnsureCuttersAndOverrides(_activeProfile);
+        double offX = Math.Clamp(GetDouble(p, "offsetToLightX", _activeProfile.Camera.OffsetToLightX), -500.0, 500.0);
+        double offY = Math.Clamp(GetDouble(p, "offsetToLightY", _activeProfile.Camera.OffsetToLightY), -500.0, 500.0);
+        _activeProfile.Camera.OffsetToLightX = offX;
+        _activeProfile.Camera.OffsetToLightY = offY;
+
+        var camCutter = _activeProfile.Cutters.FirstOrDefault(c => c.Index == 3);
+        if (camCutter != null)
+        {
+            camCutter.OffsetToLightX = offX;
+            camCutter.OffsetToLightY = offY;
+        }
+
+        double mmPerPx = GetDouble(p, "mmPerPixel", 0.0);
+        if (mmPerPx > 1e-5)
+        {
+            _activeProfile.Camera.ScaleA = mmPerPx;
+            _activeProfile.Camera.ScaleB = mmPerPx;
+            var camPrm = _camera.Parameters;
+            camPrm.MmPerPixel = mmPerPx;
+            _camera.UpdateParameters(camPrm);
+            _settings.Camera = camPrm;
+        }
+
+        SaveSystemOverridesFromProfile(_activeProfile);
+        SaveSettings();
+        AppendLog($"Offset câmara↔laser guardado: X={offX:0.###} mm, Y={offY:0.###} mm.");
+        return new { activeProfile = MapProfileDto(_activeProfile) };
+    }
+
+    private object SaveCutterOffsetCalibration(JsonElement p)
+    {
+        int headIndex = Math.Clamp(GetInt(p, "headIndex", 0), 0, 2);
+        EnsureCuttersAndOverrides(_activeProfile);
+        var cutter = _activeProfile.Cutters.First(c => c.Index == headIndex);
+        cutter.OffsetToLightX = Math.Clamp(GetDouble(p, "offsetToLightX", cutter.OffsetToLightX), -500.0, 500.0);
+        cutter.OffsetToLightY = Math.Clamp(GetDouble(p, "offsetToLightY", cutter.OffsetToLightY), -500.0, 500.0);
+
+        _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters.Select(c => c.Clone()).ToList();
+        SaveSettings();
+        AppendLog($"Offset da cabeça T{headIndex + 1} guardado: X={cutter.OffsetToLightX:0.###} mm, Y={cutter.OffsetToLightY:0.###} mm.");
+        return new { activeProfile = MapProfileDto(_activeProfile) };
+    }
+
+    private object SaveVCutCalibration(JsonElement p)
+    {
+        int headIndex = Math.Clamp(GetInt(p, "headIndex", 2), 0, 2);
+        EnsureCuttersAndOverrides(_activeProfile);
+        var cutter = _activeProfile.Cutters.First(c => c.Index == headIndex);
+        cutter.InclinedAngle = Math.Clamp(GetDouble(p, "inclinedAngle", cutter.InclinedAngle), 0.0, 60.0);
+        cutter.EccentricX = Math.Clamp(GetDouble(p, "eccentricX", cutter.EccentricX), -50.0, 50.0);
+        cutter.EccentricY = Math.Clamp(GetDouble(p, "eccentricY", cutter.EccentricY), -50.0, 50.0);
+        _activeProfile.VCutSideCompensationMm = Math.Clamp(GetDouble(p, "vCutSideCompensationMm", _activeProfile.VCutSideCompensationMm), -20.0, 20.0);
+
+        _settings.CutterOverridesByProfile[_activeProfile.Id] = _activeProfile.Cutters.Select(c => c.Clone()).ToList();
+        SaveSystemOverridesFromProfile(_activeProfile);
+        SaveSettings();
+        AppendLog($"Parâmetros V-Cut T{headIndex + 1} guardados: Ângulo={cutter.InclinedAngle:0.#}°, ExcX={cutter.EccentricX:0.###}, ExcY={cutter.EccentricY:0.###}.");
+        return new { activeProfile = MapProfileDto(_activeProfile) };
+    }
+
+    private object CutTestCircle(JsonElement p)
+    {
+        var st = _controller.GetState();
+        if (st.MonitorOnly)
+            throw new InvalidOperationException("Modo Só Leitura activo — desactive em Controlo Manual para cortar círculo de teste.");
+        if (_controller.Mode == ControllerMode.GtsHardware && !st.ServoEnabled)
+            throw new InvalidOperationException("Active os servos antes de cortar o círculo de teste.");
+
+        int headIndex = Math.Clamp(GetInt(p, "headIndex", 0), 0, 2);
+        double diameterMm = Math.Clamp(GetDouble(p, "diameterMm", 6.0), 2.0, 40.0);
+        EnsureCuttersAndOverrides(_activeProfile);
+        var cutter = _activeProfile.Cutters.First(c => c.Index == headIndex);
+        double cx = st.X > 15 ? st.X : 120.0;
+        double cy = st.Y > 15 ? st.Y : 120.0;
+
+        var testDoc = CalibrationMath.BuildTestCircleDocument(cx, cy, diameterMm, headIndex, cutter.CurrentTool);
+        var testPlan = ToolpathPlanner.Generate(testDoc, _activeProfile, false);
+        _ = Task.Run(() => _controller.ExecutePlanAsync(testPlan, new JobExecutionOptions { DryRun = false }, CancellationToken.None));
+        AppendLog($"Círculo de calibração Ø{diameterMm:0.#} mm iniciado em ({cx:0.0}, {cy:0.0}) com T{headIndex + 1}.");
+        return new { started = true, centerX = cx, centerY = cy, diameterMm };
+    }
+
+    private object GenerateVCutTest(JsonElement p)
+    {
+        int headIndex = Math.Clamp(GetInt(p, "headIndex", 2), 0, 2);
+        double lengthMm = Math.Clamp(GetDouble(p, "lengthMm", 80.0), 10.0, 400.0);
+        double spacingMm = Math.Clamp(GetDouble(p, "spacingMm", 6.0), 1.0, 40.0);
+        var st = _controller.GetState();
+        double ox = st.X > 10 ? st.X : 100.0;
+        double oy = st.Y > 10 ? st.Y : 100.0;
+
+        var vcutDoc = CalibrationMath.BuildVCutTestDocument(ox, oy, lengthMm, spacingMm, headIndex);
+        TpsToolCatalog.SyncDocumentLayersWithProfile(vcutDoc, _activeProfile);
+        _document = vcutDoc;
+        _originalDocument = CloneDoc(_document);
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Padrão bidireccional V-Cut carregado em ({ox:0.0}, {oy:0.0}) · T{headIndex + 1}.");
+        return new { document = _document, plan = _plan };
     }
 
     private object UpdateToolHead(JsonElement p)
@@ -1770,6 +2130,10 @@ public sealed class BridgeDispatcher : IDisposable
         p.AutoToolHeightX,
         p.AutoToolHeightY,
         p.LargeAngleDeg,
+        p.PublicAcc,
+        p.CreasingHeightStepMm,
+        p.CorrugationDirection,
+        p.VCutSideCompensationMm,
         p.Features,
         p.Axes,
         p.Cutters,

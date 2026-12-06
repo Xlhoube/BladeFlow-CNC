@@ -60,8 +60,12 @@ interface RightPanelProps {
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => void;
   onJog: (axis: string, deltaMm: number) => void;
   onSetOrigin: () => void;
+  onGoToOrigin?: () => void;
   onMeasureHeight: () => void;
+  onOpenCalibration?: (tab?: 'height' | 'aaxis' | 'offsets' | 'vcut') => void;
+  onQuickCreasingUpdate?: (corrugationDirection: 'X' | 'Y', creasingHeightStepMm: number) => void;
   onToggleVacuumMaster: (enabled: boolean) => void;
+  onToggleBlowback?: (enabled: boolean) => void;
   onToggleVacuumZone: (zoneIndex: number, enabled: boolean) => void;
   onToggleSpindle: (enabled: boolean, rpm: number) => void;
   onFeedConveyor: (distanceMm: number) => void;
@@ -95,8 +99,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onHomeAxes,
   onJog,
   onSetOrigin,
+  onGoToOrigin,
   onMeasureHeight,
+  onOpenCalibration,
+  onQuickCreasingUpdate,
   onToggleVacuumMaster,
+  onToggleBlowback,
   onToggleVacuumZone,
   onToggleSpindle,
   onFeedConveyor,
@@ -124,6 +132,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     .filter((c): c is CutterHeadConfig => Boolean(c));
   const mountedToolCodes = new Set(mountedSlots.map((c) => c.currentTool));
   const { cols: vacCols, rows: vacRows, count: vacCount } = resolveProfileVacuumGrid(profile);
+  const hasCreasingLayer = document.layers.some((l) => l.visible && l.operation === 'CreasingWheel');
+  const corrugDir: 'X' | 'Y' = String(profile.corrugationDirection || 'Y').toUpperCase() === 'X' ? 'X' : 'Y';
+  const creasingStep = profile.creasingHeightStepMm ?? 0;
   const isBusy =
     state.runState === 'Running' ||
     state.runState === 'Homing' ||
@@ -260,6 +271,48 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </label>
               </div>
             </div>
+
+            {/* Creasing Flute Compensation when creasing layer exists */}
+            {hasCreasingLayer && onQuickCreasingUpdate && (
+              <div className="bg-[#1a2234] border border-amber-500/30 rounded-lg p-2.5 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold uppercase tracking-wider text-amber-300">
+                    Vinco por Direcção do Canelado
+                  </span>
+                  <span className="text-[10px] text-slate-400">Canelado {corrugDir}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="grid grid-cols-2 gap-1 flex-1">
+                    {(['X', 'Y'] as const).map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() => onQuickCreasingUpdate(dir, creasingStep)}
+                        className={`py-1 rounded font-semibold border transition ${
+                          corrugDir === dir
+                            ? 'bg-amber-600/25 border-amber-400 text-amber-200'
+                            : 'bg-[#0b0f17] border-[#2d3b55] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Canelado {dir}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-1 text-slate-400 shrink-0" title="Profundidade extra no vinco perpendicular ao canelado">
+                    <span>Δ (mm)</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={-5}
+                      max={10}
+                      value={creasingStep}
+                      onChange={(e) => onQuickCreasingUpdate(corrugDir, Number(e.target.value) || 0)}
+                      className="w-14 bg-[#0b0f17] border border-[#2d3b55] rounded px-1.5 py-1 text-slate-100 font-mono"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
 
             {/* Inline Layers List */}
             <div className="space-y-2">
@@ -736,6 +789,31 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         ))}
                       </div>
                     </div>
+
+                    {/* Pass depth live summary */}
+                    {(() => {
+                      const baseCut = cutThrough ? matThickness : Math.min(matThickness, Math.max(0.05, layer.depthMm));
+                      const finalD = Math.max(0.05, baseCut + additionalDepth);
+                      const useLast = lastPassEnabled && lastPassDepth > 1e-4 && lastPassDepth < finalD - 1e-4;
+                      const mainD = useLast ? finalD - lastPassDepth : finalD;
+                      const depths: number[] = [];
+                      if (stepDepth > 1e-4) {
+                        const cnt = Math.max(1, Math.ceil(mainD / stepDepth - 1e-9));
+                        for (let i = 1; i <= cnt; i++) depths.push(i === cnt ? mainD : Math.min(mainD, i * stepDepth));
+                      } else {
+                        const cnt = Math.max(1, layer.passes);
+                        for (let i = 1; i <= cnt; i++) depths.push(i === cnt ? mainD : (mainD * i) / cnt);
+                      }
+                      if (useLast) depths.push(finalD);
+                      if (depths.length > 1 || !cutThrough || Math.abs(additionalDepth) > 1e-4 || useLast) {
+                        return (
+                          <div className="col-span-2 text-[10px] font-mono text-cyan-300/90 bg-[#0b0f17] border border-cyan-500/20 rounded px-2 py-1">
+                            {depths.length} {depths.length === 1 ? 'pass.' : 'passagens'}: {depths.map((d) => d.toFixed(1)).join(' → ')} mm · Z seg.: +{safetyHeight.toFixed(1)} mm
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 </div>
                 );
@@ -930,17 +1008,34 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   onClick={onSetOrigin}
+                  title="Definir origem de trabalho no ponto laser (Atalho F10)"
                   className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-2 rounded"
                 >
                   <Crosshair size={13} className="text-cyan-400" />
-                  <span>Definir Origem</span>
+                  <span>Origem Laser (F10)</span>
+                </button>
+                <button
+                  onClick={() => onGoToOrigin?.()}
+                  disabled={isBusy}
+                  title="Deslocar cabeça para a origem de trabalho (Atalho F8)"
+                  className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-2 rounded disabled:opacity-40"
+                >
+                  <Home size={13} className="text-emerald-400" />
+                  <span>Ir Origem (F8)</span>
                 </button>
                 <button
                   onClick={onMeasureHeight}
                   className="flex items-center justify-center gap-1.5 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-xs py-2 rounded"
                 >
                   <Ruler size={13} className="text-amber-400" />
-                  <span>Medir Altura (AKI)</span>
+                  <span>Sonda AKI</span>
+                </button>
+                <button
+                  onClick={() => onOpenCalibration?.('height')}
+                  className="flex items-center justify-center gap-1.5 bg-cyan-600/15 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-200 text-xs py-2 rounded font-semibold"
+                >
+                  <Crosshair size={13} className="text-cyan-300" />
+                  <span>Calibração...</span>
                 </button>
               </div>
             </div>
@@ -986,14 +1081,27 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     {vacCount} ({vacCols}×{vacRows})
                   </span>
                 </span>
-                <button
-                  onClick={() => onToggleVacuumMaster(!state.io.vacuumMasterOn)}
-                  className={`px-3 py-1 rounded text-xs font-semibold shrink-0 ${
-                    state.io.vacuumMasterOn ? 'bg-emerald-600 text-white' : 'bg-[#0b0f17] text-slate-300 border border-[#2d3b55]'
-                  }`}
-                >
-                  {state.io.vacuumMasterOn ? 'Bomba ON' : 'Bomba OFF'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => onToggleBlowback?.(!state.io.blowbackOn)}
+                    title="Sopro inverso no tapete/alumínio para soltar peças facilmente (Blowback)"
+                    className={`px-2.5 py-1 rounded text-xs font-semibold shrink-0 transition ${
+                      state.io.blowbackOn
+                        ? 'bg-cyan-600 text-white'
+                        : 'bg-[#0b0f17] text-cyan-300 border border-cyan-500/35 hover:bg-cyan-500/15'
+                    }`}
+                  >
+                    {state.io.blowbackOn ? 'Sopro ON' : 'Sopro'}
+                  </button>
+                  <button
+                    onClick={() => onToggleVacuumMaster(!state.io.vacuumMasterOn)}
+                    className={`px-3 py-1 rounded text-xs font-semibold shrink-0 ${
+                      state.io.vacuumMasterOn ? 'bg-emerald-600 text-white' : 'bg-[#0b0f17] text-slate-300 border border-[#2d3b55]'
+                    }`}
+                  >
+                    {state.io.vacuumMasterOn ? 'Bomba ON' : 'Bomba OFF'}
+                  </button>
+                </div>
               </div>
               <div
                 className="grid gap-1.5"

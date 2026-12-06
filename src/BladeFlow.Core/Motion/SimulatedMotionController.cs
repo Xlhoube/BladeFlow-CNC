@@ -71,6 +71,7 @@ public sealed class SimulatedMotionController : IMotionController
                     ConveyorMoving = _state.Io.ConveyorMoving,
                     PenDown = _state.Io.PenDown,
                     LaserOn = _state.Io.LaserOn,
+                    BlowbackOn = _state.Io.BlowbackOn,
                     RawDiMask = _state.Io.RawDiMask,
                     RawDoMask = _state.Io.RawDoMask,
                     LimitPosMask = _state.Io.LimitPosMask,
@@ -112,6 +113,7 @@ public sealed class SimulatedMotionController : IMotionController
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
             _state.Io.LaserOn = false;
+            _state.Io.BlowbackOn = false;
             _state.LaserPreviewActive = false;
             _state.StatusMessage = "Simulador desligado";
         }
@@ -342,6 +344,7 @@ public sealed class SimulatedMotionController : IMotionController
             _state.Io.ConveyorMoving = false;
             _state.Io.PenDown = false;
             _state.Io.LaserOn = false;
+            _state.Io.BlowbackOn = false;
             _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
         }
         Notify();
@@ -368,11 +371,33 @@ public sealed class SimulatedMotionController : IMotionController
         lock (_gate)
         {
             if (_state.Io.EStopActive) return;
+            if (enabled)
+            {
+                _state.Io.BlowbackOn = false;
+                SyncDoBit(_profile.Ports.BlowbackPort, false);
+            }
             _state.Io.VacuumMasterOn = enabled;
             if (enabled && _state.Io.VacuumZonesOn.Length > 0 && !_state.Io.VacuumZonesOn.Any(z => z))
                 _state.Io.VacuumZonesOn[0] = true;
             SyncDoBit(_profile.Ports.VacuumPumpPort, enabled);
             _state.StatusMessage = enabled ? "Bomba de vácuo ligada" : "Bomba de vácuo desligada";
+        }
+        Notify();
+    }
+
+    public void SetBlowback(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive && enabled) return;
+            if (enabled)
+            {
+                _state.Io.VacuumMasterOn = false;
+                SyncDoBit(_profile.Ports.VacuumPumpPort, false);
+            }
+            _state.Io.BlowbackOn = enabled;
+            SyncDoBit(_profile.Ports.BlowbackPort, enabled);
+            _state.StatusMessage = enabled ? "Sopro inverso (Blowback) ligado" : "Sopro inverso (Blowback) desligado";
         }
         Notify();
     }

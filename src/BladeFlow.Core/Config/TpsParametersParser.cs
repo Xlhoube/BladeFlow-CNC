@@ -75,6 +75,9 @@ public static class TpsParametersParser
             AutoToolHeightY = GetDouble(userData, "m_dAutoDuidaoPtY", -40.0),
             LargeAngleDeg = GetDouble(userData, "m_dLargeAngle", 15.0),
             PublicAcc = GetDouble(userData, "m_dPublicAcc", 2.0),
+            CreasingHeightStepMm = GetDouble(userData, "m_dHeightsetpforCrasingTool", 0.0),
+            CorrugationDirection = GetInt(userData, "m_iDirectonnofBoard", 1) == 0 ? "X" : "Y",
+            VCutSideCompensationMm = GetDouble(userData, "m_dVCutSideComp", 0.0),
             TableOriginX = GetDouble(userData, "m_dTableOriginX", 0.0),
             TableOriginY = GetDouble(userData, "m_dTableOriginY", 0.0),
             SourceFolderPath = folderPath,
@@ -194,7 +197,8 @@ public static class TpsParametersParser
             TapeCutPort = GetInt(portData, "m_comboTapeCutPort", 0),
             AutoHeightPort = GetInt(portData, "m_iHeightPort", 0),
             VCutPort = GetInt(portData, "m_iVCutPort", 0),
-            LaserPort = GetInt(portData, "m_i5VoltPort", 0)
+            LaserPort = GetInt(portData, "m_i5VoltPort", 0),
+            BlowbackPort = GetInt(portData, "m_iFanchuiCylinderPort", 0)
         };
         for (int z = 0; z < 16; z++)
         {
@@ -233,6 +237,11 @@ public static class TpsParametersParser
         var camPath = Path.Combine(folderPath, "CameraPara.ini");
         if (File.Exists(camPath))
             profile.Camera = ParseCamera(camPath);
+
+        if (cutterData.ContainsKey("Cutter3m_dDisToLightX"))
+            profile.Camera.OffsetToLightX = GetDouble(cutterData, "Cutter3m_dDisToLightX", 0.0);
+        if (cutterData.ContainsKey("Cutter3m_dDisToLightY"))
+            profile.Camera.OffsetToLightY = GetDouble(cutterData, "Cutter3m_dDisToLightY", 0.0);
 
         var hmPath = Path.Combine(folderPath, "HeightMap.ini");
         if (File.Exists(hmPath))

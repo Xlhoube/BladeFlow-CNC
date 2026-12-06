@@ -69,6 +69,7 @@ public sealed class DigitalIoSnapshot
     public bool ConveyorMoving { get; set; }
     public bool PenDown { get; set; }
     public bool LaserOn { get; set; }
+    public bool BlowbackOn { get; set; }
 
     // Raw hardware diagnostics (Phase 2)
     public int RawDiMask { get; set; }
@@ -135,6 +136,7 @@ public interface IMotionController : IDisposable
     void SetVacuumZoneCount(int zoneCount);
     void SetSpindle(bool enabled, int rpm);
     void SetLaser(bool enabled);
+    void SetBlowback(bool enabled);
     Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default);
     Task<bool> RunLaserFramePreviewAsync(double minX, double minY, double maxX, double maxY, double speedMmPerSec = 120.0, CancellationToken ct = default);
     Task<bool> ExecutePlanAsync(CutPlan plan, CancellationToken ct = default);

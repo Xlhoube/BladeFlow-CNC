@@ -90,13 +90,14 @@ public static class ToolpathPlanner
                     double baseZ = applyHeightMap && profile.HeightMap != null
                         ? profile.HeightMap.SampleZ(start.X, start.Y)
                         : 0.0;
+                    double initialSegDepth = ComputeSegmentPassDepth(passDepth, layer.Operation, profile, pts[0], pts[1]);
 
                     plan.Segments.Add(new MotionSegment
                     {
                         Type = MotionSegmentType.ToolDown,
                         X1 = start.X, Y1 = start.Y,
                         X2 = start.X, Y2 = start.Y,
-                        Z = baseZ + passDepth,
+                        Z = baseZ + initialSegDepth,
                         TangentialAngleDeg = startAngle,
                         SpeedMmPerSec = speed,
                         LayerId = layer.Id,
@@ -113,6 +114,7 @@ public static class ToolpathPlanner
                         double segLen = Hypot(p2.X - p1.X, p2.Y - p1.Y);
                         if (segLen < 1e-5) continue;
 
+                        double segPassDepth = ComputeSegmentPassDepth(passDepth, layer.Operation, profile, p1, p2);
                         double rawAngle = ComputeAngleDeg(p1, p2);
                         double angle = UnwrapAngleDeg(prevAngle, rawAngle);
                         double deltaAngle = AngularDifferenceDeg(prevAngle, angle);
@@ -139,7 +141,7 @@ public static class ToolpathPlanner
                             {
                                 Type = MotionSegmentType.ToolDown,
                                 X1 = p1.X, Y1 = p1.Y, X2 = p1.X, Y2 = p1.Y,
-                                Z = cornerBaseZ + passDepth,
+                                Z = cornerBaseZ + segPassDepth,
                                 TangentialAngleDeg = angle,
                                 SpeedMmPerSec = speed,
                                 LayerId = layer.Id,
@@ -158,7 +160,7 @@ public static class ToolpathPlanner
                             Type = MotionSegmentType.Cut,
                             X1 = p1.X, Y1 = p1.Y,
                             X2 = p2.X, Y2 = p2.Y,
-                            Z = endBaseZ + passDepth,
+                            Z = endBaseZ + segPassDepth,
                             TangentialAngleDeg = angle,
                             SpeedMmPerSec = speed,
                             LayerId = layer.Id,
@@ -207,6 +209,25 @@ public static class ToolpathPlanner
         }
 
         return plan;
+    }
+
+    private static double ComputeSegmentPassDepth(
+        double basePassDepth,
+        CutOperationType operation,
+        MachineProfile profile,
+        Point2D p1,
+        Point2D p2)
+    {
+        if (operation != CutOperationType.CreasingWheel || Math.Abs(profile.CreasingHeightStepMm) <= 1e-4)
+            return basePassDepth;
+
+        bool isAlongX = Math.Abs(p2.X - p1.X) >= Math.Abs(p2.Y - p1.Y);
+        bool corrAlongX = string.Equals(profile.CorrugationDirection, "X", StringComparison.OrdinalIgnoreCase);
+        bool isCrossFlute = corrAlongX ? !isAlongX : isAlongX;
+        if (!isCrossFlute)
+            return basePassDepth;
+
+        return -Math.Max(0.05, Math.Abs(basePassDepth) + profile.CreasingHeightStepMm);
     }
 
     /// <summary>

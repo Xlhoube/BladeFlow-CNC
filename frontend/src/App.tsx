@@ -11,8 +11,12 @@ import { UpdateModal } from './components/UpdateModal';
 import { MachineLibraryModal } from './components/MachineLibraryModal';
 import { PasswordModal } from './components/PasswordModal';
 import { ToolParamsModal } from './components/ToolParamsModal';
+import { CalibrationModal, type CalibrationTab } from './components/CalibrationModal';
+import { SystemParamsModal } from './components/SystemParamsModal';
 import type {
   AlignmentResultDto,
+  AxisConfig,
+  CameraFrameDto,
   CatalogFamilyDto,
   CommissioningSnapshotDto,
   CommissioningStepStatus,
@@ -31,7 +35,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.12');
+  const [appVersion, setAppVersion] = useState<string>('0.7.13');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -81,6 +85,9 @@ export const App: React.FC = () => {
   const [fitSignal, setFitSignal] = useState(0);
   const [activeToolHead, setActiveToolHead] = useState<number>(0);
   const [editingToolIndex, setEditingToolIndex] = useState<number | null>(null);
+  const [showCalibrationModal, setShowCalibrationModal] = useState(false);
+  const [calibrationTab, setCalibrationTab] = useState<CalibrationTab>('height');
+  const [showSystemParamsModal, setShowSystemParamsModal] = useState(false);
   const jogInFlightRef = useRef(false);
   const [activeJogTier, setActiveJogTier] = useState<KeyboardJogTier | null>(null);
   const jogHudTimerRef = useRef<number | null>(null);
@@ -397,7 +404,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'F7') return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -408,6 +414,45 @@ export const App: React.FC = () => {
       ) {
         return;
       }
+      if (!state) return;
+
+      if (e.key === 'F5') {
+        e.preventDefault();
+        if (state.runState === 'Running') void bridge.invoke('motion.pause');
+        else if (state.runState === 'Paused') void bridge.invoke('motion.resume');
+        else if (state.runState !== 'Homing' && state.runState !== 'EmergencyStop' && !state.io.eStopActive) {
+          void bridge.invoke('motion.startJob', { simulateOnly: false, ...jobOptions });
+        }
+        return;
+      }
+
+      if (e.key === 'F6') {
+        e.preventDefault();
+        void bridge.invoke('motion.stop');
+        return;
+      }
+
+      if (e.key === 'F8') {
+        if (
+          state.runState === 'Running' ||
+          state.runState === 'Homing' ||
+          state.runState === 'EmergencyStop' ||
+          state.io.eStopActive
+        ) {
+          return;
+        }
+        e.preventDefault();
+        void handleGoToOrigin();
+        return;
+      }
+
+      if (e.key === 'F10') {
+        e.preventDefault();
+        void handleSetOriginAtLaser();
+        return;
+      }
+
+      if (e.key !== 'F7') return;
       if (
         state.runState === 'Running' ||
         state.runState === 'Homing' ||
@@ -421,7 +466,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.runState, state.io.eStopActive, state.monitorOnly, state.mode, state.servoEnabled]);
+  }, [state, jobOptions]);
 
   useEffect(() => {
     const onArrowJogKeyDown = (e: KeyboardEvent) => {
@@ -429,6 +474,8 @@ export const App: React.FC = () => {
         showMachineLibrary ||
         showCommissioning ||
         showUpdateModal ||
+        showCalibrationModal ||
+        showSystemParamsModal ||
         editingToolIndex !== null ||
         pendingAuthAction !== null
       ) {
@@ -494,11 +541,129 @@ export const App: React.FC = () => {
     showMachineLibrary,
     showCommissioning,
     showUpdateModal,
+    showCalibrationModal,
+    showSystemParamsModal,
     editingToolIndex,
     pendingAuthAction,
     activeProfile,
     state,
   ]);
+
+  const syncProfilePayload = (res?: { profiles?: MachineProfile[]; activeProfile?: MachineProfile; plan?: CutPlan; document?: VectorDocument; state?: ControllerState }) => {
+    if (!res) return;
+    if (res.activeProfile) {
+      setActiveProfile(res.activeProfile);
+      setProfiles((prev) =>
+        res.profiles ? res.profiles : prev.map((p) => (p.id === res.activeProfile!.id ? res.activeProfile! : p))
+      );
+    }
+    if (res.document) setDoc(res.document);
+    if (res.plan) setPlan(res.plan);
+    if (res.state) setState(res.state);
+  };
+
+  const handleSetOriginAtLaser = async () => {
+    await bridge.invoke('motion.setOriginAtLaser');
+  };
+
+  const handleGoToOrigin = async () => {
+    try {
+      await bridge.invoke('motion.goToOrigin');
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Não foi possível deslocar até à origem.');
+    }
+  };
+
+  const handleSaveSystemParams = async (payload: {
+    axes: AxisConfig[];
+    autoToolHeightX: number;
+    autoToolHeightY: number;
+    largeAngleDeg: number;
+    publicAcc: number;
+    creasingHeightStepMm: number;
+    corrugationDirection: 'X' | 'Y';
+    vCutSideCompensationMm: number;
+    ports: MachineProfile['ports'];
+  }) => {
+    const res = await bridge.invoke<{ profiles: MachineProfile[]; activeProfile: MachineProfile; plan: CutPlan; state: ControllerState }>(
+      'profile.updateSystemParams',
+      payload
+    );
+    syncProfilePayload(res);
+  };
+
+  const handleQuickCreasingUpdate = async (corrugationDirection: 'X' | 'Y', creasingHeightStepMm: number) => {
+    const res = await bridge.invoke<{ profiles: MachineProfile[]; activeProfile: MachineProfile; plan: CutPlan; state: ControllerState }>(
+      'profile.updateSystemParams',
+      { quickCreasingOnly: true, corrugationDirection, creasingHeightStepMm }
+    );
+    syncProfilePayload(res);
+  };
+
+  const handleSaveToolHeight = async (headIndex: number, maximalDepth: number, autoHeightComp: number) => {
+    const res = await bridge.invoke<{ activeProfile: MachineProfile }>('calibration.saveToolHeight', {
+      headIndex,
+      maximalDepth,
+      autoHeightComp,
+    });
+    syncProfilePayload(res);
+  };
+
+  const handleSaveAAxisHomeOffset = async (axisIndex: number, homeOffset: number) => {
+    const res = await bridge.invoke<{ activeProfile: MachineProfile }>('calibration.saveAAxisHomeOffset', {
+      axisIndex,
+      homeOffset,
+    });
+    syncProfilePayload(res);
+  };
+
+  const handleSaveCameraOffset = async (offsetToLightX: number, offsetToLightY: number, mmPerPixel?: number) => {
+    const res = await bridge.invoke<{ activeProfile: MachineProfile }>('calibration.saveCameraOffset', {
+      offsetToLightX,
+      offsetToLightY,
+      mmPerPixel,
+    });
+    syncProfilePayload(res);
+  };
+
+  const handleSaveCutterOffset = async (headIndex: number, offsetToLightX: number, offsetToLightY: number) => {
+    const res = await bridge.invoke<{ activeProfile: MachineProfile }>('calibration.saveCutterOffset', {
+      headIndex,
+      offsetToLightX,
+      offsetToLightY,
+    });
+    syncProfilePayload(res);
+  };
+
+  const handleSaveVCut = async (
+    headIndex: number,
+    inclinedAngle: number,
+    eccentricX: number,
+    eccentricY: number,
+    vCutSideCompensationMm: number
+  ) => {
+    const res = await bridge.invoke<{ activeProfile: MachineProfile }>('calibration.saveVCut', {
+      headIndex,
+      inclinedAngle,
+      eccentricX,
+      eccentricY,
+      vCutSideCompensationMm,
+    });
+    syncProfilePayload(res);
+  };
+
+  const handleCutTestCircle = async (headIndex: number, diameterMm: number) => {
+    await bridge.invoke('calibration.cutTestCircle', { headIndex, diameterMm });
+  };
+
+  const handleGenerateVCutTest = async (headIndex: number, lengthMm: number, spacingMm: number) => {
+    const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('calibration.generateVCutTest', {
+      headIndex,
+      lengthMm,
+      spacingMm,
+    });
+    syncProfilePayload(res);
+  };
 
   const handleSetProductionReady = async (ready: boolean) => {
     const res = await bridge.invoke<{ productionReady: boolean; state?: ControllerState }>(
@@ -722,7 +887,14 @@ export const App: React.FC = () => {
         onToggleDryRun={() => handleUpdateJobOptions({ dryRun: !jobOptions.dryRun })}
         onLaserPreview={() => void handleLaserPreview()}
         onToggleLaser={(enabled) => void handleToggleLaser(enabled)}
+        onSetOriginAtLaser={() => void handleSetOriginAtLaser()}
+        onGoToOrigin={() => void handleGoToOrigin()}
         onHomeAxes={(axes) => void handleHomeAxes(axes)}
+        onOpenCalibration={() => {
+          setCalibrationTab('height');
+          setShowCalibrationModal(true);
+        }}
+        onOpenSystemParams={() => setShowSystemParamsModal(true)}
         onOpenCommissioning={() => {
           setDiagExportResult(null);
           setShowCommissioning(true);
@@ -813,9 +985,16 @@ export const App: React.FC = () => {
           onHomeAll={() => void handleHomeAxes('ALL')}
           onHomeAxes={(axes) => void handleHomeAxes(axes)}
           onJog={(axis, deltaMm) => bridge.invoke('motion.jog', { axis, deltaMm })}
-          onSetOrigin={() => bridge.invoke('motion.setOrigin')}
+          onSetOrigin={() => void handleSetOriginAtLaser()}
+          onGoToOrigin={() => void handleGoToOrigin()}
           onMeasureHeight={() => bridge.invoke('motion.measureHeight')}
+          onOpenCalibration={(t) => {
+            setCalibrationTab(t ?? 'height');
+            setShowCalibrationModal(true);
+          }}
+          onQuickCreasingUpdate={(dir, step) => void handleQuickCreasingUpdate(dir, step)}
           onToggleVacuumMaster={(enabled) => bridge.invoke('motion.vacuum', { enabled })}
+          onToggleBlowback={(enabled) => bridge.invoke('motion.blowback', { enabled })}
           onToggleVacuumZone={(zoneIndex, enabled) =>
             bridge.invoke('motion.vacuum', { zoneIndex, enabled })
           }
@@ -856,6 +1035,44 @@ export const App: React.FC = () => {
           onSetProductionReady={handleSetProductionReady}
           onLockAdmin={() => void handleLockAdmin()}
           onClose={() => setShowMachineLibrary(false)}
+        />
+      )}
+
+      {showCalibrationModal && (
+        <CalibrationModal
+          profile={activeProfile}
+          state={state}
+          initialTab={calibrationTab}
+          onClose={() => setShowCalibrationModal(false)}
+          onJog={async (axis, deltaMm, speedMmPerSec) => {
+            await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
+          }}
+          onHomeAxes={(axes) => handleHomeAxes(axes)}
+          onMeasureHeight={() => bridge.invoke<boolean>('motion.measureHeight')}
+          onToggleLaser={(enabled) => handleToggleLaser(enabled)}
+          onCaptureCamera={() => bridge.invoke<CameraFrameDto>('ccd.captureFrame')}
+          onUpdateCameraParams={async (camPrm) => {
+            await bridge.invoke('ccd.setParams', camPrm);
+          }}
+          onCutTestCircle={handleCutTestCircle}
+          onGenerateVCutTest={handleGenerateVCutTest}
+          onSaveToolHeight={handleSaveToolHeight}
+          onSaveAAxisHomeOffset={handleSaveAAxisHomeOffset}
+          onSaveCameraOffset={handleSaveCameraOffset}
+          onSaveCutterOffset={handleSaveCutterOffset}
+          onSaveVCut={handleSaveVCut}
+        />
+      )}
+
+      {showSystemParamsModal && (
+        <SystemParamsModal
+          profile={activeProfile}
+          state={state}
+          onClose={() => setShowSystemParamsModal(false)}
+          onSetOutputBit={async (bit, enabled) => {
+            await bridge.invoke('motion.setOutputBit', { bit, enabled });
+          }}
+          onSaveSystemParams={handleSaveSystemParams}
         />
       )}
 

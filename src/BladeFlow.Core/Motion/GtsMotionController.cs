@@ -94,6 +94,7 @@ public sealed class GtsMotionController : IMotionController
                     ConveyorMoving = _state.Io.ConveyorMoving,
                     PenDown = _state.Io.PenDown,
                     LaserOn = _state.Io.LaserOn,
+                    BlowbackOn = _state.Io.BlowbackOn,
                     RawDiMask = _state.Io.RawDiMask,
                     RawDoMask = _state.Io.RawDoMask,
                     LimitPosMask = _state.Io.LimitPosMask,
@@ -349,6 +350,7 @@ public sealed class GtsMotionController : IMotionController
                 _state.Io.VacuumMasterOn = false;
                 _state.Io.SpindleOn = false;
                 _state.Io.PenDown = false;
+                _state.Io.BlowbackOn = false;
                 _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA (DI)";
             }
             else if (collision)
@@ -356,6 +358,7 @@ public sealed class GtsMotionController : IMotionController
                 _state.RunState = MachineRunState.Alarm;
                 _state.Io.VacuumMasterOn = false;
                 _state.Io.SpindleOn = false;
+                _state.Io.BlowbackOn = false;
                 _state.StatusMessage = "ALARME: Sensor anticolisão activado";
             }
             else if (anyServoAlarm)
@@ -689,6 +692,7 @@ public sealed class GtsMotionController : IMotionController
             _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
             _state.Io.LaserOn = false;
+            _state.Io.BlowbackOn = false;
             _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
         }
         Notify();
@@ -720,11 +724,38 @@ public sealed class GtsMotionController : IMotionController
     public void SetVacuumMaster(bool enabled)
     {
         if (!CanWriteOutput(enabled)) return;
-        lock (_hwLock) SetOutputPortLocked(_profile.Ports.VacuumPumpPort, enabled);
+        lock (_hwLock)
+        {
+            if (enabled && _profile.Ports.BlowbackPort > 0)
+                SetOutputPortLocked(_profile.Ports.BlowbackPort, false);
+            SetOutputPortLocked(_profile.Ports.VacuumPumpPort, enabled);
+        }
         lock (_stateLock)
         {
+            if (enabled) _state.Io.BlowbackOn = false;
             _state.Io.VacuumMasterOn = enabled;
             _state.StatusMessage = enabled ? "Bomba de vácuo GTS ligada" : "Bomba de vácuo GTS desligada";
+        }
+        PollHardwareOnce();
+    }
+
+    public void SetBlowback(bool enabled)
+    {
+        if (!CanWriteOutput(enabled)) return;
+        lock (_hwLock)
+        {
+            if (enabled && _profile.Ports.VacuumPumpPort > 0)
+                SetOutputPortLocked(_profile.Ports.VacuumPumpPort, false);
+            if (_profile.Ports.BlowbackPort > 0)
+                SetOutputPortLocked(_profile.Ports.BlowbackPort, enabled);
+        }
+        lock (_stateLock)
+        {
+            if (enabled) _state.Io.VacuumMasterOn = false;
+            _state.Io.BlowbackOn = enabled;
+            _state.StatusMessage = enabled
+                ? $"Sopro inverso (Blowback) ligado (DO {_profile.Ports.BlowbackPort})"
+                : "Sopro inverso (Blowback) desligado";
         }
         PollHardwareOnce();
     }
@@ -884,6 +915,8 @@ public sealed class GtsMotionController : IMotionController
             lock (_hwLock)
             {
                 SetOutputPortLocked(_profile.Ports.LaserPort, false);
+        if (_profile.Ports.BlowbackPort > 0)
+            SetOutputPortLocked(_profile.Ports.BlowbackPort, false);
             }
             lock (_stateLock)
             {
@@ -1283,6 +1316,8 @@ public sealed class GtsMotionController : IMotionController
         SetOutputPortLocked(_profile.Ports.SpindlePort, false);
         SetOutputPortLocked(_profile.Ports.PenPort, false);
         SetOutputPortLocked(_profile.Ports.LaserPort, false);
+        if (_profile.Ports.BlowbackPort > 0)
+            SetOutputPortLocked(_profile.Ports.BlowbackPort, false);
         foreach (int zPort in _profile.Ports.VacuumZonePorts)
             SetOutputPortLocked(zPort, false);
     }

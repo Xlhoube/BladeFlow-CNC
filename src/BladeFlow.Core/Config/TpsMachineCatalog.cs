@@ -363,6 +363,8 @@ public static class TpsMachineCatalog
         AutoToolHeightY = -40,
         LargeAngleDeg = 15,
         PublicAcc = 2.0,
+        CreasingHeightStepMm = 1.0,
+        CorrugationDirection = "Y",
         Features = new MachineFeatures
         {
             AirDivision = true,
@@ -394,7 +396,10 @@ public static class TpsMachineCatalog
             SpindlePort = 0,
             PenPort = 16,
             TapeCutPort = 16,
+            AutoHeightPort = 1,
+            VCutPort = 8,
             LaserPort = 5,
+            BlowbackPort = 10,
             VacuumZonePorts = new List<int> { 6, 7, 8, 9, 10, 11 }
         },
         Materials = new List<MaterialPreset>
@@ -424,6 +429,8 @@ public static class TpsMachineCatalog
         AutoToolHeightY = -42,
         LargeAngleDeg = 15,
         PublicAcc = 2.0,
+        CreasingHeightStepMm = 1.0,
+        CorrugationDirection = "Y",
         Features = new MachineFeatures
         {
             AirDivision = true,
@@ -555,6 +562,9 @@ public static class TpsMachineCatalog
             AutoToolHeightY = src.AutoToolHeightY,
             LargeAngleDeg = src.LargeAngleDeg,
             PublicAcc = src.PublicAcc,
+            CreasingHeightStepMm = src.CreasingHeightStepMm,
+            CorrugationDirection = string.IsNullOrWhiteSpace(src.CorrugationDirection) ? "Y" : src.CorrugationDirection,
+            VCutSideCompensationMm = src.VCutSideCompensationMm,
             TableOriginX = src.TableOriginX,
             TableOriginY = src.TableOriginY,
             SourceFolderPath = src.SourceFolderPath,
@@ -600,6 +610,7 @@ public static class TpsMachineCatalog
                 AutoHeightPort = src.Ports.AutoHeightPort,
                 VCutPort = src.Ports.VCutPort,
                 LaserPort = src.Ports.LaserPort,
+                BlowbackPort = src.Ports.BlowbackPort,
                 VacuumZonePorts = src.Ports.VacuumZonePorts.ToList()
             },
             Materials = src.Materials.Select(m => new MaterialPreset
@@ -631,6 +642,8 @@ public static class TpsMachineCatalog
                 FrameRate = src.Camera.FrameRate,
                 FirstPointX = src.Camera.FirstPointX,
                 FirstPointY = src.Camera.FirstPointY,
+                OffsetToLightX = src.Camera.OffsetToLightX,
+                OffsetToLightY = src.Camera.OffsetToLightY,
                 ScaleA = src.Camera.ScaleA,
                 ScaleB = src.Camera.ScaleB
             },

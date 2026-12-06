@@ -16,6 +16,9 @@ import {
   Scan,
   Home,
   ArrowUpToLine,
+  Crosshair,
+  Cpu,
+  LocateFixed,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
 
@@ -38,7 +41,11 @@ interface TopBarProps {
   onToggleDryRun: () => void;
   onLaserPreview: () => void;
   onToggleLaser: (enabled: boolean) => void;
+  onSetOriginAtLaser: () => void;
+  onGoToOrigin: () => void;
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => void;
+  onOpenCalibration: () => void;
+  onOpenSystemParams: () => void;
   onOpenCommissioning: () => void;
   onOpenUpdates: () => void;
   onStartJob: (simulateOnly: boolean) => void;
@@ -67,7 +74,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDryRun,
   onLaserPreview,
   onToggleLaser,
+  onSetOriginAtLaser,
+  onGoToOrigin,
   onHomeAxes,
+  onOpenCalibration,
+  onOpenSystemParams,
   onOpenCommissioning,
   onOpenUpdates,
   onStartJob,
@@ -197,19 +208,38 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         {technicianMode && (
-          <button
-            onClick={onOpenCommissioning}
-            title="Abrir Assistente de Validação Física Progressiva (8 passos)"
-            className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
-              commissioningTotal > 0 && commissioningCount === commissioningTotal
-                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
-            }`}
-          >
-            <ClipboardCheck size={13} className="text-emerald-400" />
-            <span>Validação ({commissioningCount}/{commissioningTotal || 8})</span>
-          </button>
+          <>
+            <button
+              onClick={onOpenSystemParams}
+              title="Parâmetros de Sistema, Eixos (Pulse Step), AKI e Mapeamento I/O"
+              className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-amber-200 transition"
+            >
+              <Cpu size={13} className="text-amber-400" />
+              <span>Sistema &amp; I/O</span>
+            </button>
+            <button
+              onClick={onOpenCommissioning}
+              title="Abrir Assistente de Validação Física Progressiva (8 passos)"
+              className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
+                commissioningTotal > 0 && commissioningCount === commissioningTotal
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
+              }`}
+            >
+              <ClipboardCheck size={13} className="text-emerald-400" />
+              <span>Validação ({commissioningCount}/{commissioningTotal || 8})</span>
+            </button>
+          </>
         )}
+
+        <button
+          onClick={onOpenCalibration}
+          title="Abrir Centro de Calibração & Alinhamento (Altura/AKI, Zero Eixo A, Câmara/Cabeças, V-Cut)"
+          className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-cyan-200 transition"
+        >
+          <Crosshair size={13} className="text-cyan-400" />
+          <span>Calibração</span>
+        </button>
 
         <button
           onClick={onToggleTechnicianMode}
@@ -290,6 +320,20 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Scan size={13} />
           <span>{state.laserPreviewActive ? 'Laser Activo...' : 'Preview Laser'}</span>
+        </button>
+
+        <button
+          onClick={onSetOriginAtLaser}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onGoToOrigin();
+          }}
+          disabled={isRunning || isHoming || isEStop}
+          title="Definir origem de trabalho no ponto laser (Atalho F10 · Botão direito: ir para origem F8)"
+          className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-cyan-200 transition disabled:opacity-40"
+        >
+          <LocateFixed size={13} className="text-cyan-400" />
+          <span>Origem F10</span>
         </button>
 
         <button

@@ -40,6 +40,23 @@ public sealed class VacuumGridOverrideRecord
     public int Rows { get; set; } = 2;
 }
 
+public sealed class SystemParamsOverrideRecord
+{
+    public double? AutoToolHeightX { get; set; }
+    public double? AutoToolHeightY { get; set; }
+    public double? LargeAngleDeg { get; set; }
+    public double? PublicAcc { get; set; }
+    public double? CreasingHeightStepMm { get; set; }
+    public string? CorrugationDirection { get; set; }
+    public double? VCutSideCompensationMm { get; set; }
+    public double? CameraOffsetToLightX { get; set; }
+    public double? CameraOffsetToLightY { get; set; }
+    public double? CameraScaleA { get; set; }
+    public double? CameraScaleB { get; set; }
+    public List<AxisConfig>? Axes { get; set; }
+    public PortMapping? Ports { get; set; }
+}
+
 public sealed class AppSettings
 {
     public string? ActiveProfileId { get; set; }
@@ -52,6 +69,7 @@ public sealed class AppSettings
     public Dictionary<string, Dictionary<int, string>> ToolColorsByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> OriginOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, VacuumGridOverrideRecord> VacuumGridOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, SystemParamsOverrideRecord> SystemOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = true;
     public bool OutputsActiveLow { get; set; } = true;
@@ -112,6 +130,7 @@ public sealed class AppSettingsStore
             loaded.ToolColorsByProfile ??= new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
             loaded.OriginOverridesByProfile ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             loaded.VacuumGridOverridesByProfile ??= new Dictionary<string, VacuumGridOverrideRecord>(StringComparer.OrdinalIgnoreCase);
+            loaded.SystemOverridesByProfile ??= new Dictionary<string, SystemParamsOverrideRecord>(StringComparer.OrdinalIgnoreCase);
             loaded.Spindle ??= new SpindleConfig();
             loaded.CommissioningByProfile ??= new Dictionary<string, ProfileCommissioningRecord>(StringComparer.OrdinalIgnoreCase);
             return loaded;

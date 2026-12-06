@@ -810,7 +810,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.12',
+          appVersion: '0.7.13',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1397,13 +1397,23 @@ class NativeBridge {
         if (axis === 'X') this.mockState.x = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.x + delta));
         if (axis === 'Y') this.mockState.y = Math.max(0, Math.min(this.mockActiveProfile.tableHeightMm, this.mockState.y + delta));
         if (axis === 'Z') this.mockState.z = Math.max(-50, Math.min(60, this.mockState.z + delta));
+        if (axis === 'A') this.mockState.angleDeg = ((this.mockState.angleDeg + delta) % 360 + 360) % 360;
         this.mockState.statusMessage = `Jog ${axis} (${Math.round(speed)} mm/s) → X:${this.mockState.x.toFixed(1)} Y:${this.mockState.y.toFixed(1)} Z:${this.mockState.z.toFixed(1)}`;
         this.emitMock();
         return true;
       }
       case 'motion.setOrigin':
+      case 'motion.setOriginAtLaser':
         this.mockState.workOriginX = this.mockState.x;
         this.mockState.workOriginY = this.mockState.y;
+        this.mockState.statusMessage = `Origem definida no laser: X:${this.mockState.x.toFixed(1)} Y:${this.mockState.y.toFixed(1)}`;
+        this.emitMock();
+        return true;
+      case 'motion.goToOrigin':
+        this.mockState.x = this.mockState.workOriginX;
+        this.mockState.y = this.mockState.workOriginY;
+        this.mockState.z = Math.max(10, this.mockState.z);
+        this.mockState.statusMessage = `Posicionado na origem (${this.mockState.x.toFixed(1)}, ${this.mockState.y.toFixed(1)})`;
         this.emitMock();
         return true;
       case 'motion.measureHeight':
@@ -1412,9 +1422,157 @@ class NativeBridge {
         return true;
       case 'motion.vacuum':
         if (params.zoneIndex !== undefined) this.mockState.io.vacuumZonesOn[Number(params.zoneIndex)] = Boolean(params.enabled);
-        else this.mockState.io.vacuumMasterOn = Boolean(params.enabled);
+        else {
+          this.mockState.io.vacuumMasterOn = Boolean(params.enabled);
+          if (params.enabled) this.mockState.io.blowbackOn = false;
+        }
         this.emitMock();
         return true;
+      case 'motion.blowback':
+        this.mockState.io.blowbackOn = Boolean(params.enabled);
+        if (params.enabled) this.mockState.io.vacuumMasterOn = false;
+        this.mockState.statusMessage = params.enabled ? 'Sopro inverso (Blowback) ligado' : 'Sopro inverso desligado';
+        this.emitMock();
+        return true;
+      case 'profile.updateSystemParams': {
+        const quickOnly = Boolean(params.quickCreasingOnly);
+        if (quickOnly) {
+          this.mockActiveProfile = {
+            ...this.mockActiveProfile,
+            corrugationDirection: String(params.corrugationDirection || 'Y') === 'X' ? 'X' : 'Y',
+            creasingHeightStepMm: Number(params.creasingHeightStepMm ?? this.mockActiveProfile.creasingHeightStepMm ?? 0),
+          };
+        } else {
+          this.mockActiveProfile = {
+            ...this.mockActiveProfile,
+            autoToolHeightX: Number(params.autoToolHeightX ?? this.mockActiveProfile.autoToolHeightX),
+            autoToolHeightY: Number(params.autoToolHeightY ?? this.mockActiveProfile.autoToolHeightY),
+            largeAngleDeg: Number(params.largeAngleDeg ?? this.mockActiveProfile.largeAngleDeg),
+            publicAcc: Number(params.publicAcc ?? this.mockActiveProfile.publicAcc ?? 2),
+            creasingHeightStepMm: Number(params.creasingHeightStepMm ?? this.mockActiveProfile.creasingHeightStepMm ?? 0),
+            corrugationDirection: String(params.corrugationDirection || 'Y') === 'X' ? 'X' : 'Y',
+            vCutSideCompensationMm: Number(params.vCutSideCompensationMm ?? this.mockActiveProfile.vCutSideCompensationMm ?? 0),
+            axes: Array.isArray(params.axes) ? (params.axes as MachineProfile['axes']) : this.mockActiveProfile.axes,
+            ports: params.ports ? (params.ports as MachineProfile['ports']) : this.mockActiveProfile.ports,
+          };
+        }
+        this.syncMockProfileAndDoc();
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
+        };
+      }
+      case 'calibration.saveToolHeight': {
+        const hIdx = Number(params.headIndex ?? 0);
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          cutters: this.mockActiveProfile.cutters.map((c) =>
+            c.index === hIdx
+              ? { ...c, maximalDepth: Number(params.maximalDepth ?? c.maximalDepth), autoHeightComp: Number(params.autoHeightComp ?? c.autoHeightComp ?? 0) }
+              : c
+          ),
+        };
+        this.syncMockProfileAndDoc();
+        return { activeProfile: this.mockActiveProfile };
+      }
+      case 'calibration.saveAAxisHomeOffset': {
+        const axIdx = Number(params.axisIndex ?? 3);
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          axes: this.mockActiveProfile.axes.map((a) =>
+            a.index === axIdx ? { ...a, homeOffset: Number(params.homeOffset ?? a.homeOffset ?? 0) } : a
+          ),
+        };
+        this.syncMockProfileAndDoc();
+        return { activeProfile: this.mockActiveProfile };
+      }
+      case 'calibration.saveCameraOffset': {
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          camera: {
+            ...this.mockActiveProfile.camera,
+            offsetToLightX: Number(params.offsetToLightX ?? 0),
+            offsetToLightY: Number(params.offsetToLightY ?? 0),
+          },
+        };
+        if (Number(params.mmPerPixel ?? 0) > 1e-5) {
+          this.mockCamParams.mmPerPixel = Number(params.mmPerPixel);
+        }
+        this.syncMockProfileAndDoc();
+        return { activeProfile: this.mockActiveProfile };
+      }
+      case 'calibration.saveCutterOffset': {
+        const hIdx = Number(params.headIndex ?? 0);
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          cutters: this.mockActiveProfile.cutters.map((c) =>
+            c.index === hIdx
+              ? { ...c, offsetToLightX: Number(params.offsetToLightX ?? 0), offsetToLightY: Number(params.offsetToLightY ?? 0) }
+              : c
+          ),
+        };
+        this.syncMockProfileAndDoc();
+        return { activeProfile: this.mockActiveProfile };
+      }
+      case 'calibration.saveVCut': {
+        const hIdx = Number(params.headIndex ?? 2);
+        this.mockActiveProfile = {
+          ...this.mockActiveProfile,
+          vCutSideCompensationMm: Number(params.vCutSideCompensationMm ?? 0),
+          cutters: this.mockActiveProfile.cutters.map((c) =>
+            c.index === hIdx
+              ? {
+                  ...c,
+                  inclinedAngle: Number(params.inclinedAngle ?? c.inclinedAngle ?? 45),
+                  eccentricX: Number(params.eccentricX ?? c.eccentricX ?? 0),
+                  eccentricY: Number(params.eccentricY ?? c.eccentricY ?? 0),
+                }
+              : c
+          ),
+        };
+        this.syncMockProfileAndDoc();
+        return { activeProfile: this.mockActiveProfile };
+      }
+      case 'calibration.cutTestCircle':
+        return { started: true, centerX: this.mockState.x, centerY: this.mockState.y, diameterMm: Number(params.diameterMm ?? 6) };
+      case 'calibration.generateVCutTest': {
+        const ox = this.mockState.x > 10 ? this.mockState.x : 100;
+        const oy = this.mockState.y > 10 ? this.mockState.y : 100;
+        const len = Number(params.lengthMm ?? 80);
+        const gap = Number(params.spacingMm ?? 6);
+        this.mockDoc = {
+          fileName: 'vcut_eccentricity_test.dxf',
+          format: 'CALIBRATION',
+          registrationMarks: [],
+          layers: [
+            {
+              id: 'vcut-test',
+              name: 'VCUT_TEST',
+              colorHex: getToolColor(this.mockActiveProfile.toolColors, 13),
+              operation: 'OscillatingKnife',
+              toolCode: 13,
+              headIndex: Number(params.headIndex ?? 2),
+              speedMmPerSec: 10,
+              depthMm: 3,
+              materialThicknessMm: 3,
+              cutThrough: true,
+              additionalDepthMm: 0,
+              safetyHeightMm: 6,
+              passes: 1,
+              overcutMm: 0,
+              visible: true,
+              order: 0,
+              paths: [
+                { isClosed: false, points: [{ x: ox, y: oy }, { x: ox + len, y: oy }] },
+                { isClosed: false, points: [{ x: ox + len, y: oy + gap }, { x: ox, y: oy + gap }] },
+              ],
+            },
+          ],
+        };
+        return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
+      }
       case 'motion.spindle':
         this.mockState.io.spindleOn = Boolean(params.enabled);
         this.mockState.io.spindleRpm = params.enabled ? Number(params.rpm || 24000) : 0;

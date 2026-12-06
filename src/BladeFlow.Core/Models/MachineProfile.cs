@@ -108,6 +108,7 @@ public sealed class PortMapping
     public int AutoHeightPort { get; set; }
     public int VCutPort { get; set; }
     public int LaserPort { get; set; }
+    public int BlowbackPort { get; set; }
     public List<int> VacuumZonePorts { get; set; } = new();
 }
 
@@ -142,6 +143,8 @@ public sealed class CameraConfig
     public double FrameRate { get; set; } = 60.0;
     public double FirstPointX { get; set; }
     public double FirstPointY { get; set; }
+    public double OffsetToLightX { get; set; }
+    public double OffsetToLightY { get; set; }
     public double ScaleA { get; set; }
     public double ScaleB { get; set; }
 }
@@ -211,6 +214,9 @@ public sealed class MachineProfile
     public double AutoToolHeightY { get; set; } = -40.0;
     public double LargeAngleDeg { get; set; } = 15.0;
     public double PublicAcc { get; set; } = 2.0;
+    public double CreasingHeightStepMm { get; set; } = 0.0;
+    public string CorrugationDirection { get; set; } = "Y";
+    public double VCutSideCompensationMm { get; set; } = 0.0;
     public double TableOriginX { get; set; }
     public double TableOriginY { get; set; }
     public MachineFeatures Features { get; set; } = new();

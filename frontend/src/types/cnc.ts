@@ -10,10 +10,15 @@ export interface AxisConfig {
   index: number;
   name: string;
   pulseStep: number;
+  encodePulseStep?: number;
+  backlash?: number;
+  homeOffset?: number;
   maxTravel: number;
   minTravel: number;
   homingSpeed: number;
   machiningSpeed: number;
+  dirFlag?: number;
+  homeDir?: number;
   manualAcc: number;
   manualDec: number;
 }
@@ -71,6 +76,12 @@ export interface CameraConfig {
   exposure: number;
   gain: number;
   frameRate: number;
+  firstPointX?: number;
+  firstPointY?: number;
+  offsetToLightX?: number;
+  offsetToLightY?: number;
+  scaleA?: number;
+  scaleB?: number;
 }
 
 export interface CatalogTableSizeDto {
@@ -111,6 +122,10 @@ export interface MachineProfile {
   autoToolHeightX: number;
   autoToolHeightY: number;
   largeAngleDeg: number;
+  publicAcc?: number;
+  creasingHeightStepMm?: number;
+  corrugationDirection?: 'X' | 'Y' | string;
+  vCutSideCompensationMm?: number;
   features: {
     airDivision: boolean;
     router: boolean;
@@ -123,12 +138,17 @@ export interface MachineProfile {
   toolColors?: Record<string, string>;
   ports: {
     stopPort: number;
+    pausePort?: number;
     collisionAvoidancePort: number;
     vacuumPumpPort: number;
+    dualVacuumPumpPort?: number;
     spindlePort: number;
     penPort: number;
     tapeCutPort: number;
+    autoHeightPort?: number;
+    vCutPort?: number;
     laserPort?: number;
+    blowbackPort?: number;
     vacuumZonePorts: number[];
   };
   materials: MaterialPreset[];
@@ -313,6 +333,7 @@ export interface ControllerState {
     conveyorMoving: boolean;
     penDown: boolean;
     laserOn?: boolean;
+    blowbackOn?: boolean;
     rawDiMask: number;
     rawDoMask: number;
     limitPosMask: number;
