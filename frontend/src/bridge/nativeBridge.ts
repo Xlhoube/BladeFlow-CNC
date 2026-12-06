@@ -831,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.26',
+          appVersion: '0.7.27',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1884,6 +1884,8 @@ class NativeBridge {
         this.syncMockProfileAndDoc();
         return { activeProfile: this.mockActiveProfile };
       }
+      case 'calibration.markCompleted':
+        return { calibrationCompleted: true };
       case 'calibration.cutTestCircle':
         return { started: true, centerX: this.mockState.x, centerY: this.mockState.y, diameterMm: Number(params.diameterMm ?? 6) };
       case 'calibration.generateVCutTest': {

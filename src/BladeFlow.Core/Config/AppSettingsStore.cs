@@ -64,6 +64,7 @@ public sealed class AppSettings
     public List<string> ImportedTpsFolders { get; set; } = new();
     public bool TechnicianMode { get; set; } = false;
     public List<string> ProductionApprovedProfiles { get; set; } = new();
+    public List<string> CalibratedProfiles { get; set; } = new();
     public List<CustomMachinePresetRecord> CustomMachinePresets { get; set; } = new();
     public List<string> HiddenAutoDetectedFolders { get; set; } = new();
     public Dictionary<string, string> ProfileNamesById { get; set; } = new(StringComparer.OrdinalIgnoreCase);

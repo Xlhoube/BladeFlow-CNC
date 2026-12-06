@@ -20,6 +20,7 @@ import {
   Download,
   Lock,
   Unlock,
+  Sparkles,
 } from 'lucide-react';
 import type { CutterHeadConfig } from '../types/cnc';
 import { getContrastText, getToolColor, getToolShortLabel } from '../constants/tools';
@@ -52,6 +53,7 @@ interface LeftToolbarProps {
   onLockAdmin: () => void;
   onOpenMachineLibrary: () => void;
   onOpenCalibration: (tab?: CalibrationTab) => void;
+  onOpenCalibrationWizard?: () => void;
   onOpenSystemParams: () => void;
   onImportTpsFolder: () => void;
   onOpenCommissioning: () => void;
@@ -85,6 +87,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   onLockAdmin,
   onOpenMachineLibrary,
   onOpenCalibration,
+  onOpenCalibrationWizard,
   onOpenSystemParams,
   onImportTpsFolder,
   onOpenCommissioning,
@@ -407,6 +410,23 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
                 Calibração &amp; Ferramentas
               </div>
+              {onOpenCalibrationWizard && (
+                <button
+                  type="button"
+                  data-testid="tech-menu-calib-wizard"
+                  onClick={() => {
+                    setTechMenuOpen(false);
+                    onOpenCalibrationWizard();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-cyan-950/40 hover:bg-cyan-900/40 border border-cyan-500/40 text-left transition"
+                >
+                  <Sparkles size={14} className="text-cyan-300 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-cyan-200">Assistente Guiado de Calibração (5 passos)</div>
+                    <div className="text-[10px] text-slate-400 truncate">Altura, Eixo A, Câmara, V-Cut e Mesa</div>
+                  </div>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

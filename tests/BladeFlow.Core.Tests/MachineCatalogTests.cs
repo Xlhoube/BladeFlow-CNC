@@ -560,4 +560,29 @@ public class MachineCatalogTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void AppSettingsStorePersistsCalibratedProfiles()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowCalibStore_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new AppSettingsStore(path);
+            var settings = new AppSettings();
+            settings.CalibratedProfiles.Add("tps-08574c96");
+
+            store.Save(settings);
+            var reloaded = store.Load();
+
+            Assert.Contains("tps-08574c96", reloaded.CalibratedProfiles);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

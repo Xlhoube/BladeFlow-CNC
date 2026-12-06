@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.26";
+    public const string AppVersion = "0.7.27";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -413,6 +413,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "calibration.saveCameraOffset" => SaveCameraOffsetCalibration(p),
                 "calibration.saveCutterOffset" => SaveCutterOffsetCalibration(p),
                 "calibration.saveVCut" => SaveVCutCalibration(p),
+                "calibration.markCompleted" => MarkCalibrationCompleted(p),
                 "calibration.cutTestCircle" => CutTestCircle(p),
                 "calibration.generateVCutTest" => GenerateVCutTest(p),
                 "heightMap.configure" => ConfigureHeightMap(p),
@@ -452,6 +453,7 @@ public sealed class BridgeDispatcher : IDisposable
         adminUnlocked = _adminUnlocked,
         technicianMode = _adminUnlocked && _settings.TechnicianMode,
         productionReady = IsProfileProductionReady(_activeProfile.Id),
+        calibrationCompleted = _profiles.Count > 0 && IsProfileCalibrated(_activeProfile.Id),
         document = _document,
         plan = _plan,
         state = _controller.GetState(),
@@ -478,6 +480,14 @@ public sealed class BridgeDispatcher : IDisposable
         }
 
         return false;
+    }
+
+    private bool IsProfileCalibrated(string profileId)
+    {
+        if (string.IsNullOrWhiteSpace(profileId) || string.Equals(profileId, "__unconfigured__", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return _settings.CalibratedProfiles.Any(id => string.Equals(id, profileId, StringComparison.OrdinalIgnoreCase));
     }
 
     private object UnlockAdmin(JsonElement p)
@@ -536,6 +546,7 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.ToolColorsByProfile.Remove(target.Id);
         _settings.VacuumGridOverridesByProfile.Remove(target.Id);
         _settings.ProfileNamesById.Remove(target.Id);
+        _settings.CalibratedProfiles.RemoveAll(id => string.Equals(id, target.Id, StringComparison.OrdinalIgnoreCase));
 
         if (!string.IsNullOrWhiteSpace(target.SourceFolderPath))
         {
@@ -624,6 +635,7 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.CustomMachinePresets.Clear();
         _settings.ProfileNamesById.Clear();
         _settings.ProductionApprovedProfiles.Clear();
+        _settings.CalibratedProfiles.Clear();
         _settings.CommissioningByProfile.Clear();
         _settings.OriginOverridesByProfile.Clear();
         _settings.CutterOverridesByProfile.Clear();
@@ -2031,6 +2043,8 @@ public sealed class BridgeDispatcher : IDisposable
                 _settings.ProfileNamesById.Remove(oldProf.Id);
                 _settings.ProductionApprovedProfiles.RemoveAll(id =>
                     string.Equals(id, oldProf.Id, StringComparison.OrdinalIgnoreCase));
+                _settings.CalibratedProfiles.RemoveAll(id =>
+                    string.Equals(id, oldProf.Id, StringComparison.OrdinalIgnoreCase));
             }
             _profiles.Clear();
             _settings.ImportedTpsFolders.Clear();
@@ -2765,6 +2779,21 @@ public sealed class BridgeDispatcher : IDisposable
         SaveSettings();
         AppendLog($"Parâmetros V-Cut T{headIndex + 1} guardados: Ângulo={cutter.InclinedAngle:0.#}°, ExcX={cutter.EccentricX:0.###}, ExcY={cutter.EccentricY:0.###}.");
         return new { activeProfile = MapProfileDto(_activeProfile) };
+    }
+
+    private object MarkCalibrationCompleted(JsonElement p)
+    {
+        if (_profiles.Count > 0 && !string.Equals(_activeProfile.Id, "__unconfigured__", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_settings.CalibratedProfiles.Any(id => string.Equals(id, _activeProfile.Id, StringComparison.OrdinalIgnoreCase)))
+                _settings.CalibratedProfiles.Add(_activeProfile.Id);
+            SaveSettings();
+        }
+
+        int calCount = GetInt(p, "calibratedCount", 0);
+        int skipCount = GetInt(p, "skippedCount", 0);
+        AppendLog($"Assistente de calibração concluído para {_activeProfile.Name} ({calCount} calibrado(s), {skipCount} de fábrica).");
+        return new { calibrationCompleted = true };
     }
 
     private object CutTestCircle(JsonElement p)

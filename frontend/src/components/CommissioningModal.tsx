@@ -562,7 +562,9 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                     onClick={onClose}
                     className="px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
                   >
-                    Concluir e Entrar no Estúdio
+                    {mandatoryOnboarding
+                      ? 'Avançar para Calibração do Equipamento →'
+                      : 'Concluir e Entrar no Estúdio'}
                   </button>
                   {!productionReady && !isSimulation && (
                     <button

@@ -44,7 +44,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.26');
+  const [appVersion, setAppVersion] = useState<string>('0.7.27');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -105,6 +105,8 @@ export const App: React.FC = () => {
   const [editingToolIndex, setEditingToolIndex] = useState<number | null>(null);
   const [showCalibrationModal, setShowCalibrationModal] = useState(false);
   const [calibrationTab, setCalibrationTab] = useState<CalibrationTab>('height');
+  const [calibrationWizardMode, setCalibrationWizardMode] = useState(false);
+  const [pendingCalibrationWizard, setPendingCalibrationWizard] = useState(false);
   const [showSystemParamsModal, setShowSystemParamsModal] = useState(false);
   const jogInFlightRef = useRef(false);
   const [activeJogTier, setActiveJogTier] = useState<KeyboardJogTier | null>(null);
@@ -155,12 +157,20 @@ export const App: React.FC = () => {
   };
 
   const openMandatoryValidationIfNeeded = (snap: CommissioningSnapshotDto | null) => {
+    setPendingCalibrationWizard(true);
     if (snap && !snap.readyForProduction) {
       setShowMachineLibrary(false);
       setDiagExportResult(null);
       setMandatoryCommissioning(true);
       setShowCommissioning(true);
+      return;
     }
+
+    setShowMachineLibrary(false);
+    setCalibrationTab('height');
+    setCalibrationWizardMode(true);
+    setShowCalibrationModal(true);
+    setPendingCalibrationWizard(false);
   };
 
   const checkForUpdates = async (manual: boolean) => {
@@ -1369,6 +1379,12 @@ export const App: React.FC = () => {
           onOpenMachineLibrary={handleOpenMachineLibrary}
           onOpenCalibration={(t) => {
             setCalibrationTab(t ?? 'height');
+            setCalibrationWizardMode(false);
+            setShowCalibrationModal(true);
+          }}
+          onOpenCalibrationWizard={() => {
+            setCalibrationTab('height');
+            setCalibrationWizardMode(true);
             setShowCalibrationModal(true);
           }}
           onOpenSystemParams={handleOpenSystemParams}
@@ -1443,6 +1459,7 @@ export const App: React.FC = () => {
           onMeasureHeight={() => bridge.invoke('motion.measureHeight')}
           onOpenCalibration={(t) => {
             setCalibrationTab(t ?? 'height');
+            setCalibrationWizardMode(false);
             setShowCalibrationModal(true);
           }}
           onQuickCreasingUpdate={(dir, step) => void handleQuickCreasingUpdate(dir, step)}
@@ -1504,8 +1521,17 @@ export const App: React.FC = () => {
           onRefresh={() => void refreshCommissioning()}
           onExportDiagnostics={() => void handleExportDiagnostics()}
           onClose={() => {
+            const shouldLaunchCalibration =
+              (mandatoryCommissioning || pendingCalibrationWizard) &&
+              Boolean(commissioning?.readyForProduction);
             setShowCommissioning(false);
             setMandatoryCommissioning(false);
+            if (shouldLaunchCalibration) {
+              setPendingCalibrationWizard(false);
+              setCalibrationTab('height');
+              setCalibrationWizardMode(true);
+              setShowCalibrationModal(true);
+            }
           }}
         />
       )}
@@ -1543,9 +1569,18 @@ export const App: React.FC = () => {
           profile={activeProfile}
           state={state}
           initialTab={calibrationTab}
+          wizardMode={calibrationWizardMode}
+          onCompleteWizard={async (summary) => {
+            await bridge.invoke('calibration.markCompleted', summary ?? {});
+            setPendingCalibrationWizard(false);
+          }}
           documentBounds={documentBounds}
           heightMapProgress={heightMapProgress}
-          onClose={() => setShowCalibrationModal(false)}
+          onClose={() => {
+            setShowCalibrationModal(false);
+            setCalibrationWizardMode(false);
+            setPendingCalibrationWizard(false);
+          }}
           onJog={async (axis, deltaMm, speedMmPerSec) => {
             await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
           }}

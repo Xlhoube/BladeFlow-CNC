@@ -16,6 +16,10 @@ import {
   Download,
   Trash2,
   Square,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  SkipForward,
 } from 'lucide-react';
 import type {
   CameraFrameDto,
@@ -29,10 +33,57 @@ import { heightDeltaToRgba, sampleGridDeltaMm } from '../constants/heightMap';
 
 export type CalibrationTab = 'height' | 'aaxis' | 'offsets' | 'vcut' | 'heightmap';
 
+type CalibrationStepState = 'pending' | 'calibrated' | 'skipped';
+
+const CALIBRATION_WIZARD_STEPS: {
+  id: CalibrationTab;
+  order: number;
+  title: string;
+  guidance: string;
+}[] = [
+  {
+    id: 'height',
+    order: 1,
+    title: 'Altura da Ferramenta & Sensor AKI',
+    guidance:
+      'Desce a cabeça activa até à superfície do tapete/feltro para definir a profundidade manual e aplica a compensação AKI (Manual − AKI), ou confirma se a altura de fábrica já está certa.',
+  },
+  {
+    id: 'aaxis',
+    order: 2,
+    title: 'Zero do Eixo A (Ângulo da Lâmina)',
+    guidance:
+      'Corta uma linha ou círculo de teste, verifica se o bisel da lâmina acompanha o corte sem torção e ajusta o HomeOffset do eixo A.',
+  },
+  {
+    id: 'offsets',
+    order: 3,
+    title: 'Offsets Câmara CCD & Cabeças (T1–T3 ↔ Laser)',
+    guidance:
+      'Centra o ponteiro laser sobre uma marca impressa para calibrar o offset da câmara e confirma o alinhamento entre cada cabeça (T1–T3) e a mira.',
+  },
+  {
+    id: 'vcut',
+    order: 4,
+    title: 'Corte em V (V-Cut 45°) — Opcional',
+    guidance:
+      'Se a máquina tiver cabeça V-Cut montada, corta as duas linhas opostas de teste e ajusta a excentricidade X/Y e o ângulo inclinado. Caso contrário, podes saltar este passo.',
+  },
+  {
+    id: 'heightmap',
+    order: 5,
+    title: 'Mapa de Planicidade da Mesa (HeightMap)',
+    guidance:
+      'Se a máquina possuir sensor de altura de mesa, executa uma leitura em malha para compensar desníveis do tapete/mesa, ou mantém o mapa existente.',
+  },
+];
+
 interface CalibrationModalProps {
   profile: MachineProfile;
   state: ControllerState;
   initialTab?: CalibrationTab;
+  wizardMode?: boolean;
+  onCompleteWizard?: (summary?: { calibratedCount: number; skippedCount: number }) => Promise<void> | void;
   documentBounds?: { minX: number; minY: number; width: number; height: number } | null;
   heightMapProgress?: HeightMapScanProgressDto | null;
   onClose: () => void;
@@ -92,6 +143,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
   profile,
   state,
   initialTab = 'height',
+  wizardMode = false,
+  onCompleteWizard,
   documentBounds = null,
   heightMapProgress = null,
   onClose,
@@ -135,6 +188,25 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
   const [tab, setTab] = useState<CalibrationTab>(initialTab);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [wizardStatus, setWizardStatus] = useState<Record<CalibrationTab, CalibrationStepState>>({
+    height: 'pending',
+    aaxis: 'pending',
+    offsets: 'pending',
+    vcut: 'pending',
+    heightmap: 'pending',
+  });
+  const [wizardFinishing, setWizardFinishing] = useState(false);
+
+  useEffect(() => {
+    setWizardStatus({
+      height: 'pending',
+      aaxis: 'pending',
+      offsets: 'pending',
+      vcut: 'pending',
+      heightmap: 'pending',
+    });
+    if (wizardMode) setTab(initialTab);
+  }, [profile.id, wizardMode, initialTab]);
 
   // Height & AKI state
   const [heightHead, setHeightHead] = useState(0);
@@ -357,11 +429,14 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
     }
   }, [camFrame]);
 
-  const runAction = async (fn: () => Promise<void>, okMsg?: string) => {
+  const runAction = async (fn: () => Promise<void>, okMsg?: string, markStep?: CalibrationTab) => {
     setBusy(true);
     setNotice(null);
     try {
       await fn();
+      if (markStep) {
+        setWizardStatus((prev) => ({ ...prev, [markStep]: 'calibrated' }));
+      }
       if (okMsg) setNotice(okMsg);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Operação falhou.');
@@ -383,26 +458,87 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
 
   const computedAkiComp = Number((manualMaxDepth - autoDepthVal).toFixed(5));
 
+  const wizardStepIdx = CALIBRATION_WIZARD_STEPS.findIndex((s) => s.id === tab);
+  const currentWizardMeta = CALIBRATION_WIZARD_STEPS[wizardStepIdx] ?? CALIBRATION_WIZARD_STEPS[0];
+  const wizardDoneCount = CALIBRATION_WIZARD_STEPS.filter((s) => wizardStatus[s.id] !== 'pending').length;
+  const wizardCalibratedCount = CALIBRATION_WIZARD_STEPS.filter((s) => wizardStatus[s.id] === 'calibrated').length;
+  const wizardSkippedCount = CALIBRATION_WIZARD_STEPS.filter((s) => wizardStatus[s.id] === 'skipped').length;
+  const wizardPct = Math.round((wizardDoneCount / CALIBRATION_WIZARD_STEPS.length) * 100);
+
+  const finishWizard = async (markRemainingAsSkipped = false) => {
+    setWizardFinishing(true);
+    try {
+      const nextStatus = { ...wizardStatus };
+      if (markRemainingAsSkipped) {
+        CALIBRATION_WIZARD_STEPS.forEach((s) => {
+          if (nextStatus[s.id] === 'pending') nextStatus[s.id] = 'skipped';
+        });
+      }
+      const calCount = CALIBRATION_WIZARD_STEPS.filter((s) => nextStatus[s.id] === 'calibrated').length;
+      const skipCount = CALIBRATION_WIZARD_STEPS.filter((s) => nextStatus[s.id] === 'skipped').length;
+      await onCompleteWizard?.({ calibratedCount: calCount, skippedCount: skipCount });
+      onClose();
+    } finally {
+      setWizardFinishing(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      data-testid={wizardMode ? 'calibration-wizard-modal' : 'calibration-modal'}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    >
       <div className="bg-[#111827] border border-[#2d3b55] rounded-xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#263248] flex items-center justify-between bg-[#0e1420]">
-          <div className="flex items-center gap-2.5">
-            <Crosshair size={18} className="text-cyan-400" />
-            <div>
-              <h2 className="text-sm font-bold text-slate-100">
-                Centro de Calibração &amp; Alinhamento — {profile.name}
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                Altura Manual / AKI, Zero do Eixo A, Offsets Câmara ↔ Cabeças e Excentricidade V-Cut
+        <div className="px-5 py-3.5 border-b border-[#263248] flex items-center justify-between gap-3 bg-[#0e1420]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Crosshair size={18} className="text-cyan-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-bold text-slate-100 truncate">
+                  {wizardMode
+                    ? `Assistente Guiado de Calibração — ${profile.name}`
+                    : `Centro de Calibração & Alinhamento — ${profile.name}`}
+                </h2>
+                {wizardMode && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-semibold">
+                    Passo {currentWizardMeta.order} de {CALIBRATION_WIZARD_STEPS.length}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                {wizardMode
+                  ? `${wizardDoneCount}/${CALIBRATION_WIZARD_STEPS.length} passos concluídos (${wizardCalibratedCount} calibrado${wizardCalibratedCount === 1 ? '' : 's'}, ${wizardSkippedCount} de fábrica)`
+                  : 'Altura Manual / AKI, Zero do Eixo A, Offsets Câmara ↔ Cabeças e Excentricidade V-Cut'}
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white rounded-md hover:bg-[#1a2234]">
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {wizardMode && (
+              <button
+                type="button"
+                data-testid="calib-wizard-skip-all"
+                disabled={wizardFinishing}
+                onClick={() => void finishWizard(true)}
+                className="px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#2d3b55] text-slate-300 text-[11px] font-medium transition"
+              >
+                Usar Valores de Fábrica e Fechar
+              </button>
+            )}
+            <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white rounded-md hover:bg-[#1a2234]">
+              <X size={18} />
+            </button>
+          </div>
         </div>
+
+        {wizardMode && (
+          <div className="h-1 w-full bg-[#0b0f17]">
+            <div
+              className="h-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-300"
+              style={{ width: `${Math.max(wizardPct, 10)}%` }}
+            />
+          </div>
+        )}
 
         {/* Navigation Tabs */}
         <div className="grid grid-cols-5 border-b border-[#263248] bg-[#0e1420] text-xs font-semibold">
@@ -414,27 +550,71 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
               { id: 'vcut', label: '4. Assistente V-Cut', icon: <Scissors size={14} /> },
               { id: 'heightmap', label: '5. Mapa da Mesa', icon: <Grid size={14} /> },
             ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              onClick={() => {
-                setTab(t.id);
-                setNotice(null);
-              }}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 transition ${
-                tab === t.id
-                  ? 'border-cyan-400 text-cyan-300 bg-[#141d2e]'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {t.icon}
-              <span>{t.label}</span>
-            </button>
-          ))}
+          ).map((t) => {
+            const st = wizardStatus[t.id];
+            return (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`calib-tab-${t.id}`}
+                onClick={() => {
+                  setTab(t.id);
+                  setNotice(null);
+                }}
+                className={`py-2.5 px-1.5 flex items-center justify-center gap-1.5 border-b-2 transition ${
+                  tab === t.id
+                    ? 'border-cyan-400 text-cyan-300 bg-[#141d2e]'
+                    : st === 'calibrated'
+                      ? 'border-emerald-500/50 text-emerald-300 hover:bg-[#121a2a]'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {wizardMode && st === 'calibrated' ? (
+                  <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />
+                ) : (
+                  t.icon
+                )}
+                <span className="truncate">{t.label}</span>
+                {wizardMode && st === 'skipped' && (
+                  <span className="hidden lg:inline text-[9px] px-1 py-0.2 rounded bg-slate-700/70 text-slate-300">
+                    Fábrica
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+          {wizardMode && (
+            <div className="bg-[#0e1420] border border-cyan-500/35 rounded-lg p-3 flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1 max-w-2xl">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-cyan-200">
+                    Passo {currentWizardMeta.order}/5 — {currentWizardMeta.title}
+                  </span>
+                  {wizardStatus[currentWizardMeta.id] === 'calibrated' && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">
+                      Calibrado ✓
+                    </span>
+                  )}
+                  {wizardStatus[currentWizardMeta.id] === 'skipped' && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-700/60 border border-slate-500/40 text-slate-300">
+                      Mantido de Fábrica
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">{currentWizardMeta.guidance}</p>
+                {state.mode === 'Simulation' && (
+                  <p className="text-[10px] text-amber-300/90">
+                    Modo Simulação activo: podes testar as funções virtualmente ou avançar mantendo os parâmetros de fábrica do TPS Studio.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           {notice && (
             <div className="bg-cyan-500/10 border border-cyan-500/35 text-cyan-200 px-3 py-2 rounded-lg">
               {notice}
@@ -591,7 +771,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                   onClick={() =>
                     void runAction(
                       () => onSaveToolHeight(heightHead, manualMaxDepth, autoComp),
-                      `Calibração de altura T${heightHead + 1} guardada com sucesso.`
+                      `Calibração de altura T${heightHead + 1} guardada com sucesso.`,
+                      'height'
                     )
                   }
                   className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2 rounded"
@@ -714,7 +895,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                   onClick={() =>
                     void runAction(
                       () => onSaveAAxisHomeOffset(aAxisIdx, aHomeOffset),
-                      `HomeOffset do eixo A (${aHomeOffset.toFixed(3)}°) guardado.`
+                      `HomeOffset do eixo A (${aHomeOffset.toFixed(3)}°) guardado.`,
+                      'aaxis'
                     )
                   }
                   className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2 rounded"
@@ -916,7 +1098,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                   onClick={() =>
                     void runAction(
                       () => onSaveCameraOffset(camOffX, camOffY, mmPerPixel),
-                      'Offset da câmara e pixel ratio guardados.'
+                      'Offset da câmara e pixel ratio guardados.',
+                      'offsets'
                     )
                   }
                   className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2 rounded"
@@ -1007,7 +1190,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                   onClick={() =>
                     void runAction(
                       () => onSaveCutterOffset(offsetHead, headOffX, headOffY),
-                      `Offset da cabeça T${offsetHead + 1} guardado.`
+                      `Offset da cabeça T${offsetHead + 1} guardado.`,
+                      'offsets'
                     )
                   }
                   className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2 rounded"
@@ -1180,7 +1364,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                   onClick={() =>
                     void runAction(
                       () => onSaveVCut(vcutHead, vcutAngle, vcutExcX, vcutExcY, vcutSideComp),
-                      `Parâmetros V-Cut da cabeça T${vcutHead + 1} guardados.`
+                      `Parâmetros V-Cut da cabeça T${vcutHead + 1} guardados.`,
+                      'vcut'
                     )
                   }
                   className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-4 py-2 rounded"
@@ -1510,7 +1695,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                                     sensorPort: hmSensorPort,
                                     activateVacuum: hmActivateVacuum,
                                   }),
-                                'Leitura da altura da mesa concluída e guardada.'
+                                'Leitura da altura da mesa concluída e guardada.',
+                                'heightmap'
                               )
                             }
                             className="flex-1 flex items-center justify-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold py-2 px-3 rounded"
@@ -1558,7 +1744,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
                           onClick={() =>
                             void runAction(
                               () => onImportHeightMap(hmIsLocal),
-                              'Mapa .ini importado com sucesso.'
+                              'Mapa .ini importado com sucesso.',
+                              'heightmap'
                             )
                           }
                           className="flex items-center justify-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-1.5 rounded text-slate-200"
@@ -1674,6 +1861,89 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
             );
           })()}
         </div>
+
+        {wizardMode && (
+          <div
+            data-testid="calib-wizard-footer"
+            className="px-5 py-3 border-t border-[#263248] bg-[#0e1420] flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <button
+              type="button"
+              data-testid="calib-wizard-prev"
+              disabled={wizardStepIdx <= 0}
+              onClick={() => {
+                if (wizardStepIdx > 0) {
+                  setTab(CALIBRATION_WIZARD_STEPS[wizardStepIdx - 1].id);
+                  setNotice(null);
+                }
+              }}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] disabled:opacity-40 border border-[#2d3b55] text-slate-200 font-semibold transition"
+            >
+              <ChevronLeft size={14} />
+              <span>Passo Anterior</span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="calib-wizard-skip-step"
+                onClick={() => {
+                  setWizardStatus((prev) => ({ ...prev, [currentWizardMeta.id]: 'skipped' }));
+                  if (wizardStepIdx + 1 < CALIBRATION_WIZARD_STEPS.length) {
+                    setTab(CALIBRATION_WIZARD_STEPS[wizardStepIdx + 1].id);
+                    setNotice(null);
+                  }
+                }}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#2d3b55] text-slate-300 font-medium transition"
+              >
+                <SkipForward size={13} />
+                <span>Saltar (Manter Fábrica)</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="calib-wizard-mark-step"
+                onClick={() => {
+                  setWizardStatus((prev) => ({ ...prev, [currentWizardMeta.id]: 'calibrated' }));
+                  if (wizardStepIdx + 1 < CALIBRATION_WIZARD_STEPS.length) {
+                    setTab(CALIBRATION_WIZARD_STEPS[wizardStepIdx + 1].id);
+                    setNotice(null);
+                  }
+                }}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/50 text-emerald-200 font-semibold transition"
+              >
+                <CheckCircle2 size={14} />
+                <span>Confirmar Passo ✓</span>
+              </button>
+            </div>
+
+            {wizardStepIdx + 1 < CALIBRATION_WIZARD_STEPS.length ? (
+              <button
+                type="button"
+                data-testid="calib-wizard-next"
+                onClick={() => {
+                  setTab(CALIBRATION_WIZARD_STEPS[wizardStepIdx + 1].id);
+                  setNotice(null);
+                }}
+                className="flex items-center gap-1 px-3.5 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white font-bold transition"
+              >
+                <span>Próximo Passo</span>
+                <ChevronRight size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="calib-wizard-finish"
+                disabled={wizardFinishing}
+                onClick={() => void finishWizard(true)}
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold transition"
+              >
+                <CheckCircle2 size={14} />
+                <span>{wizardFinishing ? 'A concluir...' : 'Concluir Calibração e Entrar no Estúdio'}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
