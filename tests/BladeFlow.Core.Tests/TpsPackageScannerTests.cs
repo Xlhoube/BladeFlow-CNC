@@ -210,4 +210,64 @@ public class TpsPackageScannerTests
         Assert.Equal(1, profile.TpsMachineTypeCode);
         Assert.False(string.IsNullOrWhiteSpace(profile.ConfigFingerprint));
     }
+
+    [Fact]
+    public void ScanDirectory_SkipsBackupSubfoldersAndSuggestsParentName()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_scan_t7_{Guid.NewGuid():N}");
+
+        try
+        {
+            string machineRoot = Path.Combine(tempRoot, "S2-6090-3A-2025062601");
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_S2"), Path.Combine(machineRoot, "TPSParameters"));
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_S2"), Path.Combine(machineRoot, "Backup"));
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_S2"), Path.Combine(machineRoot, "Old"));
+
+            var results = TpsPackageScanner.ScanDirectory(tempRoot, Array.Empty<MachineProfile>());
+
+            Assert.Single(results);
+            Assert.Contains("TPSParameters", results[0].SourcePath);
+            Assert.DoesNotContain("Backup", results[0].SourcePath);
+            Assert.Contains("S2-6090-3A-2025062601", results[0].SuggestedName);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ScanZipArchive_SkipsBackupSubfolders()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_scan_t8_{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            string zipPath = Path.Combine(tempRoot, "s2_client.zip");
+            string s2Dir = Path.Combine(libRoot, "TPSParameters_S2");
+
+            using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                foreach (string file in Directory.EnumerateFiles(s2Dir))
+                {
+                    string name = Path.GetFileName(file);
+                    archive.CreateEntryFromFile(file, $"S2-6090/TPSParameters/{name}");
+                    archive.CreateEntryFromFile(file, $"S2-6090/Backup/{name}");
+                }
+            }
+
+            var results = TpsPackageScanner.ScanZipArchive(zipPath, Array.Empty<MachineProfile>());
+
+            Assert.Single(results);
+            Assert.Equal("S2-6090/TPSParameters", results[0].ZipInnerDir);
+            Assert.Contains("S2-6090", results[0].SuggestedName);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

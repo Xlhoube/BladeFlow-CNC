@@ -84,8 +84,22 @@ public static class TpsPackageScanner
         "obj",
         "release",
         "publish_stage",
+        "Backup",
+        "Backups",
+        "Old",
+        "Temp",
+        "Tmp",
         "$RECYCLE.BIN",
         "System Volume Information"
+    };
+
+    private static readonly HashSet<string> GenericRootNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TPS",
+        "TPSStudio",
+        "TPSCuttingStudio",
+        "Parameter Library",
+        "release"
     };
 
     public static List<TpsScanCandidate> ScanDirectory(
@@ -133,7 +147,8 @@ public static class TpsPackageScanner
             var groups = archive.Entries
                 .Where(e => !string.IsNullOrEmpty(e.Name) && EssentialFileNames.Contains(e.Name))
                 .GroupBy(e => NormalizeZipDir(e.FullName), StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Any(e => string.Equals(e.Name, "EightAxis.ini", StringComparison.OrdinalIgnoreCase)))
+                .Where(g => !HasSkippedPathSegment(g.Key) &&
+                            g.Any(e => string.Equals(e.Name, "EightAxis.ini", StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
@@ -322,9 +337,7 @@ public static class TpsPackageScanner
             .ToList();
 
         string bundleHash = ComputeBundleFingerprint(physicalDir, filesFound);
-        string folderTag = isFromZip && !string.IsNullOrEmpty(zipInnerDir)
-            ? zipInnerDir.Replace('/', ' ').Trim()
-            : new DirectoryInfo(physicalDir).Name;
+        string folderTag = ResolveFolderTag(physicalDir, isFromZip, zipInnerDir);
 
         string family = string.IsNullOrWhiteSpace(parsed.ModelFamily)
             ? TpsMachineCatalog.InferFamily(parsed.ModelType)
@@ -334,6 +347,7 @@ public static class TpsPackageScanner
         if (!string.IsNullOrWhiteSpace(folderTag) &&
             !string.Equals(folderTag, "TPSParameters", StringComparison.OrdinalIgnoreCase) &&
             !folderTag.StartsWith($"TPSParameters_{family}", StringComparison.OrdinalIgnoreCase) &&
+            !GenericRootNames.Contains(folderTag) &&
             !suggestedName.Contains(folderTag, StringComparison.OrdinalIgnoreCase))
         {
             suggestedName = $"TPS {family} ({parsed.TableWidthMm:0}×{parsed.TableHeightMm:0}) · {folderTag}";
@@ -572,6 +586,33 @@ public static class TpsPackageScanner
                 continue;
             CollectCandidateDirectories(sub, depth + 1, maxDepth, output);
         }
+    }
+
+    private static string ResolveFolderTag(string physicalDir, bool isFromZip, string? zipInnerDir)
+    {
+        if (isFromZip && !string.IsNullOrEmpty(zipInnerDir))
+        {
+            var segs = zipInnerDir.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 2 && string.Equals(segs[^1], "TPSParameters", StringComparison.OrdinalIgnoreCase))
+                return segs[^2].Trim();
+            return zipInnerDir.Replace('/', ' ').Trim();
+        }
+
+        var dirInfo = new DirectoryInfo(physicalDir);
+        if (string.Equals(dirInfo.Name, "TPSParameters", StringComparison.OrdinalIgnoreCase))
+        {
+            string? parentName = dirInfo.Parent?.Name;
+            if (!string.IsNullOrWhiteSpace(parentName) && !GenericRootNames.Contains(parentName))
+                return parentName.Trim();
+        }
+        return dirInfo.Name;
+    }
+
+    private static bool HasSkippedPathSegment(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return false;
+        var segs = relativePath.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        return segs.Any(seg => SkippedDirectories.Contains(seg));
     }
 
     private static string NormalizeZipDir(string entryFullName)
