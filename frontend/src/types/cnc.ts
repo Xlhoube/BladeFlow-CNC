@@ -449,3 +449,31 @@ export interface UpdateInstallResultDto {
   stagingZipPath?: string | null;
   updaterScriptPath?: string | null;
 }
+
+export type NestingRotationMode = 'None' | 'Flip180' | 'Orthogonal90';
+export type NestingGroupMode = 'AutoParts' | 'WholeDocument';
+
+export interface NestingOptionsDto {
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+  partSpacingMm: number;
+  sheetMarginMm: number;
+  copies: number;
+  autoFill: boolean;
+  rotationMode: NestingRotationMode;
+  groupMode: NestingGroupMode;
+}
+
+export interface NestingSummaryDto {
+  distinctPartsDetected: number;
+  requestedCount: number;
+  placedCount: number;
+  unplacedCount: number;
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+  usedWidthMm: number;
+  usedHeightMm: number;
+  partAreaMm2: number;
+  utilizationPercent: number;
+  usedAreaUtilizationPercent: number;
+}

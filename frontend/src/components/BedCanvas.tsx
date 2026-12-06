@@ -25,6 +25,7 @@ interface BedCanvasProps {
   showVacuumZones: boolean;
   fitSignal: number;
   activeJogTier?: KeyboardJogTier | null;
+  nestingSheet?: { widthMm: number; heightMm: number } | null;
   selectedLayerId?: string | null;
   onSelectLayer?: (layerId: string | null) => void;
   onAssignLayerTool?: (layerId: string, target: LayerToolTarget) => void;
@@ -42,6 +43,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   showVacuumZones,
   fitSignal,
   activeJogTier = null,
+  nestingSheet = null,
   selectedLayerId = null,
   onSelectLayer,
   onAssignLayerTool,
@@ -262,6 +264,28 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.textAlign = 'center';
     ctx.fillText(`${profile.tableWidthMm} × ${profile.tableHeightMm} mm`, bedLeft + bedW * 0.5, bedTop - 10);
     ctx.textAlign = 'left';
+
+    // Optional Nesting Sheet Boundary Overlay
+    if (nestingSheet && nestingSheet.widthMm > 10 && nestingSheet.heightMm > 10) {
+      const sw = Math.min(profile.tableWidthMm, nestingSheet.widthMm);
+      const sh = Math.min(profile.tableHeightMm, nestingSheet.heightMm);
+      const s0 = toScreen(0, 0);
+      const s1 = toScreen(sw, sh);
+      const sx0 = Math.min(s0.sx, s1.sx);
+      const sy0 = Math.min(s0.sy, s1.sy);
+      const srw = Math.max(4, Math.abs(s1.sx - s0.sx));
+      const srh = Math.max(4, Math.abs(s1.sy - s0.sy));
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(sx0, sy0, srw, srh);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 10px monospace';
+      ctx.fillText(`Chapa Nesting: ${nestingSheet.widthMm} × ${nestingSheet.heightMm} mm`, sx0 + 6, sy0 + 14);
+      ctx.restore();
+    }
 
     // Real (0,0) Origin Corner Marker + X+ / Y+ Axis Arrows
     const originPt = toScreen(0, 0);
@@ -545,7 +569,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, selectedLayerId, hoveredLayerId, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
+  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, nestingSheet, selectedLayerId, hoveredLayerId, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
 
   const getVacuumZoneAtScreen = useCallback(
     (sx: number, sy: number): number | null => {

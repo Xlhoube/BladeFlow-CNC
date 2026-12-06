@@ -14,6 +14,7 @@ import { PasswordModal } from './components/PasswordModal';
 import { ToolParamsModal } from './components/ToolParamsModal';
 import { CalibrationModal, type CalibrationTab } from './components/CalibrationModal';
 import { SystemParamsModal } from './components/SystemParamsModal';
+import { NestingModal } from './components/NestingModal';
 import type {
   AlignmentResultDto,
   AxisConfig,
@@ -28,6 +29,8 @@ import type {
   HeightMapScanProgressDto,
   JobExecutionOptions,
   MachineProfile,
+  NestingOptionsDto,
+  NestingSummaryDto,
   SpindleConfig,
   UpdateCheckResultDto,
   UpdateInstallResultDto,
@@ -37,7 +40,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.18');
+  const [appVersion, setAppVersion] = useState<string>('0.7.19');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -101,6 +104,10 @@ export const App: React.FC = () => {
   activeProfileRef.current = activeProfile;
   const [heightMapProgress, setHeightMapProgress] = useState<HeightMapScanProgressDto | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [showNestingModal, setShowNestingModal] = useState(false);
+  const [nestingSummary, setNestingSummary] = useState<NestingSummaryDto | null>(null);
+  const [canUndoNest, setCanUndoNest] = useState(false);
+  const [nestingSheet, setNestingSheet] = useState<{ widthMm: number; heightMm: number } | null>(null);
 
   useEffect(() => {
     if (selectedLayerId && !doc.layers.some((l) => l.id === selectedLayerId)) {
@@ -478,6 +485,7 @@ export const App: React.FC = () => {
         !showUpdateModal &&
         !showCalibrationModal &&
         !showSystemParamsModal &&
+        !showNestingModal &&
         editingToolIndex === null &&
         pendingAuthAction === null
       ) {
@@ -544,6 +552,7 @@ export const App: React.FC = () => {
     showUpdateModal,
     showCalibrationModal,
     showSystemParamsModal,
+    showNestingModal,
     editingToolIndex,
     pendingAuthAction,
   ]);
@@ -565,6 +574,7 @@ export const App: React.FC = () => {
         showUpdateModal ||
         showCalibrationModal ||
         showSystemParamsModal ||
+        showNestingModal ||
         editingToolIndex !== null ||
         pendingAuthAction !== null
       ) {
@@ -630,6 +640,7 @@ export const App: React.FC = () => {
     showUpdateModal,
     showCalibrationModal,
     showSystemParamsModal,
+    showNestingModal,
     editingToolIndex,
     pendingAuthAction,
   ]);
@@ -848,6 +859,9 @@ export const App: React.FC = () => {
         setDoc(res.document);
         setPlan(res.plan);
         setAlignment(null);
+        setCanUndoNest(false);
+        setNestingSummary(null);
+        setNestingSheet(null);
       }
       return;
     }
@@ -867,6 +881,9 @@ export const App: React.FC = () => {
       setDoc(res.document);
       setPlan(res.plan);
       setAlignment(null);
+      setCanUndoNest(false);
+      setNestingSummary(null);
+      setNestingSheet(null);
     };
     input.click();
   };
@@ -880,6 +897,42 @@ export const App: React.FC = () => {
       setDoc(res.document);
       setPlan(res.plan);
       setAlignment(null);
+      setCanUndoNest(false);
+      setNestingSummary(null);
+      setNestingSheet(null);
+    }
+  };
+
+  const handleRunNesting = async (opts: NestingOptionsDto) => {
+    const res = await bridge.invoke<{
+      document: VectorDocument;
+      plan: CutPlan;
+      summary: NestingSummaryDto;
+      canUndoNest: boolean;
+    }>('document.nest', opts as unknown as Record<string, unknown>);
+    if (res?.document) {
+      setDoc(res.document);
+      setPlan(res.plan);
+      setAlignment(null);
+      setNestingSummary(res.summary);
+      setCanUndoNest(Boolean(res.canUndoNest));
+      setNestingSheet({ widthMm: opts.sheetWidthMm, heightMm: opts.sheetHeightMm });
+    }
+  };
+
+  const handleUndoNesting = async () => {
+    const res = await bridge.invoke<{
+      document: VectorDocument;
+      plan: CutPlan;
+      canUndoNest: boolean;
+    }>('document.undoNest');
+    if (res?.document) {
+      setDoc(res.document);
+      setPlan(res.plan);
+      setAlignment(null);
+      setCanUndoNest(Boolean(res.canUndoNest));
+      setNestingSummary(null);
+      setNestingSheet(null);
     }
   };
 
@@ -1094,6 +1147,8 @@ export const App: React.FC = () => {
           onToggleCameraPip={() => setShowCameraPip((v) => !v)}
           onTransform={handleTransform}
           onFitView={() => setFitSignal((n) => n + 1)}
+          onOpenNesting={() => setShowNestingModal(true)}
+          hasActiveNest={canUndoNest}
           onToggleTechnicianMode={() => void handleToggleTechnicianMode()}
           onLockAdmin={() => void handleLockAdmin()}
           onOpenMachineLibrary={handleOpenMachineLibrary}
@@ -1120,6 +1175,7 @@ export const App: React.FC = () => {
             showVacuumZones={showVacuumZones}
             fitSignal={fitSignal}
             activeJogTier={activeJogTier}
+            nestingSheet={nestingSheet}
             selectedLayerId={selectedLayerId}
             onSelectLayer={setSelectedLayerId}
             onAssignLayerTool={(layerId, target) => void handleAssignLayerTool(layerId, target)}
@@ -1266,6 +1322,17 @@ export const App: React.FC = () => {
             await bridge.invoke('motion.setOutputBit', { bit, enabled });
           }}
           onSaveSystemParams={handleSaveSystemParams}
+        />
+      )}
+
+      {showNestingModal && (
+        <NestingModal
+          profile={activeProfile}
+          lastSummary={nestingSummary}
+          canUndo={canUndoNest}
+          onRunNesting={handleRunNesting}
+          onUndoNesting={handleUndoNesting}
+          onClose={() => setShowNestingModal(false)}
         />
       )}
 

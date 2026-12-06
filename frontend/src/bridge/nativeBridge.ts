@@ -14,6 +14,7 @@ import type {
   HeightMapScanProgressDto,
   JobExecutionOptions,
   MachineProfile,
+  NestingSummaryDto,
   SpindleConfig,
   UpdateCheckResultDto,
   UpdateInstallResultDto,
@@ -468,6 +469,7 @@ class NativeBridge {
   private mockActiveProfile = SAMPLE_PROFILES[0];
   private mockOrigDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
   private mockDoc: VectorDocument = JSON.parse(JSON.stringify(SAMPLE_PACKAGING_DOC));
+  private mockPreNestDoc: VectorDocument | null = null;
   private mockSimTimer: number | null = null;
   private mockPaused = false;
   private mockCamParams: CameraParametersDto = {
@@ -829,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.18',
+          appVersion: '0.7.19',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1254,7 +1256,88 @@ class NativeBridge {
           this.mockDoc.layers.forEach((l) => l.paths.forEach((p) => (p.points = p.points.map((pt) => ({ x: action === 'mirrorH' ? 2 * cx - pt.x : pt.x, y: action === 'mirrorV' ? 2 * cy - pt.y : pt.y })))));
         }
         this.mockOrigDoc = JSON.parse(JSON.stringify(this.mockDoc));
+        this.mockPreNestDoc = null;
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };
+      }
+      case 'document.nest': {
+        if (!this.mockPreNestDoc) {
+          this.mockPreNestDoc = JSON.parse(JSON.stringify(this.mockDoc));
+        }
+        const sheetW = Math.max(50, Number(params.sheetWidthMm ?? this.mockActiveProfile.tableWidthMm));
+        const sheetH = Math.max(50, Number(params.sheetHeightMm ?? this.mockActiveProfile.tableHeightMm));
+        const spacing = Math.max(0, Number(params.partSpacingMm ?? 5));
+        const margin = Math.max(0, Number(params.sheetMarginMm ?? 10));
+        const autoFill = params.autoFill !== false;
+        const copies = Math.max(1, Number(params.copies ?? 1));
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        this.mockPreNestDoc!.layers.forEach((l) =>
+          l.paths.forEach((p) =>
+            p.points.forEach((pt) => {
+              minX = Math.min(minX, pt.x);
+              minY = Math.min(minY, pt.y);
+              maxX = Math.max(maxX, pt.x);
+              maxY = Math.max(maxY, pt.y);
+            })
+          )
+        );
+        const pw = Math.max(10, isFinite(maxX - minX) ? maxX - minX : 100);
+        const ph = Math.max(10, isFinite(maxY - minY) ? maxY - minY : 100);
+        const usableW = Math.max(10, sheetW - 2 * margin);
+        const usableH = Math.max(10, sheetH - 2 * margin);
+        const cols = Math.max(1, Math.floor((usableW + spacing) / (pw + spacing)));
+        const rows = Math.max(1, Math.floor((usableH + spacing) / (ph + spacing)));
+        const maxFit = cols * rows;
+        const placedCount = autoFill ? Math.min(maxFit, 400) : Math.min(copies, maxFit);
+
+        const base = JSON.parse(JSON.stringify(this.mockPreNestDoc)) as VectorDocument;
+        const outDoc: VectorDocument = {
+          ...base,
+          layers: base.layers.map((l) => ({ ...l, paths: [] })),
+        };
+        for (let i = 0; i < placedCount; i++) {
+          const c = i % cols;
+          const r = Math.floor(i / cols);
+          const ox = margin + c * (pw + spacing) - (isFinite(minX) ? minX : 0);
+          const oy = margin + r * (ph + spacing) - (isFinite(minY) ? minY : 0);
+          base.layers.forEach((srcLayer, li) => {
+            srcLayer.paths.forEach((sp) => {
+              outDoc.layers[li].paths.push({
+                isClosed: sp.isClosed,
+                points: sp.points.map((pt) => ({ x: pt.x + ox, y: pt.y + oy })),
+              });
+            });
+          });
+        }
+        this.mockDoc = outDoc;
+        this.mockOrigDoc = JSON.parse(JSON.stringify(outDoc));
+        const usedCols = Math.min(cols, placedCount);
+        const usedRows = Math.ceil(placedCount / cols);
+        const usedW = Math.min(sheetW, 2 * margin + usedCols * pw + Math.max(0, usedCols - 1) * spacing);
+        const usedH = Math.min(sheetH, 2 * margin + usedRows * ph + Math.max(0, usedRows - 1) * spacing);
+        const area = placedCount * pw * ph;
+        const summary: NestingSummaryDto = {
+          distinctPartsDetected: 1,
+          requestedCount: autoFill ? placedCount : copies,
+          placedCount,
+          unplacedCount: autoFill ? 0 : Math.max(0, copies - placedCount),
+          sheetWidthMm: sheetW,
+          sheetHeightMm: sheetH,
+          usedWidthMm: usedW,
+          usedHeightMm: usedH,
+          partAreaMm2: area,
+          utilizationPercent: Number(((area / (sheetW * sheetH)) * 100).toFixed(1)),
+          usedAreaUtilizationPercent: Number(((area / Math.max(1, usedW * usedH)) * 100).toFixed(1)),
+        };
+        return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc), summary, canUndoNest: true };
+      }
+      case 'document.undoNest': {
+        if (this.mockPreNestDoc) {
+          this.mockDoc = JSON.parse(JSON.stringify(this.mockPreNestDoc));
+          this.mockOrigDoc = JSON.parse(JSON.stringify(this.mockDoc));
+          this.mockPreNestDoc = null;
+        }
+        return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc), canUndoNest: false };
       }
       case 'ccd.connect':
         if (params.hardware) throw new Error('MvCameraControl.dll não encontrada neste PC.');

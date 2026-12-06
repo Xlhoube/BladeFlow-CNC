@@ -6,6 +6,7 @@ import {
   FlipVertical2,
   Crosshair,
   Grid2x2,
+  LayoutGrid,
   Maximize2,
   Route,
   Wind,
@@ -45,6 +46,8 @@ interface LeftToolbarProps {
   onToggleCameraPip: () => void;
   onTransform: (action: string, params?: Record<string, unknown>) => void;
   onFitView: () => void;
+  onOpenNesting: () => void;
+  hasActiveNest?: boolean;
   onToggleTechnicianMode: () => void;
   onLockAdmin: () => void;
   onOpenMachineLibrary: () => void;
@@ -76,6 +79,8 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   onToggleCameraPip,
   onTransform,
   onFitView,
+  onOpenNesting,
+  hasActiveNest = false,
   onToggleTechnicianMode,
   onLockAdmin,
   onOpenMachineLibrary,
@@ -267,6 +272,20 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           </div>
         )}
       </div>
+
+      <button
+        type="button"
+        data-testid="nesting-button"
+        onClick={() => {
+          setArrayOpen(false);
+          setTechMenuOpen(false);
+          onOpenNesting();
+        }}
+        className={`${btnBase} ${hasActiveNest ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : ''}`}
+        title="Nesting Automático — encaixar e optimizar peças na chapa"
+      >
+        <LayoutGrid size={17} />
+      </button>
 
       <div className="w-7 h-px bg-[#263248] my-0.5" />
 

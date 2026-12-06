@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.18";
+    public const string AppVersion = "0.7.19";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -41,6 +41,7 @@ public sealed class BridgeDispatcher : IDisposable
     private MachineProfile _activeProfile;
     private VectorDocument _originalDocument;
     private VectorDocument _document;
+    private VectorDocument? _preNestDocument;
     private CutPlan _plan;
     private HardwareSafetyOptions _hardwareSafety = new();
     private JobExecutionOptions _jobOptions = new();
@@ -345,6 +346,8 @@ public sealed class BridgeDispatcher : IDisposable
                 "layer.reorder" => ReorderLayer(GetStr(p, "layerId"), GetInt(p, "direction")),
                 "material.apply" => ApplyMaterial(GetStr(p, "materialName")),
                 "document.transform" => TransformDocument(p),
+                "document.nest" => NestDocument(p),
+                "document.undoNest" => UndoNestDocument(),
                 "plan.generate" => RebuildPlan(),
                 "tool.update" => UpdateToolHead(p),
                 "tool.setColor" => SetToolColor(p),
@@ -1363,6 +1366,7 @@ public sealed class BridgeDispatcher : IDisposable
                     _document = FileImporterRegistry.ImportFile(dlg.FileName);
                     TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
                     _originalDocument = CloneDoc(_document);
+                    _preNestDocument = null;
                     _lastAlignment = null;
                     _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
                     tcs.SetResult(new { document = _document, plan = _plan });
@@ -1387,6 +1391,7 @@ public sealed class BridgeDispatcher : IDisposable
         _document = FileImporterRegistry.ImportStream(ms, fileName);
         TpsToolCatalog.SyncDocumentLayersWithProfile(_document, _activeProfile);
         _originalDocument = CloneDoc(_document);
+        _preNestDocument = null;
         _lastAlignment = null;
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return new { document = _document, plan = _plan };
@@ -1471,6 +1476,76 @@ public sealed class BridgeDispatcher : IDisposable
     {
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         return _plan;
+    }
+
+    private object NestDocument(JsonElement p)
+    {
+        _preNestDocument ??= CloneDoc(_document);
+
+        var rotStr = GetStr(p, "rotationMode");
+        var rotMode = rotStr switch
+        {
+            "None" => NestingRotationMode.None,
+            "Flip180" => NestingRotationMode.Flip180,
+            _ => NestingRotationMode.Orthogonal90
+        };
+
+        var grpStr = GetStr(p, "groupMode");
+        var grpMode = string.Equals(grpStr, "WholeDocument", StringComparison.OrdinalIgnoreCase)
+            ? NestingGroupMode.WholeDocument
+            : NestingGroupMode.AutoParts;
+
+        var opts = new NestingOptions
+        {
+            SheetWidthMm = GetDouble(p, "sheetWidthMm", _activeProfile.TableWidthMm > 0 ? _activeProfile.TableWidthMm : 2500.0),
+            SheetHeightMm = GetDouble(p, "sheetHeightMm", _activeProfile.TableHeightMm > 0 ? _activeProfile.TableHeightMm : 1600.0),
+            PartSpacingMm = GetDouble(p, "partSpacingMm", 5.0),
+            SheetMarginMm = GetDouble(p, "sheetMarginMm", 10.0),
+            Copies = Math.Max(1, GetInt(p, "copies", 1)),
+            AutoFill = p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("autoFill", out var af) || af.ValueKind == JsonValueKind.True,
+            RotationMode = rotMode,
+            GroupMode = grpMode
+        };
+
+        var res = NestingEngine.Nest(_preNestDocument, opts);
+        _document = res.Document;
+        _originalDocument = CloneDoc(_document);
+        _lastAlignment = null;
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog($"Nesting aplicado: {res.Summary.PlacedCount} peças ({res.Summary.UtilizationPercent:0.0}% da chapa {res.Summary.SheetWidthMm:0}×{res.Summary.SheetHeightMm:0} mm).");
+        return new
+        {
+            document = _document,
+            plan = _plan,
+            summary = res.Summary,
+            canUndoNest = true
+        };
+    }
+
+    private object UndoNestDocument()
+    {
+        if (_preNestDocument == null)
+        {
+            return new
+            {
+                document = _document,
+                plan = _plan,
+                canUndoNest = false
+            };
+        }
+
+        _document = CloneDoc(_preNestDocument);
+        _originalDocument = CloneDoc(_document);
+        _preNestDocument = null;
+        _lastAlignment = null;
+        _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+        AppendLog("Nesting desfeito — desenho original restaurado.");
+        return new
+        {
+            document = _document,
+            plan = _plan,
+            canUndoNest = false
+        };
     }
 
     private async Task<bool> SetOriginAsync()
@@ -1919,6 +1994,7 @@ public sealed class BridgeDispatcher : IDisposable
         TpsToolCatalog.SyncDocumentLayersWithProfile(vcutDoc, _activeProfile);
         _document = vcutDoc;
         _originalDocument = CloneDoc(_document);
+        _preNestDocument = null;
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
         AppendLog($"Padrão bidireccional V-Cut carregado em ({ox:0.0}, {oy:0.0}) · T{headIndex + 1}.");
         return new { document = _document, plan = _plan };
