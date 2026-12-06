@@ -323,7 +323,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           style={{ backgroundColor: resolved.colorHex }}
                         />
                       )}
-                      {resolved.mountedHeadIndex >= 0 && (
+                      {resolved.mountedHeadIndex >= 0 ? (
                         <button
                           type="button"
                           onClick={() => onOpenToolParams?.(resolved.mountedHeadIndex)}
@@ -336,9 +336,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         >
                           T{resolved.mountedHeadIndex + 1}
                         </button>
-                      )}
+                      ) : resolved.operation !== 'Ignore' ? (
+                        <span
+                          title="Ferramenta não montada nas cabeças T1–T3"
+                          className="px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none shrink-0 bg-[#0b0f17] text-slate-400 border border-[#2d3b55]"
+                        >
+                          Sem T
+                        </span>
+                      ) : null}
                       <span className="text-xs font-semibold text-slate-100 truncate">{layer.name}</span>
-                      <span className="text-[10px] text-slate-400">({layer.paths.length})</span>
+                      <span
+                        className="text-[10px] text-slate-400 shrink-0"
+                        title={`${layer.paths.length} ${layer.paths.length === 1 ? 'linha vectorial' : 'linhas vectoriais'} nesta camada`}
+                      >
+                        · {layer.paths.length} {layer.paths.length === 1 ? 'linha' : 'linhas'}
+                      </span>
                     </div>
                     <div className="flex items-center gap-1">
                       <button
