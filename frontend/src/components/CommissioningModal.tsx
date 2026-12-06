@@ -36,9 +36,11 @@ interface CommissioningModalProps {
   state: ControllerState;
   alignment: AlignmentResultDto | null;
   productionReady: boolean;
+  mandatoryOnboarding?: boolean;
   exportResult: DiagnosticExportResultDto | null;
   onSetStep: (stepId: string, status: CommissioningStepStatus, note: string) => void | Promise<void>;
   onRunStep: (stepId: string, opts?: Record<string, unknown>) => Promise<CommissioningStepRunResultDto | null>;
+  onBypassAllForSimulation: () => Promise<void>;
   onUpdateSafetyOptions: (opts: {
     monitorOnly?: boolean;
     speedLimitPercent?: number;
@@ -101,9 +103,11 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   state,
   alignment,
   productionReady,
+  mandatoryOnboarding = false,
   exportResult,
   onSetStep,
   onRunStep,
+  onBypassAllForSimulation,
   onUpdateSafetyOptions,
   onSetServo,
   onJog,
@@ -151,6 +155,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   // Step 6 AKI tested flag
   const [akiTested, setAkiTested] = useState(false);
   const [busyProdReady, setBusyProdReady] = useState(false);
+  const [busyBypassAll, setBusyBypassAll] = useState(false);
 
   const prevStepStatusRef = useRef<Record<string, CommissioningStepStatus>>({});
 
@@ -202,6 +207,9 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
     snapshot.totalCount > 0
       ? Math.round((snapshot.completedCount / snapshot.totalCount) * 100)
       : 0;
+
+  const isSimulation = state.mode === 'Simulation';
+  const canClose = !mandatoryOnboarding || snapshot.readyForProduction;
 
   const currentStep: CommissioningStepDto | undefined = snapshot.steps[activeStepIdx] ?? snapshot.steps[0];
   const isStepUnlocked = (idx: number) =>
@@ -312,16 +320,59 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
               <RotateCcw size={13} />
               <span className="hidden sm:inline">Repor</span>
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1e293b] transition"
-              title="Fechar"
-            >
-              <X size={18} />
-            </button>
+            {canClose && (
+              <button
+                type="button"
+                data-testid="wizard-close-x"
+                onClick={onClose}
+                className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1e293b] transition"
+                title="Fechar"
+              >
+                <X size={18} />
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Mandatory Onboarding or Simulation Mode Strip */}
+        {((mandatoryOnboarding && !snapshot.readyForProduction) || (isSimulation && !snapshot.readyForProduction)) && (
+          <div
+            data-testid="wizard-onboarding-banner"
+            className={`px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+              mandatoryOnboarding
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <ShieldAlert size={15} className="shrink-0" />
+              <span>
+                {mandatoryOnboarding
+                  ? 'Novo equipamento adicionado — conclua os 8 passos de validação para desbloquear o estúdio.'
+                  : 'Modo Simulação activo — sem placa física GTS ligada, os passos de hardware podem ser ultrapassados.'}
+              </span>
+            </div>
+            {isSimulation && (
+              <button
+                type="button"
+                data-testid="wizard-bypass-all-sim"
+                disabled={busyBypassAll}
+                onClick={async () => {
+                  setBusyBypassAll(true);
+                  setStepError(null);
+                  try {
+                    await onBypassAllForSimulation();
+                  } finally {
+                    setBusyBypassAll(false);
+                  }
+                }}
+                className="px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] transition shrink-0"
+              >
+                {busyBypassAll ? 'A ultrapassar...' : 'Ultrapassar Todos os Passos (Modo Simulação)'}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Overall Progress + Live Telemetry Strip */}
         <div className="px-5 py-2.5 bg-[#141d2e] border-b border-[#263248] space-y-2">
@@ -466,8 +517,16 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  {!productionReady && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="wizard-finish-close"
+                    onClick={onClose}
+                    className="px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                  >
+                    Concluir e Entrar no Estúdio
+                  </button>
+                  {!productionReady && !isSimulation && (
                     <button
                       type="button"
                       disabled={busyProdReady}
@@ -479,7 +538,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                           setBusyProdReady(false);
                         }
                       }}
-                      className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                      className="px-3 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
                     >
                       {busyProdReady ? 'A guardar...' : 'Marcar Pronta para Produção'}
                     </button>
@@ -663,6 +722,18 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               Avançar sem Câmara CCD (Só GTS)
                             </button>
                           )}
+
+                          {isSimulation && (
+                            <button
+                              type="button"
+                              data-testid="wizard-sim-bypass-env_dlls"
+                              disabled={runningStepId === 'env_dlls'}
+                              onClick={() => void execRunStep('env_dlls', { bypassSimulation: true })}
+                              className="px-3 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition"
+                            >
+                              Ultrapassar em Simulação (Passo 1)
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
@@ -679,20 +750,33 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                           <span>Home: 0x{state.io.homeMask.toString(16).toUpperCase().padStart(2, '0')}</span>
                           <span>Alarme: 0x{state.io.alarmMask.toString(16).toUpperCase().padStart(2, '0')}</span>
                         </div>
-                        <button
-                          type="button"
-                          data-testid="wizard-run-gts_readonly"
-                          disabled={runningStepId === 'gts_readonly'}
-                          onClick={() => void execRunStep('gts_readonly')}
-                          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
-                        >
-                          <Play size={14} />
-                          <span>
-                            {runningStepId === 'gts_readonly'
-                              ? 'A ligar à placa GTS...'
-                              : 'Activar Modo Real (Só Leitura) e Verificar Sinais'}
-                          </span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="wizard-run-gts_readonly"
+                            disabled={runningStepId === 'gts_readonly'}
+                            onClick={() => void execRunStep('gts_readonly')}
+                            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <Play size={14} />
+                            <span>
+                              {runningStepId === 'gts_readonly'
+                                ? 'A ligar à placa GTS...'
+                                : 'Activar Modo Real (Só Leitura) e Verificar Sinais'}
+                            </span>
+                          </button>
+                          {isSimulation && (
+                            <button
+                              type="button"
+                              data-testid="wizard-sim-bypass-gts_readonly"
+                              disabled={runningStepId === 'gts_readonly'}
+                              onClick={() => void execRunStep('gts_readonly', { bypassSimulation: true })}
+                              className="px-3 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition"
+                            >
+                              Ultrapassar em Simulação (Sem Placa GTS)
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 

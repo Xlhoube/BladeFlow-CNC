@@ -43,7 +43,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.23');
+  const [appVersion, setAppVersion] = useState<string>('0.7.24');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -84,6 +84,7 @@ export const App: React.FC = () => {
   const [showVacuumZones, setShowVacuumZones] = useState(true);
   const [showCameraPip, setShowCameraPip] = useState(false);
   const [showCommissioning, setShowCommissioning] = useState(false);
+  const [mandatoryCommissioning, setMandatoryCommissioning] = useState(false);
   const [commissioning, setCommissioning] = useState<CommissioningSnapshotDto | null>(null);
   const [diagExportResult, setDiagExportResult] = useState<DiagnosticExportResultDto | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
@@ -140,9 +141,19 @@ export const App: React.FC = () => {
     return { minX, minY, width: maxX - minX, height: maxY - minY };
   }, [doc]);
 
-  const refreshCommissioning = async () => {
+  const refreshCommissioning = async (): Promise<CommissioningSnapshotDto | null> => {
     const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.get');
     if (snap) setCommissioning(snap);
+    return snap ?? null;
+  };
+
+  const openMandatoryValidationIfNeeded = (snap: CommissioningSnapshotDto | null) => {
+    if (snap && !snap.readyForProduction) {
+      setShowMachineLibrary(false);
+      setDiagExportResult(null);
+      setMandatoryCommissioning(true);
+      setShowCommissioning(true);
+    }
   };
 
   const checkForUpdates = async (manual: boolean) => {
@@ -273,7 +284,8 @@ export const App: React.FC = () => {
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      await refreshCommissioning();
+      const snap = await refreshCommissioning();
+      openMandatoryValidationIfNeeded(snap);
     }
   };
 
@@ -293,7 +305,8 @@ export const App: React.FC = () => {
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      await refreshCommissioning();
+      const snap = await refreshCommissioning();
+      openMandatoryValidationIfNeeded(snap);
     }
   };
 
@@ -340,6 +353,7 @@ export const App: React.FC = () => {
   const handleOpenCommissioning = () => {
     if (adminUnlocked) {
       setDiagExportResult(null);
+      setMandatoryCommissioning(false);
       setShowCommissioning(true);
     } else {
       setPendingAuthAction('commissioning');
@@ -378,6 +392,7 @@ export const App: React.FC = () => {
         setShowSystemParamsModal(true);
       } else if (action === 'commissioning') {
         setDiagExportResult(null);
+        setMandatoryCommissioning(false);
         setShowCommissioning(true);
       } else if (action === 'technicianMode') {
         const tm = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', { enabled: true });
@@ -853,7 +868,8 @@ export const App: React.FC = () => {
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      await refreshCommissioning();
+      const snap = await refreshCommissioning();
+      openMandatoryValidationIfNeeded(snap);
     }
   };
 
@@ -889,7 +905,8 @@ export const App: React.FC = () => {
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      await refreshCommissioning();
+      const snap = await refreshCommissioning();
+      openMandatoryValidationIfNeeded(snap);
     }
   };
 
@@ -1144,6 +1161,11 @@ export const App: React.FC = () => {
     return res ?? null;
   };
 
+  const handleBypassAllCommissioningForSimulation = async () => {
+    const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.completeForSimulation');
+    if (snap) setCommissioning(snap);
+  };
+
   const handleExportDiagnostics = async () => {
     const res = await bridge.invoke<DiagnosticExportResultDto>('diagnostics.export');
     if (res) setDiagExportResult(res);
@@ -1350,9 +1372,11 @@ export const App: React.FC = () => {
           state={state}
           alignment={alignment}
           productionReady={productionReady}
+          mandatoryOnboarding={mandatoryCommissioning}
           exportResult={diagExportResult}
           onSetStep={handleSetCommissioningStep}
           onRunStep={handleRunCommissioningStep}
+          onBypassAllForSimulation={handleBypassAllCommissioningForSimulation}
           onUpdateSafetyOptions={async (opts) => {
             await bridge.invoke('motion.setSafetyOptions', opts);
           }}
@@ -1383,7 +1407,10 @@ export const App: React.FC = () => {
           onReset={handleResetCommissioning}
           onRefresh={() => void refreshCommissioning()}
           onExportDiagnostics={() => void handleExportDiagnostics()}
-          onClose={() => setShowCommissioning(false)}
+          onClose={() => {
+            setShowCommissioning(false);
+            setMandatoryCommissioning(false);
+          }}
         />
       )}
 

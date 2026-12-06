@@ -831,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.23',
+          appVersion: '0.7.24',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1463,6 +1463,22 @@ class NativeBridge {
         const pid = this.mockActiveProfile.id;
         const stepId = String(params.stepId || '');
         if (!this.mockCommissioningStatus[pid]) this.mockCommissioningStatus[pid] = {};
+        if (params.bypassSimulation === true) {
+          this.mockCommissioningStatus[pid][stepId] = {
+            status: 'Passed',
+            operatorNote: '[Simulação] Ultrapassado em modo simulação (sem placa/DLL física).',
+            verifiedAtUtc: new Date().toISOString(),
+          };
+          return {
+            stepId,
+            passed: true,
+            status: 'Passed',
+            message: 'Passo ultrapassado em Modo Simulação e bloqueado.',
+            checks: ['Modo Simulação activo', 'Passo ultrapassado em simulação'],
+            snapshot: this.buildMockCommissioning(),
+            state: this.cloneMockState(),
+          };
+        }
         if (stepId === 'env_dlls') {
           this.mockCommissioningStatus[pid][stepId] = {
             status: 'Passed',
@@ -1538,6 +1554,31 @@ class NativeBridge {
           snapshot: this.buildMockCommissioning(),
           state: this.cloneMockState(),
         };
+      }
+      case 'commissioning.completeForSimulation': {
+        const pid = this.mockActiveProfile.id;
+        if (!this.mockCommissioningStatus[pid]) this.mockCommissioningStatus[pid] = {};
+        const defs = [
+          'env_dlls',
+          'gts_readonly',
+          'safety_inputs',
+          'io_outputs',
+          'servos_jog_10',
+          'homing_aki',
+          'dry_run_air',
+          'ccd_alignment',
+        ];
+        for (const id of defs) {
+          if (this.mockCommissioningStatus[pid][id]?.status !== 'Passed') {
+            this.mockCommissioningStatus[pid][id] = {
+              status: 'Passed',
+              operatorNote:
+                '[Simulação] Ultrapassado em modo simulação — validar fisicamente na máquina real antes de cortar.',
+              verifiedAtUtc: new Date().toISOString(),
+            };
+          }
+        }
+        return this.buildMockCommissioning();
       }
       case 'commissioning.reset':
         this.mockCommissioningStatus[this.mockActiveProfile.id] = {};

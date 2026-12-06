@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.23";
+    public const string AppVersion = "0.7.24";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -431,6 +431,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "commissioning.get" => BuildCommissioningSnapshot(),
                 "commissioning.setStep" => UpdateCommissioningStep(p),
                 "commissioning.runStep" => await RunCommissioningStepAsync(p),
+                "commissioning.completeForSimulation" => CompleteCommissioningForSimulation(),
                 "commissioning.reset" => ResetCommissioning(),
                 "diagnostics.export" => await ExportDiagnosticsOnUiAsync(),
                 "update.check" => await CheckForUpdateAsync(GetBool(p, "manual")),
@@ -898,7 +899,35 @@ public sealed class BridgeDispatcher : IDisposable
         bool allowWithoutCamera = p.ValueKind == JsonValueKind.Object &&
                                   p.TryGetProperty("allowWithoutCamera", out var awc) &&
                                   awc.GetBoolean();
+        bool bypassSimulation = p.ValueKind == JsonValueKind.Object &&
+                                p.TryGetProperty("bypassSimulation", out var bsim) &&
+                                bsim.GetBoolean();
         var rec = GetOrCreateCommissioningRecord(_activeProfile.Id);
+
+        if (bypassSimulation)
+        {
+            if (_controller.Mode != ControllerMode.Simulation)
+                throw new InvalidOperationException("Só é possível ultrapassar passos automaticamente em Modo Simulação.");
+
+            string simNote = "[Simulação] Ultrapassado em modo simulação (sem placa/DLL física).";
+            CommissioningService.SetStepStatus(rec, stepId, CommissioningStepStatus.Passed, simNote);
+            SaveSettings();
+            AppendLog($"Assistente Passo ({stepId}) ultrapassado em Modo Simulação.");
+            return new
+            {
+                stepId,
+                passed = true,
+                status = CommissioningStepStatus.Passed,
+                message = "Passo ultrapassado em Modo Simulação e bloqueado.",
+                checks = new List<string>
+                {
+                    "Modo Simulação activo",
+                    simNote
+                },
+                snapshot = BuildCommissioningSnapshot(),
+                state = _controller.GetState()
+            };
+        }
 
         if (string.Equals(stepId, "env_dlls", StringComparison.OrdinalIgnoreCase))
         {
@@ -1121,6 +1150,18 @@ public sealed class BridgeDispatcher : IDisposable
         CommissioningService.ResetProfile(rec);
         SaveSettings();
         AppendLog($"Checklist de validação reposta para '{_activeProfile.Id}'.");
+        return BuildCommissioningSnapshot();
+    }
+
+    private CommissioningSnapshot CompleteCommissioningForSimulation()
+    {
+        if (_controller.Mode != ControllerMode.Simulation)
+            throw new InvalidOperationException("Só é possível ultrapassar passos automaticamente em Modo Simulação.");
+
+        var rec = GetOrCreateCommissioningRecord(_activeProfile.Id);
+        CommissioningService.CompleteRemainingForSimulation(rec);
+        SaveSettings();
+        AppendLog($"Passos restantes ultrapassados em Modo Simulação para '{_activeProfile.Name}' (Só Leitura mantido para GTS real).");
         return BuildCommissioningSnapshot();
     }
 

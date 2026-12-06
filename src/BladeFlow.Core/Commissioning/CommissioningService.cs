@@ -156,6 +156,25 @@ public static class CommissioningService
         record.Steps.Clear();
     }
 
+    public static void CompleteRemainingForSimulation(ProfileCommissioningRecord record)
+    {
+        foreach (var def in Definitions)
+        {
+            if (record.Steps.TryGetValue(def.Id, out var existing) &&
+                existing.Status == CommissioningStepStatus.Passed)
+            {
+                continue;
+            }
+
+            record.Steps[def.Id] = new CommissioningStepRecord
+            {
+                Status = CommissioningStepStatus.Passed,
+                OperatorNote = "[Simulação] Ultrapassado em modo simulação — validar fisicamente na máquina real antes de cortar.",
+                VerifiedAtUtc = DateTimeOffset.UtcNow
+            };
+        }
+    }
+
     public sealed record StepCheckOutcome(
         bool Passed,
         CommissioningStepStatus Status,

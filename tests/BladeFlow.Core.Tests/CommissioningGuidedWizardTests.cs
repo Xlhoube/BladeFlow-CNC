@@ -112,4 +112,40 @@ public class CommissioningGuidedWizardTests
         Assert.True(CommissioningService.CanRunStep(rec, "gts_readonly"));
         Assert.False(CommissioningService.CanRunStep(rec, "safety_inputs"));
     }
+
+    [Fact]
+    public void CompleteRemainingForSimulation_MarksAllPendingAndFailedStepsPassed()
+    {
+        var rec = new ProfileCommissioningRecord { ProfileId = "sim-test" };
+        CommissioningService.SetStepStatus(rec, "env_dlls", CommissioningStepStatus.Passed, "Real DLLs verified");
+        CommissioningService.SetStepStatus(rec, "gts_readonly", CommissioningStepStatus.Failed, "No card");
+
+        CommissioningService.CompleteRemainingForSimulation(rec);
+
+        Assert.Equal(8, rec.Steps.Count);
+        Assert.All(rec.Steps.Values, s => Assert.Equal(CommissioningStepStatus.Passed, s.Status));
+        Assert.Equal("Real DLLs verified", rec.Steps["env_dlls"].OperatorNote);
+        Assert.Contains("[Simulação]", rec.Steps["gts_readonly"].OperatorNote);
+        Assert.Contains("[Simulação]", rec.Steps["ccd_alignment"].OperatorNote);
+    }
+
+    [Fact]
+    public void CompleteRemainingForSimulation_ResultsInReadySnapshot()
+    {
+        var rec = new ProfileCommissioningRecord { ProfileId = "sim-ready" };
+        CommissioningService.CompleteRemainingForSimulation(rec);
+
+        var snap = CommissioningService.Evaluate(
+            new MachineProfile { Id = "sim-ready", Name = "Sim", ModelType = MachineModelType.X9_2516 },
+            new ControllerState { Mode = ControllerMode.Simulation },
+            gtsAvailable: false,
+            gtsDllPath: null,
+            mvAvailable: false,
+            mvDllPath: null,
+            alignment: null,
+            saved: rec);
+
+        Assert.Equal(8, snap.CompletedCount);
+        Assert.True(snap.ReadyForProduction);
+    }
 }
