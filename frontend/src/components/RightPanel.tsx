@@ -21,6 +21,7 @@ import {
 import type {
   ControllerState,
   CutPlan,
+  CutOffsetMode,
   CutterHeadConfig,
   JobExecutionOptions,
   MachineProfile,
@@ -277,6 +278,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   resolved.operation !== 'Ignore' &&
                   resolved.mountedHeadIndex < 0 &&
                   !TPS_TOOLS.some((t) => t.code === resolved.toolCode);
+                const matThickness =
+                  (layer.materialThicknessMm ?? 0) > 0 ? layer.materialThicknessMm! : layer.depthMm;
+                const cutThrough = layer.cutThrough ?? true;
+                const cutDepthValue = cutThrough ? matThickness : layer.depthMm;
+                const additionalDepth = layer.additionalDepthMm ?? 0;
+                const safetyHeight = layer.safetyHeightMm ?? 5;
+                const stepDepth = layer.stepDepthMm ?? 0;
+                const lastPassEnabled = layer.lastPassEnabled ?? false;
+                const lastPassDepth = layer.lastPassDepthMm ?? 0.4;
+                const reverseDirection = layer.reverseDirection ?? false;
+                const offsetMode: CutOffsetMode = layer.offsetMode ?? 'Middle';
+                const toolDiameter = layer.toolDiameterMm ?? 0;
 
                 return (
                 <div
@@ -446,28 +459,107 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                       />
                     </label>
                     <label className="text-slate-400">
-                      Profundidade (mm)
+                      Espessura Material (mm)
                       <input
                         type="number"
                         step={0.1}
                         min={0.1}
-                        max={50}
-                        value={layer.depthMm}
+                        max={80}
+                        value={matThickness}
+                        onChange={(e) => {
+                          const nextThickness = Math.max(0.1, Number(e.target.value) || 0.1);
+                          onUpdateLayer({
+                            ...layer,
+                            materialThicknessMm: nextThickness,
+                            depthMm: cutThrough
+                              ? nextThickness
+                              : Math.min(Math.max(0.05, layer.depthMm), nextThickness),
+                          });
+                        }}
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+
+                    <div className="text-slate-400">
+                      <div className="flex items-center justify-between gap-1">
+                        <span>Prof. Corte (mm)</span>
+                        <label
+                          className="flex items-center gap-1 text-[10px] text-cyan-300 cursor-pointer"
+                          title="Cortar a espessura total do material (Through)"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={cutThrough}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              onUpdateLayer({
+                                ...layer,
+                                cutThrough: checked,
+                                materialThicknessMm: matThickness,
+                                depthMm: checked
+                                  ? matThickness
+                                  : Math.min(Math.max(0.05, layer.depthMm), matThickness),
+                              });
+                            }}
+                            className="accent-cyan-400"
+                          />
+                          <span>Total</span>
+                        </label>
+                      </div>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0.05}
+                        max={Math.max(0.1, matThickness)}
+                        disabled={cutThrough}
+                        value={cutDepthValue}
                         onChange={(e) =>
-                          onUpdateLayer({ ...layer, depthMm: Number(e.target.value) })
+                          onUpdateLayer({
+                            ...layer,
+                            materialThicknessMm: matThickness,
+                            depthMm: Math.min(
+                              matThickness,
+                              Math.max(0.05, Number(e.target.value) || 0.05)
+                            ),
+                          })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100 disabled:opacity-55"
+                      />
+                    </div>
+                    <label
+                      className="text-slate-400"
+                      title="Compensação adicional no fundo (+ desce mais no feltro / - sobe)"
+                    >
+                      Prof. Adicional (mm)
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={-10}
+                        max={10}
+                        value={additionalDepth}
+                        onChange={(e) =>
+                          onUpdateLayer({ ...layer, additionalDepthMm: Number(e.target.value) })
                         }
                         className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
                       />
                     </label>
-                    <label className="text-slate-400">
-                      Passagens
+
+                    <label
+                      className="text-slate-400"
+                      title="Altura que a ponta da lâmina levanta acima do topo do material"
+                    >
+                      Altura Segurança (mm)
                       <input
                         type="number"
-                        min={1}
-                        max={20}
-                        value={layer.passes}
+                        step={0.5}
+                        min={0.5}
+                        max={80}
+                        value={safetyHeight}
                         onChange={(e) =>
-                          onUpdateLayer({ ...layer, passes: Math.max(1, Number(e.target.value)) })
+                          onUpdateLayer({
+                            ...layer,
+                            safetyHeightMm: Math.max(0.5, Number(e.target.value) || 0.5),
+                          })
                         }
                         className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
                       />
@@ -486,6 +578,152 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
                       />
                     </label>
+
+                    <label className="text-slate-400">
+                      Passagens
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={layer.passes}
+                        onChange={(e) =>
+                          onUpdateLayer({ ...layer, passes: Math.max(1, Number(e.target.value)) })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+                    <label
+                      className="text-slate-400"
+                      title="Profundidade máxima por passagem (0 = dividir igualmente por Passagens)"
+                    >
+                      Passo / Pass. (mm)
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        max={50}
+                        value={stepDepth}
+                        onChange={(e) =>
+                          onUpdateLayer({
+                            ...layer,
+                            stepDepthMm: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="mt-0.5 w-full bg-[#0b0f17] border border-[#2d3b55] rounded px-2 py-1 text-slate-100"
+                      />
+                    </label>
+
+                    {/* Última passagem & Sentido contrário */}
+                    <div className="col-span-2 bg-[#0b0f17]/75 border border-[#263248] rounded p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={lastPassEnabled}
+                            onChange={(e) =>
+                              onUpdateLayer({
+                                ...layer,
+                                lastPassEnabled: e.target.checked,
+                                lastPassDepthMm:
+                                  e.target.checked && (layer.lastPassDepthMm ?? 0) <= 0
+                                    ? 0.4
+                                    : layer.lastPassDepthMm ?? 0.4,
+                              })
+                            }
+                            className="accent-cyan-400"
+                          />
+                          <span>Última passagem (mm)</span>
+                        </label>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0.05}
+                          max={20}
+                          disabled={!lastPassEnabled}
+                          value={lastPassDepth}
+                          onChange={(e) =>
+                            onUpdateLayer({
+                              ...layer,
+                              lastPassDepthMm: Math.max(0.05, Number(e.target.value) || 0.05),
+                            })
+                          }
+                          className="w-20 bg-[#111827] border border-[#2d3b55] rounded px-2 py-0.5 text-slate-100 disabled:opacity-45"
+                        />
+                      </div>
+                      <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={reverseDirection}
+                          onChange={(e) =>
+                            onUpdateLayer({ ...layer, reverseDirection: e.target.checked })
+                          }
+                          className="accent-amber-400"
+                        />
+                        <span>Cortar no sentido contrário</span>
+                      </label>
+                    </div>
+
+                    {/* Posição na linha (Centro / Exterior / Interior / Auto) */}
+                    <div className="col-span-2 bg-[#0b0f17]/75 border border-[#263248] rounded p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-300">Posição na linha</span>
+                        <label
+                          className="flex items-center gap-1 text-[10px] text-slate-400"
+                          title="Diâmetro da ferramenta usado para compensar exterior/interior"
+                        >
+                          <span>Ø (mm)</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0}
+                            max={50}
+                            value={toolDiameter}
+                            onChange={(e) =>
+                              onUpdateLayer({
+                                ...layer,
+                                toolDiameterMm: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-16 bg-[#111827] border border-[#2d3b55] rounded px-1.5 py-0.5 text-slate-100"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { id: 'Middle', label: 'Centro' },
+                            { id: 'Outer', label: 'Exterior' },
+                            { id: 'Inner', label: 'Interior' },
+                            { id: 'Automatic', label: 'Auto' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              const nextDiam =
+                                opt.id !== 'Middle' && toolDiameter <= 0
+                                  ? resolved.operation === 'Router'
+                                    ? 3.0
+                                    : 1.0
+                                  : toolDiameter;
+                              onUpdateLayer({
+                                ...layer,
+                                offsetMode: opt.id,
+                                toolDiameterMm: nextDiam,
+                              });
+                            }}
+                            className={`py-1 rounded text-[11px] font-semibold border transition ${
+                              offsetMode === opt.id
+                                ? 'bg-cyan-600/25 border-cyan-400 text-cyan-200'
+                                : 'bg-[#111827] border-[#263248] text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
                 );

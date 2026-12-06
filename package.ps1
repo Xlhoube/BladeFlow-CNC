@@ -1,5 +1,6 @@
 param(
-    [string]$Version = '0.7.10'
+    [string]$Version = '0.7.11',
+    [switch]$KeepOldReleases
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +100,47 @@ foreach ($c in $checks) {
     $status = if ($c.Ok) { 'PASS' } else { 'FAIL' }
     Write-Host ("  [{0}] {1}" -f $status, $c.Name)
     if (-not $c.Ok) { throw "Verification failed: $($c.Name)" }
+}
+
+if (-not $KeepOldReleases) {
+    Write-Host "==> Step H: Pruning older versions from release\ and publish_stage..." -ForegroundColor Cyan
+    $removedCount = 0
+    $currentDirName = "BladeFlow_v$Version"
+    $currentZipName = "BladeFlow_CNC_v${Version}_win-x64.zip"
+    $currentExeName = "BladeFlow_Setup_v$Version.exe"
+
+    if (Test-Path $releaseRoot) {
+        Get-ChildItem -Path $releaseRoot | Where-Object {
+            ($_.PSIsContainer -and $_.Name -like 'BladeFlow_v*' -and $_.Name -ne $currentDirName) -or
+            (-not $_.PSIsContainer -and $_.Name -like 'BladeFlow_CNC_v*_win-x64.zip' -and $_.Name -ne $currentZipName) -or
+            (-not $_.PSIsContainer -and $_.Name -like 'BladeFlow_Setup_v*.exe' -and $_.Name -ne $currentExeName)
+        } | ForEach-Object {
+            try {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop
+                $removedCount++
+            }
+            catch {
+                Write-Warning "Could not remove old release item '$($_.Name)': $($_.Exception.Message)"
+            }
+        }
+    }
+
+    $stageRoot = Join-Path $env:LOCALAPPDATA 'BladeFlowCNC\publish_stage'
+    if (Test-Path $stageRoot) {
+        Get-ChildItem -Path $stageRoot -Directory -Filter 'BladeFlow_v*' | Where-Object {
+            $_.Name -ne $currentDirName
+        } | ForEach-Object {
+            try {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop
+                $removedCount++
+            }
+            catch {
+                Write-Warning "Could not remove old publish_stage item '$($_.Name)': $($_.Exception.Message)"
+            }
+        }
+    }
+
+    Write-Host ("  Pruned {0} old release item(s)." -f $removedCount) -ForegroundColor DarkGray
 }
 
 $zipMb = [Math]::Round((Get-Item $zipPath).Length / 1MB, 2)

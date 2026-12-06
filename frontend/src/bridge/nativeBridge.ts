@@ -286,8 +286,18 @@ export const SAMPLE_PACKAGING_DOC: VectorDocument = {
       headIndex: 0,
       speedMmPerSec: 30,
       depthMm: 1.5,
+      materialThicknessMm: 1.5,
+      cutThrough: true,
+      additionalDepthMm: 0,
+      safetyHeightMm: 5,
       passes: 1,
+      stepDepthMm: 0,
+      lastPassEnabled: false,
+      lastPassDepthMm: 0,
       overcutMm: 0.5,
+      reverseDirection: false,
+      offsetMode: 'Middle',
+      toolDiameterMm: 0,
       visible: true,
       order: 1,
       paths: [
@@ -312,8 +322,18 @@ export const SAMPLE_PACKAGING_DOC: VectorDocument = {
       headIndex: -1,
       speedMmPerSec: 40,
       depthMm: 0.8,
+      materialThicknessMm: 0.8,
+      cutThrough: true,
+      additionalDepthMm: 0,
+      safetyHeightMm: 5,
       passes: 1,
+      stepDepthMm: 0,
+      lastPassEnabled: false,
+      lastPassDepthMm: 0,
       overcutMm: 0,
+      reverseDirection: false,
+      offsetMode: 'Middle',
+      toolDiameterMm: 0,
       visible: true,
       order: 0,
       paths: [
@@ -330,8 +350,18 @@ export const SAMPLE_PACKAGING_DOC: VectorDocument = {
       headIndex: 1,
       speedMmPerSec: 45,
       depthMm: 0.2,
+      materialThicknessMm: 0.2,
+      cutThrough: true,
+      additionalDepthMm: 0,
+      safetyHeightMm: 5,
       passes: 1,
+      stepDepthMm: 0,
+      lastPassEnabled: false,
+      lastPassDepthMm: 0,
       overcutMm: 0.3,
+      reverseDirection: false,
+      offsetMode: 'Middle',
+      toolDiameterMm: 0,
       visible: true,
       order: 2,
       paths: [
@@ -360,40 +390,57 @@ function buildMockCutPlan(doc: VectorDocument): CutPlan {
     .sort((a, b) => a.order - b.order);
 
   for (const l of layers) {
-    const passes = l.operation === 'Router' ? Math.max(1, l.passes) : 1;
+    const matThickness = (l.materialThicknessMm ?? 0) > 0 ? l.materialThicknessMm! : Math.max(0.1, l.depthMm);
+    const baseDepth = (l.cutThrough ?? true) ? matThickness : Math.min(matThickness, Math.max(0.05, l.depthMm));
+    const finalDepth = Math.max(0.05, baseDepth + (l.additionalDepthMm ?? 0));
+    const safeZ = (l.safetyHeightMm ?? 5) > 0 ? (l.safetyHeightMm ?? 5) : 5;
+    const useLastPass = Boolean(l.lastPassEnabled) && (l.lastPassDepthMm ?? 0) > 0 && (l.lastPassDepthMm ?? 0) < finalDepth;
+    const mainDepth = useLastPass ? finalDepth - (l.lastPassDepthMm ?? 0) : finalDepth;
+    const passDepths: number[] = [];
+    if ((l.stepDepthMm ?? 0) > 0) {
+      const cnt = Math.max(1, Math.ceil(mainDepth / l.stepDepthMm!));
+      for (let i = 1; i <= cnt; i++) passDepths.push(i === cnt ? mainDepth : Math.min(mainDepth, i * l.stepDepthMm!));
+    } else {
+      const cnt = Math.max(1, l.passes);
+      for (let i = 1; i <= cnt; i++) passDepths.push(i === cnt ? mainDepth : (mainDepth * i) / cnt);
+    }
+    if (useLastPass) passDepths.push(finalDepth);
+
     if (l.operation === 'Router') {
-      segments.push({ type: 'SpindleOn', x1: cx, y1: cy, x2: cx, y2: cy, z: 10, tangentialAngleDeg: 0, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: 1 });
+      segments.push({ type: 'SpindleOn', x1: cx, y1: cy, x2: cx, y2: cy, z: safeZ, tangentialAngleDeg: 0, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: 1 });
     }
     for (const p of l.paths) {
       if (p.points.length < 2) continue;
-      for (let pass = 1; pass <= passes; pass++) {
-        const z = -(l.depthMm * pass) / passes;
-        const start = p.points[0];
+      const pts = l.reverseDirection ? [...p.points].reverse() : p.points;
+      for (let pIdx = 0; pIdx < passDepths.length; pIdx++) {
+        const pass = pIdx + 1;
+        const z = -passDepths[pIdx];
+        const start = pts[0];
         const rapid = Math.hypot(start.x - cx, start.y - cy);
-        const startAngle = ((Math.atan2(p.points[1].y - start.y, p.points[1].x - start.x) * 180) / Math.PI + 360) % 360;
+        const startAngle = ((Math.atan2(pts[1].y - start.y, pts[1].x - start.x) * 180) / Math.PI + 360) % 360;
         if (rapid > 0.01) {
-          segments.push({ type: 'Rapid', x1: cx, y1: cy, x2: start.x, y2: start.y, z: 10, tangentialAngleDeg: startAngle, speedMmPerSec: 120, layerId: l.id, operation: l.operation, passIndex: pass });
+          segments.push({ type: 'Rapid', x1: cx, y1: cy, x2: start.x, y2: start.y, z: safeZ, tangentialAngleDeg: startAngle, speedMmPerSec: 120, layerId: l.id, operation: l.operation, passIndex: pass });
           totalRapid += rapid;
           totalSec += rapid / 120;
         }
         segments.push({ type: 'ToolDown', x1: start.x, y1: start.y, x2: start.x, y2: start.y, z, tangentialAngleDeg: startAngle, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: pass });
-        for (let i = 0; i < p.points.length - 1; i++) {
-          const p1 = p.points[i];
-          const p2 = p.points[i + 1];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p1 = pts[i];
+          const p2 = pts[i + 1];
           const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
           const ang = ((Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI + 360) % 360;
           segments.push({ type: 'Cut', x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, z, tangentialAngleDeg: ang, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: pass });
           totalCut += len;
           totalSec += len / Math.max(1, l.speedMmPerSec);
         }
-        const end = p.points[p.points.length - 1];
-        segments.push({ type: 'ToolUp', x1: end.x, y1: end.y, x2: end.x, y2: end.y, z: 10, tangentialAngleDeg: startAngle, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: pass });
+        const end = pts[pts.length - 1];
+        segments.push({ type: 'ToolUp', x1: end.x, y1: end.y, x2: end.x, y2: end.y, z: safeZ, tangentialAngleDeg: startAngle, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: pass });
         cx = end.x;
         cy = end.y;
       }
     }
     if (l.operation === 'Router') {
-      segments.push({ type: 'SpindleOff', x1: cx, y1: cy, x2: cx, y2: cy, z: 10, tangentialAngleDeg: 0, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: 1 });
+      segments.push({ type: 'SpindleOff', x1: cx, y1: cy, x2: cx, y2: cy, z: safeZ, tangentialAngleDeg: 0, speedMmPerSec: l.speedMmPerSec, layerId: l.id, operation: l.operation, passIndex: 1 });
     }
   }
 
@@ -763,7 +810,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.10',
+          appVersion: '0.7.11',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1155,7 +1202,15 @@ class NativeBridge {
           this.mockDoc.layers = this.mockDoc.layers.map((l) =>
             l.operation === ('Ignore' as CutOperationType)
               ? l
-              : { ...l, speedMmPerSec: mat.cuttingSpeedMmPerSec, depthMm: Math.max(0.2, mat.thicknessMm) }
+              : {
+                  ...l,
+                  speedMmPerSec: mat.cuttingSpeedMmPerSec,
+                  materialThicknessMm: Math.max(0.2, mat.thicknessMm),
+                  additionalDepthMm: mat.depthAddMm ?? 0,
+                  depthMm: (l.cutThrough ?? true)
+                    ? Math.max(0.2, mat.thicknessMm)
+                    : Math.min(Math.max(0.1, l.depthMm), Math.max(0.2, mat.thicknessMm)),
+                }
           );
         }
         return { document: this.mockDoc, plan: buildMockCutPlan(this.mockDoc) };

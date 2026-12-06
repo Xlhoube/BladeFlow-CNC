@@ -22,7 +22,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.10";
+    public const string AppVersion = "0.7.11";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -1380,7 +1380,13 @@ public sealed class BridgeDispatcher : IDisposable
             foreach (var layer in _document.Layers.Where(l => l.Operation != CutOperationType.Ignore))
             {
                 layer.SpeedMmPerSec = Math.Max(1.0, mat.CuttingSpeedMmPerSec);
-                layer.DepthMm = Math.Max(0.2, mat.ThicknessMm);
+                layer.MaterialThicknessMm = Math.Max(0.2, mat.ThicknessMm);
+                layer.AdditionalDepthMm = mat.DepthAddMm;
+                layer.DepthMm = layer.CutThrough
+                    ? layer.MaterialThicknessMm
+                    : Math.Min(Math.Max(0.1, layer.DepthMm), layer.MaterialThicknessMm);
+                if (mat.StepDepthMm > 0)
+                    layer.StepDepthMm = mat.StepDepthMm;
             }
         }
         _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);

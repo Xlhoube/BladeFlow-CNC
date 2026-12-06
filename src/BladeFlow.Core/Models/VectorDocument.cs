@@ -14,6 +14,14 @@ public enum CutOperationType
     Ignore
 }
 
+public enum CutOffsetMode
+{
+    Middle,
+    Outer,
+    Inner,
+    Automatic
+}
+
 public readonly record struct Point2D(double X, double Y);
 
 public sealed class VectorPath
@@ -32,8 +40,18 @@ public sealed class VectorLayer
     public int HeadIndex { get; set; } = 0;
     public double SpeedMmPerSec { get; set; } = 30.0;
     public double DepthMm { get; set; } = 1.0;
+    public double MaterialThicknessMm { get; set; } = 0.0;
+    public bool CutThrough { get; set; } = true;
+    public double AdditionalDepthMm { get; set; } = 0.0;
+    public double SafetyHeightMm { get; set; } = 5.0;
     public int Passes { get; set; } = 1;
+    public double StepDepthMm { get; set; } = 0.0;
+    public bool LastPassEnabled { get; set; } = false;
+    public double LastPassDepthMm { get; set; } = 0.0;
     public double OvercutMm { get; set; } = 0.5;
+    public bool ReverseDirection { get; set; } = false;
+    public CutOffsetMode OffsetMode { get; set; } = CutOffsetMode.Middle;
+    public double ToolDiameterMm { get; set; } = 0.0;
     public bool Visible { get; set; } = true;
     public int Order { get; set; }
     public List<VectorPath> Paths { get; set; } = new();

@@ -152,6 +152,8 @@ export interface VectorPath {
   isClosed: boolean;
 }
 
+export type CutOffsetMode = 'Middle' | 'Outer' | 'Inner' | 'Automatic';
+
 export interface VectorLayer {
   id: string;
   name: string;
@@ -161,8 +163,18 @@ export interface VectorLayer {
   headIndex: number;
   speedMmPerSec: number;
   depthMm: number;
+  materialThicknessMm?: number;
+  cutThrough?: boolean;
+  additionalDepthMm?: number;
+  safetyHeightMm?: number;
   passes: number;
+  stepDepthMm?: number;
+  lastPassEnabled?: boolean;
+  lastPassDepthMm?: number;
   overcutMm: number;
+  reverseDirection?: boolean;
+  offsetMode?: CutOffsetMode;
+  toolDiameterMm?: number;
   visible: boolean;
   order: number;
   paths: VectorPath[];
