@@ -10,6 +10,7 @@ import { RightPanel } from './components/RightPanel';
 import { CommissioningModal } from './components/CommissioningModal';
 import { UpdateModal } from './components/UpdateModal';
 import { MachineLibraryModal } from './components/MachineLibraryModal';
+import { WelcomeSetupScreen } from './components/WelcomeSetupScreen';
 import { PasswordModal } from './components/PasswordModal';
 import { ToolParamsModal } from './components/ToolParamsModal';
 import { CalibrationModal, type CalibrationTab } from './components/CalibrationModal';
@@ -43,7 +44,8 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.24');
+  const [appVersion, setAppVersion] = useState<string>('0.7.25');
+  const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -208,7 +210,7 @@ export const App: React.FC = () => {
       setProductionReady(Boolean(init.productionReady));
       setProfiles(init.profiles);
       setActiveProfile(
-        init.profiles.find((p) => p.id === init.activeProfileId) || init.profiles[0]
+        init.profiles.find((p) => p.id === init.activeProfileId) || init.profiles[0] || null
       );
       setDoc(init.document);
       setPlan(init.plan);
@@ -218,6 +220,7 @@ export const App: React.FC = () => {
       setGtsAvailable(init.gtsAvailable);
       setMvAvailable(Boolean(init.mvAvailable));
       if (init.commissioning) setCommissioning(init.commissioning);
+      setAppInitialized(true);
 
       unsub = bridge.subscribeTelemetry((st) => setState(st));
       unsubUpd = bridge.subscribeUpdateProgress((prog) => setUpdateProgress(prog));
@@ -292,7 +295,7 @@ export const App: React.FC = () => {
   const handleDeleteProfile = async (profileId: string) => {
     const res = await bridge.invoke<{
       profiles: MachineProfile[];
-      activeProfile: MachineProfile;
+      activeProfile: MachineProfile | null;
       productionReady: boolean;
       document?: VectorDocument;
       plan?: CutPlan;
@@ -300,13 +303,46 @@ export const App: React.FC = () => {
     }>('profile.delete', { profileId });
     if (res?.profiles) {
       setProfiles(res.profiles);
+      setActiveProfile(res.activeProfile ?? null);
+      setProductionReady(Boolean(res.productionReady));
+      if (res.document) setDoc(res.document);
+      if (res.plan) setPlan(res.plan);
+      if (res.state) setState(res.state);
+      if (!res.activeProfile || res.profiles.length === 0) {
+        setShowMachineLibrary(false);
+        setShowCommissioning(false);
+        setShowCalibrationModal(false);
+        setShowSystemParamsModal(false);
+        return;
+      }
+      const snap = await refreshCommissioning();
+      openMandatoryValidationIfNeeded(snap);
+    }
+  };
+
+  const handleLoadDemoMachine = async (familyCode: 'X9' | 'S2' | 'CZ') => {
+    const res = await bridge.invoke<{
+      profiles: MachineProfile[];
+      activeProfile: MachineProfile | null;
+      productionReady: boolean;
+      document?: VectorDocument;
+      plan?: CutPlan;
+      state?: ControllerState;
+      commissioning?: CommissioningSnapshotDto;
+    }>('profile.loadDemo', { familyCode });
+    if (res?.activeProfile) {
+      setProfiles(res.profiles);
       setActiveProfile(res.activeProfile);
       setProductionReady(Boolean(res.productionReady));
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      const snap = await refreshCommissioning();
-      openMandatoryValidationIfNeeded(snap);
+      if (res.commissioning) {
+        setCommissioning(res.commissioning);
+      } else {
+        await refreshCommissioning();
+      }
+      setShowMachineLibrary(false);
     }
   };
 
@@ -1193,11 +1229,23 @@ export const App: React.FC = () => {
     setShowUpdateModal(false);
   };
 
-  if (!activeProfile || !state) {
+  if (!appInitialized || !state) {
     return (
       <div className="h-screen w-screen bg-[#0b0f17] text-slate-300 flex items-center justify-center text-sm">
         A carregar estúdio BladeFlow CNC...
       </div>
+    );
+  }
+
+  if (!activeProfile || profiles.length === 0) {
+    return (
+      <WelcomeSetupScreen
+        appVersion={appVersion}
+        onScanTpsFolder={handleScanTpsFolder}
+        onScanTpsZip={handleScanTpsZip}
+        onImportScanned={handleImportScannedTps}
+        onLoadDemo={handleLoadDemoMachine}
+      />
     );
   }
 
@@ -1434,6 +1482,7 @@ export const App: React.FC = () => {
           onScanTpsZip={handleScanTpsZip}
           onImportScanned={handleImportScannedTps}
           onExportBackupZip={handleExportBackupZip}
+          onLoadDemo={handleLoadDemoMachine}
           onSetProductionReady={handleSetProductionReady}
           onLockAdmin={() => void handleLockAdmin()}
           onClose={() => setShowMachineLibrary(false)}

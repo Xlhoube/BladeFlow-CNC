@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.24";
+    public const string AppVersion = "0.7.25";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -64,7 +64,8 @@ public sealed class BridgeDispatcher : IDisposable
             EnsureCuttersAndOverrides(prof);
 
         _activeProfile = _profiles.FirstOrDefault(p => string.Equals(p.Id, _settings.ActiveProfileId, StringComparison.OrdinalIgnoreCase))
-                         ?? _profiles[0];
+                         ?? _profiles.FirstOrDefault()
+                         ?? CreateStandbyPlaceholderProfile();
         _jobOptions.ApplyHeightMap = _activeProfile.Features.HasHeightMapSensor &&
             ((_activeProfile.HeightMap?.Enabled ?? false) || (_activeProfile.LocalHeightMap?.Enabled ?? false));
 
@@ -217,6 +218,14 @@ public sealed class BridgeDispatcher : IDisposable
         ExpectedMarkRadiusMm = 3.0
     };
 
+    private static MachineProfile CreateStandbyPlaceholderProfile()
+    {
+        var p = TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "Sem Equipamento Configurado");
+        p.Id = "__unconfigured__";
+        p.IsCatalogPreset = false;
+        return p;
+    }
+
     private void LoadDefaultProfiles()
     {
         string baseDir = AppContext.BaseDirectory;
@@ -256,12 +265,6 @@ public sealed class BridgeDispatcher : IDisposable
             }
         }
 
-        foreach (var preset in TpsMachineCatalog.BuildBuiltInProfiles(samplesRoot, paramLibRoot))
-        {
-            if (!_profiles.Any(p => string.Equals(p.Id, preset.Id, StringComparison.OrdinalIgnoreCase)))
-                _profiles.Add(preset);
-        }
-
         foreach (var custom in _settings.CustomMachinePresets)
         {
             try
@@ -285,11 +288,6 @@ public sealed class BridgeDispatcher : IDisposable
             {
                 // Ignore invalid saved custom preset entries
             }
-        }
-
-        if (_profiles.Count == 0)
-        {
-            _profiles.Add(TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "TPS X9-2516 (2500×1600)", samplesRoot, paramLibRoot));
         }
     }
 
@@ -359,6 +357,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "profile.list" => _profiles.Select(MapProfileDto).ToList(),
                 "profile.select" => await SelectProfileAsync(GetStr(p, "profileId")),
                 "profile.configureCustom" => await ConfigureCustomProfileAsync(p),
+                "profile.loadDemo" => await LoadDemoProfileAsync(p),
                 "profile.delete" => await DeleteProfileAsync(GetStr(p, "profileId")),
                 "profile.setProductionReady" => SetProductionReady(p),
                 "profile.setOrigin" => SetProfileOrigin(p),
@@ -454,7 +453,8 @@ public sealed class BridgeDispatcher : IDisposable
         appVersion = AppVersion,
         profiles = _profiles.Select(MapProfileDto).ToList(),
         catalog = TpsMachineCatalog.GetFamilies(),
-        activeProfileId = _activeProfile.Id,
+        activeProfileId = _profiles.Count > 0 ? _activeProfile.Id : string.Empty,
+        hasConfiguredMachines = _profiles.Count > 0,
         adminUnlocked = _adminUnlocked,
         technicianMode = _adminUnlocked && _settings.TechnicianMode,
         productionReady = IsProfileProductionReady(_activeProfile.Id),
@@ -567,12 +567,18 @@ public sealed class BridgeDispatcher : IDisposable
 
         if (string.Equals(_activeProfile.Id, target.Id, StringComparison.OrdinalIgnoreCase))
         {
-            var fallback = _profiles.FirstOrDefault(x => string.Equals(x.Id, "x9-2516", StringComparison.OrdinalIgnoreCase))
-                           ?? _profiles.FirstOrDefault()
-                           ?? TpsMachineCatalog.CreateCustomSizeProfile("X9", 2500, 1600, "TPS X9-2516 (2500×1600)");
-            if (!_profiles.Contains(fallback))
-                _profiles.Add(fallback);
-            await SelectProfileAsync(fallback.Id);
+            var next = _profiles.FirstOrDefault();
+            if (next != null)
+            {
+                await SelectProfileAsync(next.Id);
+            }
+            else
+            {
+                _activeProfile = CreateStandbyPlaceholderProfile();
+                _settings.ActiveProfileId = null;
+                SaveSettings();
+                await _controller.ConnectAsync(_activeProfile);
+            }
         }
         else
         {
@@ -583,8 +589,74 @@ public sealed class BridgeDispatcher : IDisposable
         return new
         {
             profiles = _profiles.Select(MapProfileDto).ToList(),
+            activeProfile = _profiles.Count > 0 ? MapProfileDto(_activeProfile) : (object?)null,
+            productionReady = _profiles.Count > 0 && IsProfileProductionReady(_activeProfile.Id),
+            document = _document,
+            plan = _plan,
+            state = _controller.GetState()
+        };
+    }
+
+    private async Task<object> LoadDemoProfileAsync(JsonElement p)
+    {
+        if (!_adminUnlocked && _profiles.Count > 0)
+            throw new InvalidOperationException("Acesso técnico necessário para adicionar máquinas de demonstração.");
+
+        string rawFamily = GetStr(p, "familyCode");
+        string family = rawFamily.ToUpperInvariant() switch
+        {
+            "S2" => "S2",
+            "CZ" => "CZ",
+            _ => "X9"
+        };
+        (double w, double h) = family switch
+        {
+            "S2" => (900.0, 620.0),
+            "CZ" => (2500.0, 1300.0),
+            _ => (2500.0, 1600.0)
+        };
+
+        string? samplesRoot = LocateSamplesRoot(AppContext.BaseDirectory);
+        string? paramLibRoot = LocateParameterLibraryRoot(AppContext.BaseDirectory);
+        var profile = TpsMachineCatalog.CreateCustomSizeProfile(
+            family,
+            w,
+            h,
+            $"Demo TPS {family} (Simulação)",
+            samplesRoot,
+            paramLibRoot);
+        profile.Id = $"demo-{family.ToLowerInvariant()}";
+        profile.IsCatalogPreset = false;
+
+        EnsureCuttersAndOverrides(profile);
+        int idx = _profiles.FindIndex(x => string.Equals(x.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _profiles[idx] = profile;
+        else _profiles.Add(profile);
+
+        _settings.CustomMachinePresets.RemoveAll(c => string.Equals(c.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+        _settings.CustomMachinePresets.Add(new CustomMachinePresetRecord
+        {
+            Id = profile.Id,
+            Name = profile.Name,
+            FamilyCode = family,
+            TableWidthMm = w,
+            TableHeightMm = h,
+            OriginPosition = profile.OriginPosition
+        });
+
+        // Pre-pass onboarding in Simulation mode so Demo mode enters the studio immediately
+        // without altering real GTS ProductionApprovedProfiles safety locks.
+        var rec = GetOrCreateCommissioningRecord(profile.Id);
+        CommissioningService.CompleteRemainingForSimulation(rec);
+
+        await SelectProfileAsync(profile.Id);
+        AppendLog($"Modo Demonstração carregado: {profile.Name}.");
+        return new
+        {
+            profiles = _profiles.Select(MapProfileDto).ToList(),
             activeProfile = MapProfileDto(_activeProfile),
             productionReady = IsProfileProductionReady(_activeProfile.Id),
+            commissioning = BuildCommissioningSnapshot(),
             document = _document,
             plan = _plan,
             state = _controller.GetState()
@@ -1655,7 +1727,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private Task<object?> ScanTpsFolderAsync(JsonElement p)
     {
-        if (!_adminUnlocked)
+        if (!_adminUnlocked && _profiles.Count > 0)
             throw new InvalidOperationException("Acesso técnico necessário para procurar pastas TPS.");
 
         string explicitPath = GetStr(p, "folderPath");
@@ -1706,7 +1778,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private Task<object?> ScanTpsZipAsync(JsonElement p)
     {
-        if (!_adminUnlocked)
+        if (!_adminUnlocked && _profiles.Count > 0)
             throw new InvalidOperationException("Acesso técnico necessário para analisar ficheiros ZIP TPS.");
 
         string explicitZip = GetStr(p, "zipPath");
@@ -1757,7 +1829,7 @@ public sealed class BridgeDispatcher : IDisposable
 
     private async Task<object> ImportScannedCandidateAsync(JsonElement p)
     {
-        if (!_adminUnlocked)
+        if (!_adminUnlocked && _profiles.Count > 0)
             throw new InvalidOperationException("Acesso técnico necessário para guardar máquinas na biblioteca.");
 
         if (!p.TryGetProperty("candidate", out var candEl))

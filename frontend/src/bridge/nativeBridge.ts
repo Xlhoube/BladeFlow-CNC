@@ -831,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.24',
+          appVersion: '0.7.25',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -874,6 +874,41 @@ class NativeBridge {
         }
         this.mockTechnicianMode = enabled;
         return { technicianMode: this.mockTechnicianMode };
+      }
+      case 'profile.loadDemo': {
+        const fam = String(params.familyCode || 'X9').toUpperCase();
+        const found = this.mockProfiles.find(
+          (p) => (p.modelFamily || '').toUpperCase() === fam
+        ) || this.mockProfiles[0];
+        this.mockActiveProfile = { ...found };
+        this.syncMockProfileAndDoc();
+        const pid = this.mockActiveProfile.id;
+        if (!this.mockCommissioningStatus[pid]) this.mockCommissioningStatus[pid] = {};
+        for (const sid of [
+          'env_dlls',
+          'gts_readonly',
+          'safety_inputs',
+          'io_outputs',
+          'servos_jog_10',
+          'homing_aki',
+          'dry_run_air',
+          'ccd_alignment',
+        ]) {
+          this.mockCommissioningStatus[pid][sid] = {
+            status: 'Passed',
+            operatorNote: '[Simulação] Demo',
+            verifiedAtUtc: new Date().toISOString(),
+          };
+        }
+        return {
+          profiles: this.mockProfiles,
+          activeProfile: this.mockActiveProfile,
+          productionReady: false,
+          commissioning: this.buildMockCommissioning(),
+          document: this.mockDoc,
+          plan: buildMockCutPlan(this.mockDoc),
+          state: this.cloneMockState(),
+        };
       }
       case 'profile.delete': {
         if (!this.mockAdminUnlocked) {
