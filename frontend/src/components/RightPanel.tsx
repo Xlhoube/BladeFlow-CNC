@@ -50,8 +50,8 @@ interface RightPanelProps {
   jobOptions: JobExecutionOptions;
   spindleConfig: SpindleConfig;
   technicianMode: boolean;
-  selectedLayerId?: string | null;
-  onSelectLayer?: (layerId: string | null) => void;
+  selectedLayerIds?: string[];
+  onSelectLayers?: (layerIds: string[]) => void;
   onUpdateLayer: (layer: VectorLayer) => void;
   onReorderLayer: (layerId: string, dir: -1 | 1) => void;
   onOpenToolParams?: (headIndex: number) => void;
@@ -91,8 +91,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   jobOptions,
   spindleConfig,
   technicianMode,
-  selectedLayerId = null,
-  onSelectLayer,
+  selectedLayerIds = [],
+  onSelectLayers,
   onUpdateLayer,
   onReorderLayer,
   onOpenToolParams,
@@ -133,12 +133,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   }, [technicianMode, tab]);
 
   useEffect(() => {
-    if (!selectedLayerId) return;
-    const el = layerCardRefs.current[selectedLayerId];
+    if (selectedLayerIds.length === 0) return;
+    const el = layerCardRefs.current[selectedLayerIds[0]];
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [selectedLayerId]);
+  }, [selectedLayerIds]);
 
   const sortedLayers = [...document.layers].sort((a, b) => a.order - b.order);
   const mountedSlots = [0, 1, 2]
@@ -403,7 +403,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 const reverseDirection = layer.reverseDirection ?? false;
                 const offsetMode: CutOffsetMode = layer.offsetMode ?? 'Middle';
                 const toolDiameter = layer.toolDiameterMm ?? 0;
-                const isSelectedCard = selectedLayerId === layer.id;
+                const isSelectedCard = selectedLayerIds.includes(layer.id);
 
                 return (
                 <div
@@ -467,8 +467,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                       ) : null}
                       <button
                         type="button"
-                        onClick={() => onSelectLayer?.(isSelectedCard ? null : layer.id)}
-                        title="Seleccionar camada na mesa"
+                        onClick={(e) => {
+                          if (!onSelectLayers) return;
+                          if (e.shiftKey) {
+                            onSelectLayers(
+                              isSelectedCard
+                                ? selectedLayerIds.filter((id) => id !== layer.id)
+                                : [...selectedLayerIds, layer.id]
+                            );
+                          } else {
+                            onSelectLayers(
+                              isSelectedCard && selectedLayerIds.length === 1 ? [] : [layer.id]
+                            );
+                          }
+                        }}
+                        title="Seleccionar camada na mesa (Shift+clique para selecção múltipla)"
                         className="text-xs font-semibold text-slate-100 hover:text-cyan-300 truncate text-left transition"
                       >
                         {layer.name}

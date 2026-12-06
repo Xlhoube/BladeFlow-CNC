@@ -40,7 +40,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.19');
+  const [appVersion, setAppVersion] = useState<string>('0.7.20');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -103,17 +103,19 @@ export const App: React.FC = () => {
   const activeProfileRef = useRef(activeProfile);
   activeProfileRef.current = activeProfile;
   const [heightMapProgress, setHeightMapProgress] = useState<HeightMapScanProgressDto | null>(null);
-  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [selectedLayerIds, setSelectedLayerIds] = useState<string[]>([]);
   const [showNestingModal, setShowNestingModal] = useState(false);
   const [nestingSummary, setNestingSummary] = useState<NestingSummaryDto | null>(null);
   const [canUndoNest, setCanUndoNest] = useState(false);
   const [nestingSheet, setNestingSheet] = useState<{ widthMm: number; heightMm: number } | null>(null);
 
   useEffect(() => {
-    if (selectedLayerId && !doc.layers.some((l) => l.id === selectedLayerId)) {
-      setSelectedLayerId(null);
-    }
-  }, [doc.layers, selectedLayerId]);
+    setSelectedLayerIds((prev) => {
+      if (prev.length === 0) return prev;
+      const valid = prev.filter((id) => doc.layers.some((l) => l.id === id));
+      return valid.length === prev.length ? prev : valid;
+    });
+  }, [doc.layers]);
 
   const documentBounds = useMemo(() => {
     let minX = Infinity;
@@ -479,7 +481,7 @@ export const App: React.FC = () => {
 
       if (
         e.key === 'Escape' &&
-        selectedLayerId !== null &&
+        selectedLayerIds.length > 0 &&
         !showMachineLibrary &&
         !showCommissioning &&
         !showUpdateModal &&
@@ -489,7 +491,7 @@ export const App: React.FC = () => {
         editingToolIndex === null &&
         pendingAuthAction === null
       ) {
-        setSelectedLayerId(null);
+        setSelectedLayerIds([]);
         return;
       }
 
@@ -546,7 +548,7 @@ export const App: React.FC = () => {
   }, [
     state,
     jobOptions,
-    selectedLayerId,
+    selectedLayerIds,
     showMachineLibrary,
     showCommissioning,
     showUpdateModal,
@@ -942,18 +944,46 @@ export const App: React.FC = () => {
     setPlan(res.plan);
   };
 
-  const handleAssignLayerTool = async (layerId: string, target: LayerToolTarget) => {
-    if (!activeProfile) return;
-    const layer = doc.layers.find((l) => l.id === layerId);
-    if (!layer) return;
-    const updated = buildLayerToolUpdate(layer, activeProfile, target);
-    await handleUpdateLayer(updated);
+  const handleAssignLayersTool = async (layerIds: string[], target: LayerToolTarget) => {
+    if (!activeProfile || layerIds.length === 0) return;
+    let currentDoc = doc;
+    let lastPlan = plan;
+    for (const layerId of layerIds) {
+      const layer = currentDoc.layers.find((l) => l.id === layerId);
+      if (!layer) continue;
+      const updated = buildLayerToolUpdate(layer, activeProfile, target);
+      const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('layer.update', {
+        layer: updated,
+      });
+      if (res?.document) {
+        currentDoc = res.document;
+        lastPlan = res.plan;
+      }
+    }
+    setDoc(currentDoc);
+    setPlan(lastPlan);
   };
 
-  const handleToggleLayerVisible = async (layerId: string) => {
-    const layer = doc.layers.find((l) => l.id === layerId);
-    if (!layer) return;
-    await handleUpdateLayer({ ...layer, visible: !layer.visible });
+  const handleToggleLayersVisible = async (layerIds: string[]) => {
+    if (layerIds.length === 0) return;
+    const targets = doc.layers.filter((l) => layerIds.includes(l.id));
+    if (targets.length === 0) return;
+    const nextVisible = !targets.every((l) => l.visible);
+    let currentDoc = doc;
+    let lastPlan = plan;
+    for (const layerId of layerIds) {
+      const layer = currentDoc.layers.find((l) => l.id === layerId);
+      if (!layer || layer.visible === nextVisible) continue;
+      const res = await bridge.invoke<{ document: VectorDocument; plan: CutPlan }>('layer.update', {
+        layer: { ...layer, visible: nextVisible },
+      });
+      if (res?.document) {
+        currentDoc = res.document;
+        lastPlan = res.plan;
+      }
+    }
+    setDoc(currentDoc);
+    setPlan(lastPlan);
   };
 
   const handleReorderLayer = async (layerId: string, direction: -1 | 1) => {
@@ -1122,9 +1152,11 @@ export const App: React.FC = () => {
           toolColors={activeProfile.toolColors}
           activeToolHead={activeToolHead}
           selectedLayerName={
-            selectedLayerId
-              ? doc.layers.find((l) => l.id === selectedLayerId)?.name ?? null
-              : null
+            selectedLayerIds.length === 1
+              ? (doc.layers.find((l) => l.id === selectedLayerIds[0])?.name ?? null)
+              : selectedLayerIds.length > 1
+                ? `${selectedLayerIds.length} camadas`
+                : null
           }
           showToolpath={showToolpath}
           showVacuumZones={showVacuumZones}
@@ -1137,8 +1169,9 @@ export const App: React.FC = () => {
           latestVersion={updateInfo?.latestVersion}
           onSelectToolHead={(idx) => {
             setActiveToolHead(idx);
-            if (selectedLayerId && doc.layers.some((l) => l.id === selectedLayerId)) {
-              void handleAssignLayerTool(selectedLayerId, { kind: 'slot', headIndex: idx });
+            const validIds = selectedLayerIds.filter((id) => doc.layers.some((l) => l.id === id));
+            if (validIds.length > 0) {
+              void handleAssignLayersTool(validIds, { kind: 'slot', headIndex: idx });
             }
           }}
           onOpenToolParams={(idx) => setEditingToolIndex(idx)}
@@ -1176,10 +1209,10 @@ export const App: React.FC = () => {
             fitSignal={fitSignal}
             activeJogTier={activeJogTier}
             nestingSheet={nestingSheet}
-            selectedLayerId={selectedLayerId}
-            onSelectLayer={setSelectedLayerId}
-            onAssignLayerTool={(layerId, target) => void handleAssignLayerTool(layerId, target)}
-            onToggleLayerVisible={(layerId) => void handleToggleLayerVisible(layerId)}
+            selectedLayerIds={selectedLayerIds}
+            onSelectLayers={setSelectedLayerIds}
+            onAssignLayersTool={(layerIds, target) => void handleAssignLayersTool(layerIds, target)}
+            onToggleLayersVisible={(layerIds) => void handleToggleLayersVisible(layerIds)}
             onSetVacuumZone={(z, enabled) =>
               bridge.invoke('motion.vacuum', {
                 zoneIndex: z,
@@ -1211,8 +1244,8 @@ export const App: React.FC = () => {
           jobOptions={jobOptions}
           spindleConfig={spindleConfig}
           technicianMode={technicianMode}
-          selectedLayerId={selectedLayerId}
-          onSelectLayer={setSelectedLayerId}
+          selectedLayerIds={selectedLayerIds}
+          onSelectLayers={setSelectedLayerIds}
           onUpdateLayer={handleUpdateLayer}
           onReorderLayer={handleReorderLayer}
           onOpenToolParams={(idx) => setEditingToolIndex(idx)}

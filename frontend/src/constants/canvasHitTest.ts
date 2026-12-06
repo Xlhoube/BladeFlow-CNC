@@ -57,19 +57,114 @@ export function hitTestLayerAtScreen(
   return bestId;
 }
 
+export function segmentIntersectsRectPx(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): boolean {
+  if (
+    Math.max(ax, bx) < minX ||
+    Math.min(ax, bx) > maxX ||
+    Math.max(ay, by) < minY ||
+    Math.min(ay, by) > maxY
+  ) {
+    return false;
+  }
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  let t0 = 0;
+  let t1 = 1;
+
+  const checks: [number, number][] = [
+    [-dx, ax - minX],
+    [dx, maxX - ax],
+    [-dy, ay - minY],
+    [dy, maxY - ay],
+  ];
+
+  for (const [p, q] of checks) {
+    if (Math.abs(p) <= 1e-9) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+
+  return t0 <= t1;
+}
+
+export function hitTestLayersInScreenRect(
+  layers: VectorLayer[],
+  toScreen: (mx: number, my: number) => { sx: number; sy: number },
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): string[] {
+  const minX = Math.min(x1, x2);
+  const maxX = Math.max(x1, x2);
+  const minY = Math.min(y1, y2);
+  const maxY = Math.max(y1, y2);
+  const matched: string[] = [];
+
+  for (const layer of layers) {
+    if (!layer.visible) continue;
+    let hit = false;
+    for (const path of layer.paths) {
+      if (path.points.length < 2) continue;
+      let prev = toScreen(path.points[0].x, path.points[0].y);
+      for (let i = 1; i < path.points.length; i++) {
+        const next = toScreen(path.points[i].x, path.points[i].y);
+        if (segmentIntersectsRectPx(prev.sx, prev.sy, next.sx, next.sy, minX, minY, maxX, maxY)) {
+          hit = true;
+          break;
+        }
+        prev = next;
+      }
+      if (hit) break;
+    }
+    if (hit && !matched.includes(layer.id)) {
+      matched.push(layer.id);
+    }
+  }
+
+  return matched;
+}
+
 export function computeLayerBounds(
   layer: VectorLayer
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  return computeCombinedLayersBounds([layer]);
+}
+
+export function computeCombinedLayersBounds(
+  layers: VectorLayer[]
 ): { minX: number; minY: number; maxX: number; maxY: number } | null {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const path of layer.paths) {
-    for (const pt of path.points) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y > maxY) maxY = pt.y;
+  for (const layer of layers) {
+    for (const path of layer.paths) {
+      for (const pt of path.points) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
     }
   }
   if (!Number.isFinite(minX)) return null;

@@ -145,7 +145,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
             }}
             title={
               selectedLayerName
-                ? `${label}: ${toolName} · Clique esq.: atribuir à camada '${selectedLayerName}' | Botão direito: parâmetros`
+                ? `${label}: ${toolName} · Clique esq.: atribuir a ${selectedLayerName} | Botão direito: parâmetros`
                 : `${label}: ${toolName} (${toolColor}) · Clique esq.: seleccionar | Botão direito: abrir parâmetros`
             }
             style={

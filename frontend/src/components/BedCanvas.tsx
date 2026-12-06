@@ -4,8 +4,9 @@ import type { ControllerState, CutPlan, CutterHeadConfig, MachineProfile, Vector
 import { getContrastText, getToolColor, getToolShortLabel, resolveLayerTool, TPS_TOOLS } from '../constants/tools';
 import { getVacuumZoneLabel, resolveProfileVacuumGrid } from '../constants/vacuum';
 import {
-  computeLayerBounds,
+  computeCombinedLayersBounds,
   hitTestLayerAtScreen,
+  hitTestLayersInScreenRect,
   type LayerToolTarget,
 } from '../constants/canvasHitTest';
 import {
@@ -26,10 +27,10 @@ interface BedCanvasProps {
   fitSignal: number;
   activeJogTier?: KeyboardJogTier | null;
   nestingSheet?: { widthMm: number; heightMm: number } | null;
-  selectedLayerId?: string | null;
-  onSelectLayer?: (layerId: string | null) => void;
-  onAssignLayerTool?: (layerId: string, target: LayerToolTarget) => void;
-  onToggleLayerVisible?: (layerId: string) => void;
+  selectedLayerIds?: string[];
+  onSelectLayers?: (layerIds: string[]) => void;
+  onAssignLayersTool?: (layerIds: string[], target: LayerToolTarget) => void;
+  onToggleLayersVisible?: (layerIds: string[]) => void;
   onSetVacuumZone: (zoneIndex: number, enabled: boolean) => void;
   onFileDropped: (fileName: string, contentBase64: string) => void;
 }
@@ -44,10 +45,10 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   fitSignal,
   activeJogTier = null,
   nestingSheet = null,
-  selectedLayerId = null,
-  onSelectLayer,
-  onAssignLayerTool,
-  onToggleLayerVisible,
+  selectedLayerIds = [],
+  onSelectLayers,
+  onAssignLayersTool,
+  onToggleLayersVisible,
   onSetVacuumZone,
   onFileDropped,
 }) => {
@@ -56,10 +57,33 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   const [size, setSize] = useState({ width: 900, height: 600 });
   const [view, setView] = useState({ scale: 0.35, offsetX: 80, offsetY: 80 });
   const [cursorMm, setCursorMm] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0, moved: false, button: 0 });
+  const [panning, setPanning] = useState(false);
+  const panningRef = useRef(false);
+  const panStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
+  const [marqueeBox, setMarqueeBox] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    moved: boolean;
+  } | null>(null);
+  const marqueeRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    moved: boolean;
+    shiftKey: boolean;
+  }>({ active: false, startX: 0, startY: 0, curX: 0, curY: 0, moved: false, shiftKey: false });
   const [dragOver, setDragOver] = useState(false);
   const [hoveredLayerId, setHoveredLayerId] = useState<string | null>(null);
+  const selectedLayerIdsRef = useRef(selectedLayerIds);
+  selectedLayerIdsRef.current = selectedLayerIds;
+  const layersRef = useRef(document.layers);
+  layersRef.current = document.layers;
+  const onSelectLayersRef = useRef(onSelectLayers);
+  onSelectLayersRef.current = onSelectLayers;
   const vacuumZonesOnRef = useRef(state.io.vacuumZonesOn);
   vacuumZonesOnRef.current = state.io.vacuumZonesOn;
   const vacuumPaintRef = useRef<{
@@ -114,6 +138,8 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     }),
     [view, isRight, isTop, profile.tableWidthMm, profile.tableHeightMm]
   );
+  const toScreenRef = useRef(toScreen);
+  toScreenRef.current = toScreen;
 
   const toMachine = useCallback(
     (sx: number, sy: number) => {
@@ -354,10 +380,12 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.textAlign = 'left';
 
     // Draw Vector Layers (non-selected first, hovered/selected highlighted on top)
-    const hasSelection = Boolean(selectedLayerId && document.layers.some((l) => l.id === selectedLayerId && l.visible));
+    const selectedSet = new Set(selectedLayerIds);
+    const hasSelection = document.layers.some((l) => l.visible && selectedSet.has(l.id));
     const orderedDrawLayers = [...document.layers].sort((a, b) => {
-      if (a.id === selectedLayerId) return 1;
-      if (b.id === selectedLayerId) return -1;
+      const aSel = selectedSet.has(a.id) ? 1 : 0;
+      const bSel = selectedSet.has(b.id) ? 1 : 0;
+      if (aSel !== bSel) return aSel - bSel;
       if (a.id === hoveredLayerId) return 1;
       if (b.id === hoveredLayerId) return -1;
       return 0;
@@ -365,7 +393,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
 
     for (const layer of orderedDrawLayers) {
       if (!layer.visible) continue;
-      const isSelected = layer.id === selectedLayerId;
+      const isSelected = selectedSet.has(layer.id);
       const isHovered = layer.id === hoveredLayerId;
       const resolvedColor = resolveLayerTool(layer, profile).colorHex;
       const baseColor = layer.operation === 'Ignore' ? '#64748b' : resolvedColor;
@@ -402,23 +430,26 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         ctx.lineWidth = isSelected ? 3 : isHovered ? 2.6 : layer.operation === 'Ignore' ? 1.2 : 2;
         ctx.stroke();
       }
-
-      if (isSelected) {
-        const bounds = computeLayerBounds(layer);
-        if (bounds) {
-          const b0 = toScreen(bounds.minX, bounds.minY);
-          const b1 = toScreen(bounds.maxX, bounds.maxY);
-          const rx = Math.min(b0.sx, b1.sx) - 5;
-          const ry = Math.min(b0.sy, b1.sy) - 5;
-          const rw = Math.max(8, Math.abs(b1.sx - b0.sx) + 10);
-          const rh = Math.max(8, Math.abs(b1.sy - b0.sy) + 10);
-          ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.4;
-          ctx.strokeRect(rx, ry, rw, rh);
-        }
-      }
       ctx.restore();
+    }
+
+    if (hasSelection) {
+      const selectedVisibleLayers = document.layers.filter((l) => l.visible && selectedSet.has(l.id));
+      const bounds = computeCombinedLayersBounds(selectedVisibleLayers);
+      if (bounds) {
+        const b0 = toScreen(bounds.minX, bounds.minY);
+        const b1 = toScreen(bounds.maxX, bounds.maxY);
+        const rx = Math.min(b0.sx, b1.sx) - 5;
+        const ry = Math.min(b0.sy, b1.sy) - 5;
+        const rw = Math.max(8, Math.abs(b1.sx - b0.sx) + 10);
+        const rh = Math.max(8, Math.abs(b1.sy - b0.sy) + 10);
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+      }
     }
     ctx.setLineDash([]);
 
@@ -569,7 +600,24 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, nestingSheet, selectedLayerId, hoveredLayerId, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
+
+    // Draw Left-Drag Marquee Selection Rectangle
+    if (marqueeBox && marqueeBox.moved) {
+      const rx = Math.min(marqueeBox.startX, marqueeBox.curX);
+      const ry = Math.min(marqueeBox.startY, marqueeBox.curY);
+      const rw = Math.abs(marqueeBox.curX - marqueeBox.startX);
+      const rh = Math.abs(marqueeBox.curY - marqueeBox.startY);
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 3]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }, [size, view, profile, document, plan, state, showToolpath, showVacuumZones, vacuumPaintMode, hoveredZone, nestingSheet, selectedLayerIds, hoveredLayerId, marqueeBox, toScreen, originPos, isRight, isTop, xSign, ySign, vacCols, vacRows]);
 
   const getVacuumZoneAtScreen = useCallback(
     (sx: number, sy: number): number | null => {
@@ -606,20 +654,66 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
     [getVacuumZoneAtScreen, onSetVacuumZone]
   );
 
-  const endPointerGestures = useCallback(() => {
-    setDragging(false);
+  const cancelPointerGestures = useCallback(() => {
+    panningRef.current = false;
+    setPanning(false);
+    marqueeRef.current.active = false;
+    setMarqueeBox(null);
     vacuumPaintRef.current = { active: false, targetState: null, visited: new Set() };
     setVacuumPaintMode(null);
   }, []);
 
+  const commitMarqueeSelection = useCallback(() => {
+    if (!marqueeRef.current.active) return;
+    const m = { ...marqueeRef.current };
+    marqueeRef.current.active = false;
+    setMarqueeBox(null);
+
+    const layers = layersRef.current;
+    const toScr = toScreenRef.current;
+    const prevIds = selectedLayerIdsRef.current;
+
+    if (m.moved) {
+      const hits = hitTestLayersInScreenRect(layers, toScr, m.startX, m.startY, m.curX, m.curY);
+      const nextIds = m.shiftKey
+        ? Array.from(new Set([...prevIds, ...hits]))
+        : hits;
+      onSelectLayersRef.current?.(nextIds);
+    } else {
+      const hitId = hitTestLayerAtScreen(layers, toScr, m.curX, m.curY, 10);
+      let nextIds: string[];
+      if (m.shiftKey) {
+        if (!hitId) {
+          nextIds = prevIds;
+        } else if (prevIds.includes(hitId)) {
+          nextIds = prevIds.filter((id) => id !== hitId);
+        } else {
+          nextIds = [...prevIds, hitId];
+        }
+      } else {
+        nextIds = hitId ? [hitId] : [];
+      }
+      onSelectLayersRef.current?.(nextIds);
+    }
+  }, []);
+
   useEffect(() => {
-    window.addEventListener('mouseup', endPointerGestures);
-    window.addEventListener('blur', endPointerGestures);
-    return () => {
-      window.removeEventListener('mouseup', endPointerGestures);
-      window.removeEventListener('blur', endPointerGestures);
+    const onWindowMouseUp = () => {
+      if (marqueeRef.current.active) {
+        commitMarqueeSelection();
+      }
+      panningRef.current = false;
+      setPanning(false);
+      vacuumPaintRef.current = { active: false, targetState: null, visited: new Set() };
+      setVacuumPaintMode(null);
     };
-  }, [endPointerGestures]);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('blur', cancelPointerGestures);
+    return () => {
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('blur', cancelPointerGestures);
+    };
+  }, [cancelPointerGestures, commitMarqueeSelection]);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
@@ -648,16 +742,40 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
       return;
     }
 
-    if (e.button === 0 || e.button === 1) {
-      setDragging(true);
-      dragStartRef.current = {
+    if (e.button === 1) {
+      e.preventDefault();
+      panningRef.current = true;
+      setPanning(true);
+      panStartRef.current = {
         x: e.clientX,
         y: e.clientY,
         ox: view.offsetX,
         oy: view.offsetY,
-        moved: e.button === 1,
-        button: e.button,
       };
+      return;
+    }
+
+    if (e.button === 0) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      marqueeRef.current = {
+        active: true,
+        startX: sx,
+        startY: sy,
+        curX: sx,
+        curY: sy,
+        moved: false,
+        shiftKey: e.shiftKey,
+      };
+      setMarqueeBox({
+        startX: sx,
+        startY: sy,
+        curX: sx,
+        curY: sy,
+        moved: false,
+      });
     }
   };
 
@@ -673,30 +791,49 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
 
     if (vacuumPaintRef.current.active) {
       if ((e.buttons & 2) === 0) {
-        endPointerGestures();
+        cancelPointerGestures();
         return;
       }
       applyVacuumPaintAt(sx, sy);
       return;
     }
 
-    if (dragging) {
-      if ((e.buttons & 1) === 0 && (e.buttons & 4) === 0) {
-        endPointerGestures();
+    if (panningRef.current) {
+      if ((e.buttons & 4) === 0) {
+        panningRef.current = false;
+        setPanning(false);
         return;
       }
-      const dx = e.clientX - dragStartRef.current.x;
-      const dy = e.clientY - dragStartRef.current.y;
-      if (!dragStartRef.current.moved && Math.hypot(dx, dy) >= 4) {
-        dragStartRef.current.moved = true;
+      const dx = e.clientX - panStartRef.current.x;
+      const dy = e.clientY - panStartRef.current.y;
+      setView((prev) => ({
+        ...prev,
+        offsetX: panStartRef.current.ox + dx,
+        offsetY: panStartRef.current.oy + dy,
+      }));
+      return;
+    }
+
+    if (marqueeRef.current.active) {
+      if ((e.buttons & 1) === 0) {
+        commitMarqueeSelection();
+        return;
       }
-      if (dragStartRef.current.moved) {
-        setView((prev) => ({
-          ...prev,
-          offsetX: dragStartRef.current.ox + dx,
-          offsetY: dragStartRef.current.oy + dy,
-        }));
+      marqueeRef.current.curX = sx;
+      marqueeRef.current.curY = sy;
+      if (
+        !marqueeRef.current.moved &&
+        Math.hypot(sx - marqueeRef.current.startX, sy - marqueeRef.current.startY) >= 4
+      ) {
+        marqueeRef.current.moved = true;
       }
+      setMarqueeBox({
+        startX: marqueeRef.current.startX,
+        startY: marqueeRef.current.startY,
+        curX: sx,
+        curY: sy,
+        moved: marqueeRef.current.moved,
+      });
       return;
     }
 
@@ -705,14 +842,28 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   };
 
   const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (e.button === 0 && dragging && !dragStartRef.current.moved) {
+    if (e.button === 0 && marqueeRef.current.active) {
       const rect = e.currentTarget.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
-      const hitId = hitTestLayerAtScreen(document.layers, toScreen, sx, sy, 10);
-      onSelectLayer?.(hitId);
+      marqueeRef.current.curX = sx;
+      marqueeRef.current.curY = sy;
+      if (
+        !marqueeRef.current.moved &&
+        Math.hypot(sx - marqueeRef.current.startX, sy - marqueeRef.current.startY) >= 4
+      ) {
+        marqueeRef.current.moved = true;
+      }
+      commitMarqueeSelection();
     }
-    endPointerGestures();
+    if (e.button === 1) {
+      panningRef.current = false;
+      setPanning(false);
+    }
+    if (e.button === 2) {
+      vacuumPaintRef.current = { active: false, targetState: null, visited: new Set() };
+      setVacuumPaintMode(null);
+    }
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -744,37 +895,48 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleCanvasMouseUp}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
         onMouseLeave={() => {
           setHoveredZone(null);
           setHoveredLayerId(null);
         }}
         onContextMenu={(e) => e.preventDefault()}
         className={`w-full h-full block ${
-          dragging && dragStartRef.current.moved
+          panning
             ? 'cursor-grabbing'
-            : hoveredLayerId
-              ? 'cursor-pointer'
-              : 'cursor-crosshair'
+            : marqueeBox?.moved
+              ? 'cursor-crosshair'
+              : hoveredLayerId
+                ? 'cursor-pointer'
+                : 'cursor-crosshair'
         }`}
       />
 
       {/* Floating Quick-Assign Layer Bar */}
       {(() => {
-        const selectedLayer = selectedLayerId
-          ? document.layers.find((l) => l.id === selectedLayerId) ?? null
-          : null;
-        if (selectedLayer) {
-          const resolved = resolveLayerTool(selectedLayer, profile);
+        const selectedLayers = document.layers.filter((l) => selectedLayerIds.includes(l.id));
+        if (selectedLayers.length > 0) {
+          const singleLayer = selectedLayers.length === 1 ? selectedLayers[0] : null;
+          const resolvedList = selectedLayers.map((l) => resolveLayerTool(l, profile));
+          const selectValues = resolvedList.map((r) =>
+            r.operation === 'Ignore'
+              ? 'ignore'
+              : r.mountedHeadIndex >= 0
+                ? `slot:${r.mountedHeadIndex}:${r.toolCode}`
+                : `tool:${r.toolCode}`
+          );
+          const allSameSelect = selectValues.every((v) => v === selectValues[0]);
+          const selectValue = allSameSelect ? selectValues[0] : '';
           const mountedSlots = [0, 1, 2]
             .map((idx) => profile.cutters.find((c) => c.index === idx))
             .filter((c): c is CutterHeadConfig => Boolean(c));
           const mountedToolCodes = new Set(mountedSlots.map((c) => c.currentTool));
-          const selectValue =
-            resolved.operation === 'Ignore'
-              ? 'ignore'
-              : resolved.mountedHeadIndex >= 0
-                ? `slot:${resolved.mountedHeadIndex}:${resolved.toolCode}`
-                : `tool:${resolved.toolCode}`;
+          const totalPaths = selectedLayers.reduce((sum, l) => sum + l.paths.length, 0);
+          const allVisible = selectedLayers.every((l) => l.visible);
+          const targetIds = selectedLayers.map((l) => l.id);
+          const targetDesc = singleLayer ? `'${singleLayer.name}'` : `${selectedLayers.length} camadas`;
 
           return (
             <div
@@ -785,32 +947,35 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span
                   className="w-3 h-3 rounded-full shrink-0 border border-white/30"
-                  style={{ backgroundColor: resolved.colorHex }}
+                  style={{
+                    backgroundColor: singleLayer ? resolvedList[0].colorHex : '#38bdf8',
+                  }}
                 />
-                <span className="text-xs font-bold text-slate-100 truncate max-w-[140px]">
-                  {selectedLayer.name}
+                <span className="text-xs font-bold text-slate-100 truncate max-w-[180px]">
+                  {singleLayer ? singleLayer.name : `${selectedLayers.length} camadas seleccionadas`}
                 </span>
                 <span className="text-[11px] text-slate-400 shrink-0">
-                  · {selectedLayer.paths.length} {selectedLayer.paths.length === 1 ? 'linha' : 'linhas'}
+                  · {totalPaths} {totalPaths === 1 ? 'linha' : 'linhas'}
                 </span>
               </div>
 
               <div className="h-4 w-px bg-[#263248] hidden sm:block" />
 
-              {onAssignLayerTool && (
+              {onAssignLayersTool && (
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {mountedSlots.map((slot) => {
                     const slotColor = getToolColor(profile.toolColors, slot.currentTool, slot.colorHex);
-                    const isCurrent =
-                      resolved.operation !== 'Ignore' && resolved.mountedHeadIndex === slot.index;
+                    const isCurrent = resolvedList.every(
+                      (r) => r.operation !== 'Ignore' && r.mountedHeadIndex === slot.index
+                    );
                     return (
                       <button
                         key={slot.index}
                         type="button"
                         onClick={() =>
-                          onAssignLayerTool(selectedLayer.id, { kind: 'slot', headIndex: slot.index })
+                          onAssignLayersTool(targetIds, { kind: 'slot', headIndex: slot.index })
                         }
-                        title={`Atribuir '${selectedLayer.name}' à cabeça T${slot.index + 1} (${getToolShortLabel(slot.currentTool)})`}
+                        title={`Atribuir ${targetDesc} à cabeça T${slot.index + 1} (${getToolShortLabel(slot.currentTool)})`}
                         style={{
                           backgroundColor: isCurrent ? slotColor : '#161f30',
                           color: isCurrent ? getContrastText(slotColor) : '#e2e8f0',
@@ -829,21 +994,30 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
                   })}
 
                   <select
-                    aria-label={`Atribuir ferramenta à camada ${selectedLayer.name}`}
+                    aria-label={
+                      singleLayer
+                        ? `Atribuir ferramenta à camada ${singleLayer.name}`
+                        : `Atribuir ferramenta às ${selectedLayers.length} camadas seleccionadas`
+                    }
                     value={selectValue}
                     onChange={(e) => {
                       const val = e.target.value;
                       if (val === 'ignore') {
-                        onAssignLayerTool(selectedLayer.id, { kind: 'ignore' });
+                        onAssignLayersTool(targetIds, { kind: 'ignore' });
                       } else if (val.startsWith('slot:')) {
                         const [, headStr] = val.split(':');
-                        onAssignLayerTool(selectedLayer.id, { kind: 'slot', headIndex: Number(headStr) });
+                        onAssignLayersTool(targetIds, { kind: 'slot', headIndex: Number(headStr) });
                       } else if (val.startsWith('tool:')) {
-                        onAssignLayerTool(selectedLayer.id, { kind: 'tool', toolCode: Number(val.slice(5)) });
+                        onAssignLayersTool(targetIds, { kind: 'tool', toolCode: Number(val.slice(5)) });
                       }
                     }}
                     className="bg-[#0b0f17] border border-[#2d3b55] rounded-md px-2 py-1 text-[11px] text-slate-100"
                   >
+                    {!allSameSelect && (
+                      <option value="" disabled>
+                        Misto (escolher ferramenta)...
+                      </option>
+                    )}
                     {mountedSlots.length > 0 && (
                       <optgroup label="Cabeças Montadas (T1–T3)">
                         {mountedSlots.map((slot) => (
@@ -869,20 +1043,28 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
               )}
 
               <div className="flex items-center gap-1 ml-1">
-                {onToggleLayerVisible && (
+                {onToggleLayersVisible && (
                   <button
                     type="button"
-                    onClick={() => onToggleLayerVisible(selectedLayer.id)}
-                    title={selectedLayer.visible ? 'Ocultar camada' : 'Mostrar camada'}
+                    onClick={() => onToggleLayersVisible(targetIds)}
+                    title={
+                      allVisible
+                        ? singleLayer
+                          ? 'Ocultar camada'
+                          : 'Ocultar camadas seleccionadas'
+                        : singleLayer
+                          ? 'Mostrar camada'
+                          : 'Mostrar camadas seleccionadas'
+                    }
                     className="p-1 rounded text-slate-300 hover:text-white hover:bg-[#1f293d]"
                   >
-                    {selectedLayer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
+                    {allVisible ? <Eye size={14} /> : <EyeOff size={14} />}
                   </button>
                 )}
-                {onSelectLayer && (
+                {onSelectLayers && (
                   <button
                     type="button"
-                    onClick={() => onSelectLayer(null)}
+                    onClick={() => onSelectLayers([])}
                     title="Limpar selecção (Esc)"
                     className="p-1 rounded text-slate-400 hover:text-white hover:bg-[#1f293d]"
                   >
@@ -957,8 +1139,11 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
       )}
 
       {/* HUD Bottom-Left Control Hint */}
-      <div className="absolute bottom-3 left-3 bg-[#111827]/85 border border-[#263248] rounded-lg px-2.5 py-1 text-[11px] text-slate-400 pointer-events-none">
-        Clique esq.: seleccionar camada (arrastar: mover) · Botão dir.: vácuo · Setas: cabeça (Shift: rápido · Ctrl: lento · PgUp/PgDn: Z)
+      <div
+        data-testid="bed-control-hint"
+        className="absolute bottom-3 left-3 bg-[#111827]/85 border border-[#263248] rounded-lg px-2.5 py-1 text-[11px] text-slate-400 pointer-events-none"
+      >
+        Botão esq.: clicar ou arrastar p/ seleccionar · Botão do meio: mover vista · Botão dir.: vácuo · Setas: cabeça (Shift: rápido · Ctrl: lento · PgUp/PgDn: Z)
       </div>
 
       {/* HUD Bottom-Right Coordinates */}
