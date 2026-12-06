@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  FolderOpen,
   FileUp,
   Play,
   Pause,
@@ -9,15 +8,10 @@ import {
   RotateCcw,
   ShieldCheck,
   Wind,
-  ClipboardCheck,
-  Download,
   SlidersHorizontal,
-  Wrench,
   Scan,
   Home,
   ArrowUpToLine,
-  Crosshair,
-  Cpu,
   LocateFixed,
 } from 'lucide-react';
 import type { ControllerState, MachineProfile } from '../types/cnc';
@@ -29,13 +23,7 @@ interface TopBarProps {
   gtsAvailable: boolean;
   dryRun: boolean;
   technicianMode: boolean;
-  commissioningCount: number;
-  commissioningTotal: number;
-  updateAvailable: boolean;
-  latestVersion?: string;
   onOpenMachineLibrary: () => void;
-  onToggleTechnicianMode: () => void;
-  onImportTpsFolder: () => void;
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
   onToggleDryRun: () => void;
@@ -44,10 +32,6 @@ interface TopBarProps {
   onSetOriginAtLaser: () => void;
   onGoToOrigin: () => void;
   onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => void;
-  onOpenCalibration: () => void;
-  onOpenSystemParams: () => void;
-  onOpenCommissioning: () => void;
-  onOpenUpdates: () => void;
   onStartJob: (simulateOnly: boolean) => void;
   onPauseResume: () => void;
   onStop: () => void;
@@ -62,13 +46,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   gtsAvailable,
   dryRun,
   technicianMode,
-  commissioningCount,
-  commissioningTotal,
-  updateAvailable,
-  latestVersion,
   onOpenMachineLibrary,
-  onToggleTechnicianMode,
-  onImportTpsFolder,
   onImportFile,
   onModeChange,
   onToggleDryRun,
@@ -77,10 +55,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSetOriginAtLaser,
   onGoToOrigin,
   onHomeAxes,
-  onOpenCalibration,
-  onOpenSystemParams,
-  onOpenCommissioning,
-  onOpenUpdates,
   onStartJob,
   onPauseResume,
   onStop,
@@ -134,14 +108,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="font-medium truncate max-w-[205px]">{activeProfile.name}</span>
           </button>
           {technicianMode && (
-            <button
-              onClick={onImportTpsFolder}
-              title="Importar pasta TPSParameters da máquina"
-              className="flex items-center gap-1 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs px-2 py-1.5 rounded-md transition"
+            <span
+              className="text-[10px] font-bold px-2 py-0.5 rounded border bg-amber-500/20 border-amber-400/60 text-amber-300"
+              title="Modo Técnico activo (gerido no menu Técnico da barra esquerda)"
             >
-              <FolderOpen size={14} className="text-amber-400" />
-              <span>TPS</span>
-            </button>
+              TÉCNICO
+            </span>
           )}
         </div>
 
@@ -188,74 +160,6 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <FileUp size={14} className="text-cyan-400" />
           <span>Importar</span>
-        </button>
-
-        <button
-          onClick={onOpenUpdates}
-          title={
-            updateAvailable && latestVersion
-              ? `Nova versão v${latestVersion} disponível no GitHub`
-              : 'Verificar actualizações no GitHub'
-          }
-          className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
-            updateAvailable
-              ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200 animate-pulse'
-              : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-300'
-          }`}
-        >
-          <Download size={13} className="text-cyan-400" />
-          <span>{updateAvailable && latestVersion ? `Nova v${latestVersion}` : 'Actualizar'}</span>
-        </button>
-
-        {technicianMode && (
-          <>
-            <button
-              onClick={onOpenSystemParams}
-              title="Parâmetros de Sistema, Eixos (Pulse Step), AKI e Mapeamento I/O"
-              className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-amber-200 transition"
-            >
-              <Cpu size={13} className="text-amber-400" />
-              <span>Sistema &amp; I/O</span>
-            </button>
-            <button
-              onClick={onOpenCommissioning}
-              title="Abrir Assistente de Validação Física Progressiva (8 passos)"
-              className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition ${
-                commissioningTotal > 0 && commissioningCount === commissioningTotal
-                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                  : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
-              }`}
-            >
-              <ClipboardCheck size={13} className="text-emerald-400" />
-              <span>Validação ({commissioningCount}/{commissioningTotal || 8})</span>
-            </button>
-          </>
-        )}
-
-        <button
-          onClick={onOpenCalibration}
-          title="Abrir Centro de Calibração & Alinhamento (Altura/AKI, Zero Eixo A, Câmara/Cabeças, V-Cut)"
-          className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-cyan-200 transition"
-        >
-          <Crosshair size={13} className="text-cyan-400" />
-          <span>Calibração</span>
-        </button>
-
-        <button
-          onClick={onToggleTechnicianMode}
-          title={
-            technicianMode
-              ? 'Modo Técnico activo (voltar a Modo Operador)'
-              : 'Activar Modo Técnico (afinação, I/O e validação de hardware)'
-          }
-          className={`flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-md border transition ${
-            technicianMode
-              ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-              : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Wrench size={13} />
-          <span>{technicianMode ? 'Técnico' : 'Operador'}</span>
         </button>
 
         <div className="flex items-center bg-[#0b0f17] rounded-md p-0.5 border border-[#263248] gap-0.5">

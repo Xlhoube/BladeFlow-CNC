@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MousePointer2,
   RotateCw,
@@ -10,9 +10,19 @@ import {
   Route,
   Wind,
   Camera,
+  Wrench,
+  Grid,
+  SlidersHorizontal,
+  Cpu,
+  FolderOpen,
+  ClipboardCheck,
+  Download,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import type { CutterHeadConfig } from '../types/cnc';
 import { getContrastText, getToolColor, getToolShortLabel } from '../constants/tools';
+import type { CalibrationTab } from './CalibrationModal';
 
 interface LeftToolbarProps {
   cutters: CutterHeadConfig[];
@@ -22,6 +32,12 @@ interface LeftToolbarProps {
   showToolpath: boolean;
   showVacuumZones: boolean;
   showCameraPip: boolean;
+  technicianMode: boolean;
+  adminUnlocked: boolean;
+  commissioningCount: number;
+  commissioningTotal: number;
+  updateAvailable: boolean;
+  latestVersion?: string;
   onSelectToolHead: (index: number) => void;
   onOpenToolParams: (index: number) => void;
   onToggleToolpath: () => void;
@@ -29,6 +45,14 @@ interface LeftToolbarProps {
   onToggleCameraPip: () => void;
   onTransform: (action: string, params?: Record<string, unknown>) => void;
   onFitView: () => void;
+  onToggleTechnicianMode: () => void;
+  onLockAdmin: () => void;
+  onOpenMachineLibrary: () => void;
+  onOpenCalibration: (tab?: CalibrationTab) => void;
+  onOpenSystemParams: () => void;
+  onImportTpsFolder: () => void;
+  onOpenCommissioning: () => void;
+  onOpenUpdates: () => void;
 }
 
 export const LeftToolbar: React.FC<LeftToolbarProps> = ({
@@ -39,6 +63,12 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   showToolpath,
   showVacuumZones,
   showCameraPip,
+  technicianMode,
+  adminUnlocked,
+  commissioningCount,
+  commissioningTotal,
+  updateAvailable,
+  latestVersion,
   onSelectToolHead,
   onOpenToolParams,
   onToggleToolpath,
@@ -46,12 +76,42 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   onToggleCameraPip,
   onTransform,
   onFitView,
+  onToggleTechnicianMode,
+  onLockAdmin,
+  onOpenMachineLibrary,
+  onOpenCalibration,
+  onOpenSystemParams,
+  onImportTpsFolder,
+  onOpenCommissioning,
+  onOpenUpdates,
 }) => {
   const [arrayOpen, setArrayOpen] = useState(false);
   const [cols, setCols] = useState(2);
   const [rows, setRows] = useState(2);
   const [gapX, setGapX] = useState(15);
   const [gapY, setGapY] = useState(15);
+  const [techMenuOpen, setTechMenuOpen] = useState(false);
+  const techMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!techMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (techMenuRef.current && !techMenuRef.current.contains(e.target as Node)) {
+        setTechMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTechMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [techMenuOpen]);
 
   const btnBase =
     'w-9 h-9 rounded-lg flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#1f293d] transition relative';
@@ -140,7 +200,10 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
       <div className="relative">
         <button
-          onClick={() => setArrayOpen((v) => !v)}
+          onClick={() => {
+            setTechMenuOpen(false);
+            setArrayOpen((v) => !v);
+          }}
           className={`${btnBase} ${arrayOpen ? 'bg-amber-500/20 text-amber-300' : ''}`}
           title="Duplicar em grelha (Array)"
         >
@@ -231,6 +294,240 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       >
         <Camera size={17} />
       </button>
+
+      {/* Bottom-pinned Technician Menu & Flyout */}
+      <div ref={techMenuRef} className="mt-auto pt-2 flex flex-col items-center gap-1.5 relative">
+        <div className="w-7 h-px bg-[#263248]" />
+        <button
+          type="button"
+          data-testid="tech-menu-button"
+          onClick={() => {
+            setArrayOpen(false);
+            setTechMenuOpen((v) => !v);
+          }}
+          title="Menu Técnico (Calibração, Mapa da Mesa, Máquinas, Sistema & I/O, Validação, Actualizações)"
+          className={`w-9 h-9 rounded-lg flex items-center justify-center transition relative border ${
+            technicianMode || techMenuOpen
+              ? 'bg-amber-500/20 border-amber-400/70 text-amber-300 shadow-sm'
+              : 'bg-[#161f30] border-[#263248] text-slate-300 hover:text-amber-300 hover:border-amber-500/50 hover:bg-[#1f293d]'
+          }`}
+        >
+          <Wrench size={17} />
+          {technicianMode && (
+            <span
+              className="w-2 h-2 rounded-full bg-amber-400 absolute top-1 right-1 border border-[#111827]"
+              title="Modo Técnico activo"
+            />
+          )}
+          {!technicianMode && updateAvailable && (
+            <span
+              className="w-2 h-2 rounded-full bg-cyan-400 absolute top-1 right-1 animate-pulse"
+              title="Actualização disponível"
+            />
+          )}
+        </button>
+
+        {techMenuOpen && (
+          <div
+            data-testid="tech-menu-drawer"
+            className="absolute left-12 bottom-0 w-72 bg-[#111827] border border-[#2f3d58] rounded-xl p-3 shadow-2xl z-40 space-y-2.5 text-xs text-slate-200"
+          >
+            {/* Header & Technician Mode Switch */}
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#263248]">
+              <div className="flex items-center gap-2">
+                <Wrench size={14} className="text-amber-400" />
+                <span className="font-bold text-slate-100">Área Técnica</span>
+              </div>
+              <span
+                className={`text-[10px] font-semibold px-2 py-0.5 rounded border flex items-center gap-1 ${
+                  technicianMode
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                    : adminUnlocked
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                {adminUnlocked ? <Unlock size={10} /> : <Lock size={10} />}
+                {technicianMode ? 'Modo Técnico' : 'Modo Operador'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onToggleTechnicianMode();
+                }}
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md font-semibold border transition ${
+                  technicianMode
+                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
+                    : 'bg-[#1a2234] hover:bg-[#243049] border-[#2d3b55] text-slate-200'
+                }`}
+              >
+                <Wrench size={13} />
+                <span>{technicianMode ? 'Voltar a Modo Operador' : 'Activar Modo Técnico (S3M)'}</span>
+              </button>
+              {adminUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTechMenuOpen(false);
+                    onLockAdmin();
+                  }}
+                  title="Bloquear acesso técnico"
+                  className="py-1.5 px-2.5 rounded-md border border-[#2d3b55] bg-[#0b0f17] hover:bg-red-950/60 hover:border-red-500/50 text-slate-300 hover:text-red-300 transition"
+                >
+                  <Lock size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* Calibration & Heads */}
+            <div className="space-y-1 pt-1 border-t border-[#263248]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
+                Calibração &amp; Ferramentas
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onOpenCalibration('height');
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <Crosshair size={14} className="text-cyan-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-100">Centro de Calibração</div>
+                  <div className="text-[10px] text-slate-400 truncate">Altura/AKI, Eixo A, Câmara e V-Cut</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onOpenCalibration('heightmap');
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <Grid size={14} className="text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-100">Mapa de Alturas da Mesa</div>
+                  <div className="text-[10px] text-slate-400 truncate">Leitura 2D &amp; compensação Z (HeightMap)</div>
+                </div>
+              </button>
+              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-[#0e1420] border border-[#263248]">
+                <span className="text-[11px] text-slate-400">Parâmetros Cabeças:</span>
+                <div className="flex items-center gap-1">
+                  {toolSlots.map((idx) => {
+                    const c = cutters.find((x) => x.index === idx);
+                    const code = c?.currentTool ?? (idx === 0 ? 0 : idx === 1 ? 6 : 7);
+                    const col = getToolColor(toolColors, code, c?.colorHex);
+                    return (
+                      <button
+                        key={`tech-t-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setTechMenuOpen(false);
+                          onOpenToolParams(idx);
+                        }}
+                        style={{ backgroundColor: col, color: getContrastText(col) }}
+                        className="px-2 py-0.5 rounded text-[10px] font-bold border border-white/25 hover:brightness-110 transition"
+                      >
+                        T{idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Machine, System & Validation */}
+            <div className="space-y-1 pt-1 border-t border-[#263248]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
+                Máquina, Sistema &amp; Hardware
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onOpenMachineLibrary();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <SlidersHorizontal size={14} className="text-cyan-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-100">Biblioteca &amp; Configuração de Máquinas</div>
+                  <div className="text-[10px] text-slate-400 truncate">Modelos TPS, origem, vácuo e sensor de altura</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onOpenSystemParams();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <Cpu size={14} className="text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-100">Parâmetros de Sistema, Eixos &amp; I/O</div>
+                  <div className="text-[10px] text-slate-400 truncate">Pulse step, limites, AKI e teste de portas DI/DO</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onImportTpsFolder();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <FolderOpen size={14} className="text-amber-400 shrink-0" />
+                <span>Importar Pasta TPSParameters</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onOpenCommissioning();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <span className="flex items-center gap-2">
+                  <ClipboardCheck size={14} className="text-emerald-400 shrink-0" />
+                  <span className="font-semibold text-slate-100">Validação Física Progressiva</span>
+                </span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#0b0f17] border border-[#2d3b55] text-emerald-300">
+                  {commissioningCount}/{commissioningTotal || 8}
+                </span>
+              </button>
+            </div>
+
+            {/* Software Updates */}
+            <div className="pt-1 border-t border-[#263248]">
+              <button
+                type="button"
+                onClick={() => {
+                  setTechMenuOpen(false);
+                  onOpenUpdates();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#161f30] hover:bg-[#1f293d] border border-[#263248] text-left transition"
+              >
+                <span className="flex items-center gap-2">
+                  <Download size={14} className="text-cyan-400 shrink-0" />
+                  <span>Verificar Actualizações</span>
+                </span>
+                {updateAvailable && latestVersion && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-200 animate-pulse">
+                    v{latestVersion}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </aside>
   );
 };

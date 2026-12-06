@@ -37,12 +37,14 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.16');
+  const [appVersion, setAppVersion] = useState<string>('0.7.17');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
-  const [pendingAuthAction, setPendingAuthAction] = useState<'machineLibrary' | 'technicianMode' | null>(null);
+  const [pendingAuthAction, setPendingAuthAction] = useState<
+    'machineLibrary' | 'technicianMode' | 'systemParams' | 'commissioning' | null
+  >(null);
   const [technicianMode, setTechnicianMode] = useState<boolean>(false);
   const [productionReady, setProductionReady] = useState<boolean>(false);
   const [showMachineLibrary, setShowMachineLibrary] = useState<boolean>(false);
@@ -311,6 +313,23 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleOpenSystemParams = () => {
+    if (adminUnlocked) {
+      setShowSystemParamsModal(true);
+    } else {
+      setPendingAuthAction('systemParams');
+    }
+  };
+
+  const handleOpenCommissioning = () => {
+    if (adminUnlocked) {
+      setDiagExportResult(null);
+      setShowCommissioning(true);
+    } else {
+      setPendingAuthAction('commissioning');
+    }
+  };
+
   const handleToggleTechnicianMode = async () => {
     if (technicianMode) {
       const res = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', {
@@ -339,6 +358,11 @@ export const App: React.FC = () => {
       setPendingAuthAction(null);
       if (action === 'machineLibrary') {
         setShowMachineLibrary(true);
+      } else if (action === 'systemParams') {
+        setShowSystemParamsModal(true);
+      } else if (action === 'commissioning') {
+        setDiagExportResult(null);
+        setShowCommissioning(true);
       } else if (action === 'technicianMode') {
         const tm = await bridge.invoke<{ technicianMode: boolean }>('app.setTechnicianMode', { enabled: true });
         setTechnicianMode(Boolean(tm?.technicianMode ?? true));
@@ -1007,13 +1031,7 @@ export const App: React.FC = () => {
         gtsAvailable={gtsAvailable}
         dryRun={jobOptions.dryRun}
         technicianMode={technicianMode}
-        commissioningCount={commissioning?.completedCount ?? 0}
-        commissioningTotal={commissioning?.totalCount ?? 8}
-        updateAvailable={Boolean(updateInfo?.updateAvailable)}
-        latestVersion={updateInfo?.latestVersion}
         onOpenMachineLibrary={handleOpenMachineLibrary}
-        onToggleTechnicianMode={() => void handleToggleTechnicianMode()}
-        onImportTpsFolder={handleImportTpsFolder}
         onImportFile={handleImportFile}
         onModeChange={handleModeChange}
         onToggleDryRun={() => handleUpdateJobOptions({ dryRun: !jobOptions.dryRun })}
@@ -1022,19 +1040,6 @@ export const App: React.FC = () => {
         onSetOriginAtLaser={() => void handleSetOriginAtLaser()}
         onGoToOrigin={() => void handleGoToOrigin()}
         onHomeAxes={(axes) => void handleHomeAxes(axes)}
-        onOpenCalibration={() => {
-          setCalibrationTab('height');
-          setShowCalibrationModal(true);
-        }}
-        onOpenSystemParams={() => setShowSystemParamsModal(true)}
-        onOpenCommissioning={() => {
-          setDiagExportResult(null);
-          setShowCommissioning(true);
-        }}
-        onOpenUpdates={() => {
-          setShowUpdateModal(true);
-          void checkForUpdates(true);
-        }}
         onStartJob={(simulateOnly) =>
           bridge.invoke('motion.startJob', {
             simulateOnly,
@@ -1062,6 +1067,12 @@ export const App: React.FC = () => {
           showToolpath={showToolpath}
           showVacuumZones={showVacuumZones}
           showCameraPip={showCameraPip}
+          technicianMode={technicianMode}
+          adminUnlocked={adminUnlocked}
+          commissioningCount={commissioning?.completedCount ?? 0}
+          commissioningTotal={commissioning?.totalCount ?? 8}
+          updateAvailable={Boolean(updateInfo?.updateAvailable)}
+          latestVersion={updateInfo?.latestVersion}
           onSelectToolHead={(idx) => {
             setActiveToolHead(idx);
             if (selectedLayerId && doc.layers.some((l) => l.id === selectedLayerId)) {
@@ -1074,6 +1085,20 @@ export const App: React.FC = () => {
           onToggleCameraPip={() => setShowCameraPip((v) => !v)}
           onTransform={handleTransform}
           onFitView={() => setFitSignal((n) => n + 1)}
+          onToggleTechnicianMode={() => void handleToggleTechnicianMode()}
+          onLockAdmin={() => void handleLockAdmin()}
+          onOpenMachineLibrary={handleOpenMachineLibrary}
+          onOpenCalibration={(t) => {
+            setCalibrationTab(t ?? 'height');
+            setShowCalibrationModal(true);
+          }}
+          onOpenSystemParams={handleOpenSystemParams}
+          onImportTpsFolder={() => void handleImportTpsFolder()}
+          onOpenCommissioning={handleOpenCommissioning}
+          onOpenUpdates={() => {
+            setShowUpdateModal(true);
+            void checkForUpdates(true);
+          }}
         />
 
         <div className="flex-1 relative flex min-w-0">
