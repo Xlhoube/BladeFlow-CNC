@@ -37,7 +37,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.17');
+  const [appVersion, setAppVersion] = useState<string>('0.7.18');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -95,6 +95,10 @@ export const App: React.FC = () => {
   const jogInFlightRef = useRef(false);
   const [activeJogTier, setActiveJogTier] = useState<KeyboardJogTier | null>(null);
   const jogHudTimerRef = useRef<number | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const activeProfileRef = useRef(activeProfile);
+  activeProfileRef.current = activeProfile;
   const [heightMapProgress, setHeightMapProgress] = useState<HeightMapScanProgressDto | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
 
@@ -545,6 +549,15 @@ export const App: React.FC = () => {
   ]);
 
   useEffect(() => {
+    return () => {
+      if (jogHudTimerRef.current !== null) {
+        window.clearTimeout(jogHudTimerRef.current);
+        jogHudTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const onArrowJogKeyDown = (e: KeyboardEvent) => {
       if (
         showMachineLibrary ||
@@ -567,17 +580,19 @@ export const App: React.FC = () => {
       ) {
         return;
       }
-      if (!activeProfile || !state) return;
+      const curProfile = activeProfileRef.current;
+      const curState = stateRef.current;
+      if (!curProfile || !curState) return;
 
-      const cmd = resolveKeyboardJog(e.key, e.shiftKey, e.ctrlKey, activeProfile.originPosition);
+      const cmd = resolveKeyboardJog(e.key, e.shiftKey, e.ctrlKey, curProfile.originPosition);
       if (!cmd) return;
 
       e.preventDefault();
       if (
-        state.runState === 'Running' ||
-        state.runState === 'Homing' ||
-        state.runState === 'EmergencyStop' ||
-        state.io.eStopActive
+        curState.runState === 'Running' ||
+        curState.runState === 'Homing' ||
+        curState.runState === 'EmergencyStop' ||
+        curState.io.eStopActive
       ) {
         return;
       }
@@ -605,13 +620,9 @@ export const App: React.FC = () => {
         });
     };
 
-    window.addEventListener('keydown', onArrowJogKeyDown);
+    window.addEventListener('keydown', onArrowJogKeyDown, true);
     return () => {
-      window.removeEventListener('keydown', onArrowJogKeyDown);
-      if (jogHudTimerRef.current !== null) {
-        window.clearTimeout(jogHudTimerRef.current);
-        jogHudTimerRef.current = null;
-      }
+      window.removeEventListener('keydown', onArrowJogKeyDown, true);
     };
   }, [
     showMachineLibrary,
@@ -621,8 +632,6 @@ export const App: React.FC = () => {
     showSystemParamsModal,
     editingToolIndex,
     pendingAuthAction,
-    activeProfile,
-    state,
   ]);
 
   const syncProfilePayload = (res?: { profiles?: MachineProfile[]; activeProfile?: MachineProfile; plan?: CutPlan; document?: VectorDocument; state?: ControllerState; jobOptions?: JobExecutionOptions }) => {

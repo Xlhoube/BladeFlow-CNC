@@ -85,6 +85,8 @@ public sealed class MainForm : Form
                     CoreWebView2HostResourceAccessKind.Allow);
                 _webView.CoreWebView2.Navigate("https://bladeflow.local/index.html");
             }
+
+            _webView.Focus();
         }
         catch (Exception ex)
         {

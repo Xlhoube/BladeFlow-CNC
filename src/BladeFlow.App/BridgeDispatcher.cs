@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.17";
+    public const string AppVersion = "0.7.18";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -85,10 +85,30 @@ public sealed class BridgeDispatcher : IDisposable
 
         _controller = new SimulatedMotionController();
         _controller.StateChanged += OnControllerStateChanged;
-        _controller.UpdateSafetyOptions(_hardwareSafety);
         _ = _controller.ConnectAsync(_activeProfile);
+        ApplySafetyOptionsToActiveController();
         _ = ConnectDefaultCameraAsync();
-        AppendLog($"Aplicação iniciada v{AppVersion} com perfil '{_activeProfile.Name}' ({(_hardwareSafety.MonitorOnly ? "Só Leitura" : "Pronta para Produção")}).");
+        AppendLog($"Aplicação iniciada v{AppVersion} com perfil '{_activeProfile.Name}' (Simulação activa; GTS em {(_hardwareSafety.MonitorOnly ? "Só Leitura" : "Produção")}).");
+    }
+
+    private void ApplySafetyOptionsToActiveController()
+    {
+        if (_controller.Mode == ControllerMode.GtsHardware)
+        {
+            _controller.UpdateSafetyOptions(_hardwareSafety);
+            return;
+        }
+
+        _controller.UpdateSafetyOptions(new HardwareSafetyOptions
+        {
+            MonitorOnly = false,
+            SpeedLimitPercent = 100,
+            EStopActiveLow = _hardwareSafety.EStopActiveLow,
+            CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
+            OutputsActiveLow = _hardwareSafety.OutputsActiveLow,
+            CardNumber = _hardwareSafety.CardNumber
+        }.Normalize());
+        _controller.SetServoEnabled(true);
     }
 
     private static string BuildStableFolderId(string folderPath)
@@ -548,7 +568,7 @@ public sealed class BridgeDispatcher : IDisposable
             CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
             OutputsActiveLow = _hardwareSafety.OutputsActiveLow
         }.Normalize();
-        _controller.UpdateSafetyOptions(_hardwareSafety);
+        ApplySafetyOptionsToActiveController();
         SaveSettings();
         AppendLog($"Perfil '{_activeProfile.Name}' marcado como {(ready ? "Pronto para Produção" : "Em Validação (Só Leitura)")}.");
         return new
@@ -707,7 +727,7 @@ public sealed class BridgeDispatcher : IDisposable
             CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
             OutputsActiveLow = _hardwareSafety.OutputsActiveLow
         }.Normalize();
-        _controller.UpdateSafetyOptions(_hardwareSafety);
+        ApplySafetyOptionsToActiveController();
 
         SaveSettings();
         await _controller.ConnectAsync(_activeProfile);
@@ -1174,6 +1194,7 @@ public sealed class BridgeDispatcher : IDisposable
             var sim = new SimulatedMotionController();
             await sim.ConnectAsync(_activeProfile);
             await SwapControllerAsync(sim);
+            ApplySafetyOptionsToActiveController();
             AppendLog("Controlador alterado para Simulação.");
             return _controller.GetState();
         }
@@ -1210,7 +1231,7 @@ public sealed class BridgeDispatcher : IDisposable
         _settings.PreferredSpeedLimitPercent = next.SpeedLimitPercent;
         SaveSettings();
         AppendLog($"Segurança actualizada: Só Leitura={next.MonitorOnly}, Vel={next.SpeedLimitPercent}%, EStopLow={next.EStopActiveLow}, SaídasLow={next.OutputsActiveLow}.");
-        _controller.UpdateSafetyOptions(next);
+        ApplySafetyOptionsToActiveController();
         return _controller.GetState();
     }
 
