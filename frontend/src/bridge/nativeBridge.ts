@@ -810,7 +810,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.13',
+          appVersion: '0.7.14',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,

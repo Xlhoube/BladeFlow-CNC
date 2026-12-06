@@ -35,7 +35,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.13');
+  const [appVersion, setAppVersion] = useState<string>('0.7.14');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -177,14 +177,6 @@ export const App: React.FC = () => {
       void refreshCommissioning();
     }
   }, [showCommissioning, activeProfile?.id, state?.mode, alignment]);
-
-  if (!activeProfile || !state) {
-    return (
-      <div className="h-screen w-screen bg-[#0b0f17] text-slate-300 flex items-center justify-center text-sm">
-        A carregar estúdio BladeFlow CNC...
-      </div>
-    );
-  }
 
   const handleSelectProfile = async (id: string) => {
     const res = await bridge.invoke<
@@ -391,9 +383,9 @@ export const App: React.FC = () => {
     try {
       const ok = await bridge.invoke<boolean>('motion.home', { axes });
       if (!ok) {
-        if (state.monitorOnly) {
+        if (state?.monitorOnly) {
           alert('Modo Só Leitura activo — desactive em Controlo Manual para movimentar os eixos.');
-        } else if (state.mode === 'GtsHardware' && !state.servoEnabled) {
+        } else if (state?.mode === 'GtsHardware' && !state?.servoEnabled) {
           alert('Active os servos antes de executar o reset dos eixos.');
         }
       }
@@ -865,6 +857,14 @@ export const App: React.FC = () => {
     if (updateInfo) setUpdateInfo({ ...updateInfo, skippedByUser: true });
     setShowUpdateModal(false);
   };
+
+  if (!activeProfile || !state) {
+    return (
+      <div className="h-screen w-screen bg-[#0b0f17] text-slate-300 flex items-center justify-center text-sm">
+        A carregar estúdio BladeFlow CNC...
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0f17] text-slate-100 overflow-hidden">

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.7.13',
+    [string]$Version = '0.7.14',
     [switch]$KeepOldReleases
 )
 
@@ -24,6 +24,7 @@ if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
 Pop-Location
 
 $distDest = Join-Path $root 'frontend\dist'
+if (Test-Path $distDest) { Remove-Item $distDest -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $distDest | Out-Null
 Copy-Item -Path (Join-Path $stage 'dist\*') -Destination $distDest -Recurse -Force
 
