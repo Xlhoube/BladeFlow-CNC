@@ -1,41 +1,158 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  Camera,
   CheckCircle2,
-  XCircle,
-  Clock,
-  RefreshCw,
-  FileDown,
-  RotateCcw,
-  X,
-  ShieldAlert,
   ClipboardCheck,
+  FileDown,
+  Lock,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Ruler,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  Unlock,
+  Wind,
+  X,
+  XCircle,
 } from 'lucide-react';
 import type {
+  AlignmentResultDto,
   CommissioningSnapshotDto,
+  CommissioningStepDto,
+  CommissioningStepRunResultDto,
   CommissioningStepStatus,
+  ControllerState,
   DiagnosticExportResultDto,
+  MachineProfile,
 } from '../types/cnc';
+import { resolveProfileVacuumGrid } from '../constants/vacuum';
 
 interface CommissioningModalProps {
   snapshot: CommissioningSnapshotDto;
+  profile: MachineProfile;
+  state: ControllerState;
+  alignment: AlignmentResultDto | null;
+  productionReady: boolean;
   exportResult: DiagnosticExportResultDto | null;
-  onSetStep: (stepId: string, status: CommissioningStepStatus, note: string) => void;
-  onReset: () => void;
-  onRefresh: () => void;
-  onExportDiagnostics: () => void;
+  onSetStep: (stepId: string, status: CommissioningStepStatus, note: string) => void | Promise<void>;
+  onRunStep: (stepId: string, opts?: Record<string, unknown>) => Promise<CommissioningStepRunResultDto | null>;
+  onUpdateSafetyOptions: (opts: {
+    monitorOnly?: boolean;
+    speedLimitPercent?: number;
+    eStopActiveLow?: boolean;
+    collisionActiveLow?: boolean;
+    outputsActiveLow?: boolean;
+  }) => Promise<void>;
+  onSetServo: (enabled: boolean) => Promise<void>;
+  onJog: (axis: string, deltaMm: number, speedMmPerSec?: number) => Promise<void>;
+  onStopMotion: () => Promise<void>;
+  onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<void>;
+  onMeasureHeight: () => Promise<void>;
+  onToggleVacuumMaster: (enabled: boolean) => Promise<void>;
+  onToggleVacuumZone: (zoneIndex: number, enabled: boolean) => Promise<void>;
+  onToggleBlowback: (enabled: boolean) => Promise<void>;
+  onToggleLaser: (enabled: boolean) => Promise<void>;
+  onSetProductionReady: (ready: boolean) => Promise<void>;
+  onReset: () => void | Promise<void>;
+  onRefresh: () => void | Promise<void>;
+  onExportDiagnostics: () => void | Promise<void>;
   onClose: () => void;
 }
 
+const BitStrip: React.FC<{ title: string; mask: number; count?: number; color: 'cyan' | 'emerald' }> = ({
+  title,
+  mask,
+  count = 16,
+  color,
+}) => (
+  <div className="bg-[#0b0f17] border border-[#263248] rounded-md p-2.5 space-y-1.5">
+    <div className="flex items-center justify-between text-[11px]">
+      <span className="font-semibold text-slate-300">{title}</span>
+      <span className="font-mono text-slate-400">0x{mask.toString(16).toUpperCase().padStart(4, '0')}</span>
+    </div>
+    <div className="grid grid-cols-8 gap-1">
+      {Array.from({ length: count }, (_, idx) => {
+        const active = (mask & (1 << idx)) !== 0;
+        return (
+          <div
+            key={idx}
+            className={`text-center py-0.5 rounded text-[10px] font-mono border ${
+              active
+                ? color === 'cyan'
+                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-bold'
+                  : 'bg-emerald-500/25 border-emerald-400 text-emerald-200 font-bold'
+                : 'bg-[#111827] border-[#1f293d] text-slate-500'
+            }`}
+          >
+            {idx + 1}
+          </div>
+        );
+      })}
+    </div>
+  </div>
+);
+
 export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   snapshot,
+  profile,
+  state,
+  alignment,
+  productionReady,
   exportResult,
   onSetStep,
+  onRunStep,
+  onUpdateSafetyOptions,
+  onSetServo,
+  onJog,
+  onStopMotion,
+  onHomeAxes,
+  onMeasureHeight,
+  onToggleVacuumMaster,
+  onToggleVacuumZone,
+  onToggleBlowback,
+  onToggleLaser,
+  onSetProductionReady,
   onReset,
   onRefresh,
   onExportDiagnostics,
   onClose,
 }) => {
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [activeStepIdx, setActiveStepIdx] = useState<number>(() => {
+    const firstOpen = snapshot.steps.findIndex((s) => s.status !== 'Passed');
+    return firstOpen >= 0 ? firstOpen : 0;
+  });
+  const [runningStepId, setRunningStepId] = useState<string | null>(null);
+  const [runResults, setRunResults] = useState<Record<string, CommissioningStepRunResultDto>>({});
+  const [stepError, setStepError] = useState<string | null>(null);
+
+  // Step 3 live cycle tracking
+  const [eStopSeenActive, setEStopSeenActive] = useState(false);
+  const [eStopReleased, setEStopReleased] = useState(false);
+  const [collisionSeenActive, setCollisionSeenActive] = useState(false);
+  const [collisionReleased, setCollisionReleased] = useState(false);
+  const [noCollisionBar, setNoCollisionBar] = useState(false);
+  const [collisionActiveLowInput, setCollisionActiveLowInput] = useState(true);
+
+  // Step 4 output test tracking
+  const [testedOutputs, setTestedOutputs] = useState<string[]>([]);
+
+  // Step 5 jog tracking
+  const [jogStepMm, setJogStepMm] = useState<1 | 5 | 10>(5);
+  const [movedAxes, setMovedAxes] = useState<{ X: boolean; Y: boolean; Z: boolean }>({
+    X: false,
+    Y: false,
+    Z: false,
+  });
+
+  // Step 6 AKI tested flag
+  const [akiTested, setAkiTested] = useState(false);
+  const [busyProdReady, setBusyProdReady] = useState(false);
+
+  const prevStepStatusRef = useRef<Record<string, CommissioningStepStatus>>({});
 
   useEffect(() => {
     const next: Record<string, string> = {};
@@ -45,24 +162,112 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
     setNotes(next);
   }, [snapshot]);
 
+  // Auto-advance to the next step only when the active step transitions to 'Passed'
+  useEffect(() => {
+    const curStep = snapshot.steps[activeStepIdx];
+    const prevMap = prevStepStatusRef.current;
+    if (curStep) {
+      const prevStatus = prevMap[curStep.id];
+      if (prevStatus && prevStatus !== 'Passed' && curStep.status === 'Passed') {
+        if (activeStepIdx + 1 < snapshot.steps.length) {
+          setActiveStepIdx(activeStepIdx + 1);
+          setStepError(null);
+        }
+      }
+    }
+    const nextMap: Record<string, CommissioningStepStatus> = {};
+    snapshot.steps.forEach((s) => {
+      nextMap[s.id] = s.status;
+    });
+    prevStepStatusRef.current = nextMap;
+  }, [snapshot.steps, activeStepIdx]);
+
+  // Track live E-Stop & Collision press -> release transitions when on Step 3
+  useEffect(() => {
+    if (state.io.eStopActive) {
+      setEStopSeenActive(true);
+    } else if (eStopSeenActive) {
+      setEStopReleased(true);
+    }
+    if (state.io.collisionTriggered) {
+      setCollisionSeenActive(true);
+    } else if (collisionSeenActive) {
+      setCollisionReleased(true);
+    }
+  }, [state.io.eStopActive, state.io.collisionTriggered, eStopSeenActive, collisionSeenActive]);
+
+  const vacGrid = useMemo(() => resolveProfileVacuumGrid(profile), [profile]);
+  const totalZones = vacGrid.cols * vacGrid.rows;
   const pct =
     snapshot.totalCount > 0
       ? Math.round((snapshot.completedCount / snapshot.totalCount) * 100)
       : 0;
 
+  const currentStep: CommissioningStepDto | undefined = snapshot.steps[activeStepIdx] ?? snapshot.steps[0];
+  const isStepUnlocked = (idx: number) =>
+    idx === 0 || snapshot.steps[idx - 1]?.status === 'Passed' || snapshot.steps[idx]?.status === 'Passed';
+
+  const currentUnlocked = currentStep ? isStepUnlocked(activeStepIdx) : false;
+  const currentLockedPassed = currentStep?.status === 'Passed';
+  const currentRunResult = currentStep ? runResults[currentStep.id] : undefined;
+
+  const execRunStep = async (stepId: string, opts?: Record<string, unknown>) => {
+    setRunningStepId(stepId);
+    setStepError(null);
+    try {
+      const res = await onRunStep(stepId, opts);
+      if (res) {
+        setRunResults((prev) => ({ ...prev, [stepId]: res }));
+      }
+      return res;
+    } catch (err) {
+      setStepError(err instanceof Error ? err.message : 'Falha ao executar validação do passo.');
+      return null;
+    } finally {
+      setRunningStepId(null);
+    }
+  };
+
+  const handleMarkStep = async (stepId: string, status: CommissioningStepStatus, noteOverride?: string) => {
+    setStepError(null);
+    const note = noteOverride ?? notes[stepId] ?? '';
+    await onSetStep(stepId, status, note);
+  };
+
+  const handleResetAll = async () => {
+    setStepError(null);
+    setRunResults({});
+    setEStopSeenActive(false);
+    setEStopReleased(false);
+    setCollisionSeenActive(false);
+    setCollisionReleased(false);
+    setTestedOutputs([]);
+    setMovedAxes({ X: false, Y: false, Z: false });
+    setAkiTested(false);
+    setActiveStepIdx(0);
+    await onReset();
+  };
+
+  const markOutputTested = (tag: string) => {
+    setTestedOutputs((prev) => (prev.includes(tag) ? prev : [...prev, tag]));
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl max-h-[90vh] bg-[#111827] border border-[#2d3b55] rounded-xl shadow-2xl flex flex-col overflow-hidden">
+    <div
+      data-testid="commissioning-wizard"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-5xl h-[90vh] bg-[#111827] border border-[#2d3b55] rounded-xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 bg-[#0e1420] border-b border-[#263248] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+        <div className="px-5 py-3.5 bg-[#0e1420] border-b border-[#263248] flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
               <ClipboardCheck size={19} />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-slate-100">
-                  Assistente de Validação Física — {snapshot.profileName}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-bold text-slate-100 truncate">
+                  Assistente Guiado de Validação Física — {snapshot.profileName}
                 </h2>
                 <span
                   className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
@@ -71,165 +276,956 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                       : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
                   }`}
                 >
-                  {snapshot.readyForProduction ? 'Pronto para Produção' : 'Em Validação'}
+                  {snapshot.readyForProduction ? 'Validação Concluída (8/8)' : 'Em Validação Guiada'}
                 </span>
               </div>
               <div className="text-xs text-slate-400 mt-0.5">
-                {snapshot.completedCount}/{snapshot.totalCount} passos validados ({pct}%) · Protocole cada etapa por ordem antes do primeiro corte real
+                {snapshot.completedCount}/{snapshot.totalCount} passos validados e bloqueados ({pct}%) · Siga cada etapa pela ordem exacta
               </div>
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1e293b] transition"
-            title="Fechar"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void onRefresh()}
+              className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
+              title="Actualizar leituras da placa e sensores"
+            >
+              <RefreshCw size={13} className="text-cyan-400" />
+              <span className="hidden sm:inline">Actualizar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onExportDiagnostics()}
+              className="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
+            >
+              <FileDown size={13} />
+              <span className="hidden sm:inline">Exportar (.md)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleResetAll()}
+              className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-red-950/60 border border-[#2d3b55] hover:border-red-500/40 text-slate-300 hover:text-red-200 text-xs font-medium px-2.5 py-1.5 rounded-md transition"
+              title="Repor todo o assistente para o Passo 1"
+            >
+              <RotateCcw size={13} />
+              <span className="hidden sm:inline">Repor</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1e293b] transition"
+              title="Fechar"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
-        {/* Progress + Actions Bar */}
-        <div className="px-5 py-3 bg-[#141d2e] border-b border-[#263248] space-y-2.5">
-          <div className="w-full h-2 bg-[#0b0f17] rounded-full overflow-hidden border border-[#263248]">
+        {/* Overall Progress + Live Telemetry Strip */}
+        <div className="px-5 py-2.5 bg-[#141d2e] border-b border-[#263248] space-y-2">
+          <div className="w-full h-1.5 bg-[#0b0f17] rounded-full overflow-hidden border border-[#263248]">
             <div
               className="h-full bg-emerald-500 transition-all duration-200"
               style={{ width: `${pct}%` }}
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={onRefresh}
-                className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs font-medium px-3 py-1.5 rounded-md transition"
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded border ${
+                  state.mode === 'GtsHardware'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-800 border-slate-600 text-slate-300'
+                }`}
               >
-                <RefreshCw size={13} className="text-cyan-400" />
-                <span>Actualizar Estado</span>
-              </button>
-              <button
-                onClick={onExportDiagnostics}
-                className="flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-3 py-1.5 rounded-md transition"
+                Modo: {state.mode === 'GtsHardware' ? 'GTS Real' : 'Simulação'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded border ${
+                  state.monitorOnly
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                }`}
               >
-                <FileDown size={13} />
-                <span>Exportar Diagnóstico (.md)</span>
-              </button>
+                {state.monitorOnly ? 'Só Leitura ON' : `Controlo Activo (${state.speedLimitPercent}%)`}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded border ${
+                  state.servoEnabled
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-800 border-slate-600 text-slate-400'
+                }`}
+              >
+                Servos: {state.servoEnabled ? 'ON' : 'OFF'}
+              </span>
+              {state.io.eStopActive && (
+                <span className="px-2 py-0.5 rounded border bg-red-500/20 border-red-400 text-red-200 font-bold">
+                  E-STOP ACTIVO
+                </span>
+              )}
+              {state.io.collisionTriggered && (
+                <span className="px-2 py-0.5 rounded border bg-red-500/20 border-red-400 text-red-200 font-bold">
+                  ANTICOLISÃO ACTIVA
+                </span>
+              )}
             </div>
-
-            <button
-              onClick={onReset}
-              className="flex items-center gap-1.5 bg-[#1a2234] hover:bg-red-950/60 border border-[#2d3b55] hover:border-red-500/40 text-slate-300 hover:text-red-200 text-xs font-medium px-3 py-1.5 rounded-md transition"
-            >
-              <RotateCcw size={13} />
-              <span>Repor Checklist</span>
-            </button>
+            <div className="text-cyan-300">
+              X {state.x.toFixed(1)} · Y {state.y.toFixed(1)} · Z {state.z.toFixed(1)} · A {state.angleDeg.toFixed(0)}°
+            </div>
           </div>
 
           {exportResult && (
             <div
-              className={`text-xs px-3 py-2 rounded border ${
+              className={`text-xs px-3 py-1.5 rounded border ${
                 exportResult.saved
                   ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
                   : 'bg-slate-800 border-slate-600 text-slate-300'
               }`}
             >
-              <div className="font-semibold">{exportResult.summary}</div>
+              <span className="font-semibold">{exportResult.summary}</span>
               {exportResult.path && (
-                <div className="text-[11px] font-mono text-emerald-200/90 mt-0.5 truncate">
-                  {exportResult.path}
-                </div>
+                <span className="ml-2 font-mono text-[11px] text-emerald-200/90">{exportResult.path}</span>
               )}
             </div>
           )}
         </div>
 
-        {/* Steps List */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-3">
-          {snapshot.steps.map((step) => {
-            const noteVal = notes[step.id] ?? '';
-            const statusBadge =
-              step.status === 'Passed'
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                : step.status === 'Failed'
-                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
-                  : 'bg-slate-800 text-slate-300 border-slate-600';
+        {/* Main Body: Step Rail + Active Step Panel */}
+        <div className="flex-1 flex flex-col md:flex-row min-h-0">
+          {/* Left Sequential Rail */}
+          <div className="md:w-72 border-b md:border-b-0 md:border-r border-[#263248] bg-[#0e1420] p-3 overflow-y-auto space-y-1.5 shrink-0">
+            {snapshot.steps.map((step, idx) => {
+              const unlocked = isStepUnlocked(idx);
+              const isSelected = idx === activeStepIdx;
+              const isPassed = step.status === 'Passed';
+              const isFailed = step.status === 'Failed';
 
-            return (
-              <div
-                key={step.id}
-                className="bg-[#1a2234] border border-[#263248] rounded-lg p-3.5 space-y-2.5"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-[#0b0f17] text-cyan-400 border border-[#263248]">
-                        Passo {step.order}
-                      </span>
-                      <h3 className="text-xs font-bold text-slate-100">{step.title}</h3>
-                      <span
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
-                          step.autoCheckPassed
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                            : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                        }`}
-                      >
-                        {step.autoCheckPassed ? 'Auto-check OK' : 'A aguardar verificação'}
-                      </span>
+              return (
+                <button
+                  key={step.id}
+                  type="button"
+                  data-testid={`wizard-nav-${step.id}`}
+                  onClick={() => {
+                    setActiveStepIdx(idx);
+                    setStepError(null);
+                  }}
+                  className={`w-full text-left px-3 py-2 rounded-lg border transition flex items-center justify-between gap-2 ${
+                    isSelected
+                      ? 'bg-[#1e2a40] border-cyan-400 text-slate-100 shadow-md'
+                      : isPassed
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100 hover:brightness-110'
+                        : isFailed
+                          ? 'bg-red-500/10 border-red-500/40 text-red-100'
+                          : unlocked
+                            ? 'bg-[#161f30] border-[#2d3b55] text-slate-200 hover:border-cyan-500/50'
+                            : 'bg-[#111827]/60 border-[#1f293d] text-slate-500 opacity-75'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                      <span className="font-mono">Passo {step.order}</span>
+                      {isPassed && <span className="text-[10px] text-emerald-300">· Bloqueado</span>}
+                      {!unlocked && <span className="text-[10px] text-slate-500">· Trancado</span>}
                     </div>
-                    <p className="text-xs text-slate-300">{step.description}</p>
+                    <div className="text-xs truncate">{step.title}</div>
                   </div>
-
-                  <span className={`text-[11px] font-semibold px-2 py-1 rounded border shrink-0 ${statusBadge}`}>
-                    {step.status === 'Passed'
-                      ? 'Validado OK'
-                      : step.status === 'Failed'
-                        ? 'Falhou'
-                        : 'Pendente'}
+                  <span className="shrink-0">
+                    {isPassed ? (
+                      <Lock size={14} className="text-emerald-400" />
+                    ) : isFailed ? (
+                      <XCircle size={14} className="text-red-400" />
+                    ) : unlocked ? (
+                      <Activity size={14} className="text-cyan-400" />
+                    ) : (
+                      <Lock size={14} className="text-slate-600" />
+                    )}
                   </span>
-                </div>
+                </button>
+              );
+            })}
+          </div>
 
-                <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/25 rounded px-2.5 py-1.5 text-[11px] text-amber-200">
-                  <ShieldAlert size={13} className="shrink-0 text-amber-400" />
-                  <span>{step.safetyNote}</span>
+          {/* Right Guided Active Step Panel */}
+          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            {snapshot.readyForProduction && (
+              <div
+                data-testid="wizard-complete-banner"
+                className="bg-emerald-500/15 border border-emerald-400/60 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3">
+                  <ShieldCheck size={24} className="text-emerald-400 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold text-emerald-200">
+                      Validação Física Completa (8/8 passos bloqueados)
+                    </div>
+                    <div className="text-xs text-emerald-100/80">
+                      A máquina passou por todas as verificações de segurança e movimento.
+                    </div>
+                  </div>
                 </div>
-
-                <div className="text-[11px] text-slate-400">
-                  Telemetria: <span className="text-slate-200">{step.autoCheckDetail}</span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={noteVal}
-                    placeholder="Nota técnica / observação do operador..."
-                    onChange={(e) => setNotes({ ...notes, [step.id]: e.target.value })}
-                    className="flex-1 min-w-[220px] bg-[#0b0f17] border border-[#2d3b55] rounded px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500"
-                  />
+                <div className="flex items-center gap-2">
+                  {!productionReady && (
+                    <button
+                      type="button"
+                      disabled={busyProdReady}
+                      onClick={async () => {
+                        setBusyProdReady(true);
+                        try {
+                          await onSetProductionReady(true);
+                        } finally {
+                          setBusyProdReady(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                    >
+                      {busyProdReady ? 'A guardar...' : 'Marcar Pronta para Produção'}
+                    </button>
+                  )}
                   <button
-                    onClick={() => onSetStep(step.id, 'Passed', noteVal)}
-                    className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded transition"
+                    type="button"
+                    onClick={() => void onExportDiagnostics()}
+                    className="px-3 py-1.5 rounded-md bg-[#0e1420] hover:bg-[#1a2234] border border-emerald-500/40 text-emerald-200 text-xs font-semibold transition"
                   >
-                    <CheckCircle2 size={13} />
-                    <span>Validar OK</span>
-                  </button>
-                  <button
-                    onClick={() => onSetStep(step.id, 'Failed', noteVal)}
-                    className="flex items-center gap-1 bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded transition"
-                  >
-                    <XCircle size={13} />
-                    <span>Falhou</span>
-                  </button>
-                  <button
-                    onClick={() => onSetStep(step.id, 'Pending', noteVal)}
-                    className="flex items-center gap-1 bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] text-slate-300 text-xs px-2.5 py-1.5 rounded transition"
-                  >
-                    <Clock size={13} />
-                    <span>Pendente</span>
+                    Exportar Relatório (.md)
                   </button>
                 </div>
               </div>
-            );
-          })}
+            )}
+
+            {currentStep && (
+              <div
+                data-testid={`wizard-step-${currentStep.id}`}
+                className="bg-[#1a2234] border border-[#2d3b55] rounded-xl p-5 space-y-4"
+              >
+                {/* Step Title & Lock Badge */}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-[#0b0f17] text-cyan-400 border border-[#2d3b55]">
+                        Passo {currentStep.order} de {snapshot.totalCount}
+                      </span>
+                      <h3 className="text-base font-bold text-slate-100">{currentStep.title}</h3>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">{currentStep.description}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {currentLockedPassed ? (
+                      <span
+                        data-testid={`wizard-status-${currentStep.id}`}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-500/20 border border-emerald-400/60 text-emerald-200"
+                      >
+                        <Lock size={13} />
+                        <span>Validado &amp; Bloqueado</span>
+                      </span>
+                    ) : currentStep.status === 'Failed' ? (
+                      <span
+                        data-testid={`wizard-status-${currentStep.id}`}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold bg-red-500/20 border border-red-400/60 text-red-200"
+                      >
+                        <XCircle size={13} />
+                        <span>Falhou</span>
+                      </span>
+                    ) : !currentUnlocked ? (
+                      <span
+                        data-testid={`wizard-status-${currentStep.id}`}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800 border border-slate-600 text-slate-400"
+                      >
+                        <Lock size={13} />
+                        <span>Trancado (conclua o Passo {currentStep.order - 1})</span>
+                      </span>
+                    ) : (
+                      <span
+                        data-testid={`wizard-status-${currentStep.id}`}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-cyan-500/15 border border-cyan-500/40 text-cyan-300"
+                      >
+                        <Activity size={13} />
+                        <span>A aguardar validação</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Safety Notice */}
+                <div className="flex items-center gap-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 text-xs text-amber-200">
+                  <ShieldAlert size={15} className="shrink-0 text-amber-400" />
+                  <span>{currentStep.safetyNote}</span>
+                </div>
+
+                {/* Locked-Step Banner OR Blocked-Step Banner */}
+                {!currentUnlocked ? (
+                  <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 text-xs text-slate-400 flex items-center justify-between gap-3">
+                    <span>
+                      Para garantir a sequência de segurança, valida primeiro o <strong className="text-slate-200">Passo {currentStep.order - 1}</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStepIdx(Math.max(0, activeStepIdx - 1))}
+                      className="px-3 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-semibold shrink-0"
+                    >
+                      Ir para o Passo {currentStep.order - 1}
+                    </button>
+                  </div>
+                ) : currentLockedPassed ? (
+                  <div className="bg-emerald-500/10 border border-emerald-500/40 rounded-lg p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                        <CheckCircle2 size={15} />
+                        <span>Passo validado com sucesso e bloqueado contra alterações acidentais.</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkStep(currentStep.id, 'Pending', notes[currentStep.id] ?? '')}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#0e1420] hover:bg-[#1f293d] border border-[#2d3b55] text-[11px] text-slate-300"
+                      >
+                        <Unlock size={12} />
+                        <span>Desbloquear para Repetir</span>
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-emerald-100/90 font-mono">
+                      Registo: {currentStep.operatorNote || currentStep.autoCheckDetail}
+                    </div>
+                    {activeStepIdx + 1 < snapshot.steps.length && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setActiveStepIdx(activeStepIdx + 1)}
+                          className="px-3 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold"
+                        >
+                          Avançar para o Passo {currentStep.order + 1} →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Feedback of last active run */}
+                    {(stepError || currentRunResult) && (
+                      <div
+                        data-testid={`wizard-result-${currentStep.id}`}
+                        className={`rounded-lg p-3 border text-xs space-y-1.5 ${
+                          stepError || currentRunResult?.status === 'Failed'
+                            ? 'bg-red-500/10 border-red-500/40 text-red-200'
+                            : 'bg-cyan-500/10 border-cyan-500/40 text-cyan-100'
+                        }`}
+                      >
+                        <div className="font-bold">
+                          {stepError ?? currentRunResult?.message}
+                        </div>
+                        {currentRunResult?.checks && currentRunResult.checks.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] font-mono">
+                            {currentRunResult.checks.map((chk, ci) => (
+                              <li key={ci}>{chk}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Step-specific interactive controls */}
+                    {currentStep.id === 'env_dlls' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="text-xs text-slate-300">
+                          O assistente vai verificar se o programa corre em 64-bit e procurar <code className="text-cyan-300">gts.dll</code> e <code className="text-cyan-300">MvCameraControl.dll</code>.
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Estado actual: <span className="text-slate-200">{currentStep.autoCheckDetail}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="wizard-run-env_dlls"
+                            disabled={runningStepId === 'env_dlls'}
+                            onClick={() => void execRunStep('env_dlls')}
+                            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <Play size={14} />
+                            <span>
+                              {runningStepId === 'env_dlls'
+                                ? 'A verificar bibliotecas...'
+                                : currentStep.status === 'Failed'
+                                  ? 'Tentar Novamente — Procurar Bibliotecas'
+                                  : 'Validar Passo 1 — Procurar Bibliotecas'}
+                            </span>
+                          </button>
+
+                          {currentRunResult?.gtsAvailable && !currentRunResult?.mvAvailable && (
+                            <button
+                              type="button"
+                              data-testid="wizard-skip-cam-env_dlls"
+                              disabled={runningStepId === 'env_dlls'}
+                              onClick={() => void execRunStep('env_dlls', { allowWithoutCamera: true })}
+                              className="px-3 py-2 rounded-lg bg-amber-600/80 hover:bg-amber-500 text-white text-xs font-semibold transition"
+                            >
+                              Avançar sem Câmara CCD (Só GTS)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'gts_readonly' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="text-xs text-slate-300">
+                          Este passo força <strong className="text-amber-300">Só Leitura ON</strong>, desliga os servos, liga à placa real Googoltech GTS e lê as posições e entradas digitais.
+                        </div>
+                        <BitStrip title="Entradas Digitais (DI 1..16)" mask={state.io.rawDiMask} color="cyan" />
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono bg-[#0b0f17] border border-[#263248] rounded p-2 text-slate-300">
+                          <span>Lim+: 0x{state.io.limitPosMask.toString(16).toUpperCase().padStart(2, '0')}</span>
+                          <span>Lim-: 0x{state.io.limitNegMask.toString(16).toUpperCase().padStart(2, '0')}</span>
+                          <span>Home: 0x{state.io.homeMask.toString(16).toUpperCase().padStart(2, '0')}</span>
+                          <span>Alarme: 0x{state.io.alarmMask.toString(16).toUpperCase().padStart(2, '0')}</span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="wizard-run-gts_readonly"
+                          disabled={runningStepId === 'gts_readonly'}
+                          onClick={() => void execRunStep('gts_readonly')}
+                          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                        >
+                          <Play size={14} />
+                          <span>
+                            {runningStepId === 'gts_readonly'
+                              ? 'A ligar à placa GTS...'
+                              : 'Activar Modo Real (Só Leitura) e Verificar Sinais'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'safety_inputs' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="bg-[#161f30] border border-[#2d3b55] rounded-lg p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-100">1. Botão E-Stop Físico</span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                                  state.io.eStopActive
+                                    ? 'bg-red-500/20 text-red-300'
+                                    : eStopReleased
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {state.io.eStopActive
+                                  ? 'PREMIDO AGORA'
+                                  : eStopReleased
+                                    ? 'Ciclo OK ✓'
+                                    : 'Por testar'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 space-y-0.5">
+                              <div>• Premir botão físico: {eStopSeenActive ? 'Detectado ✓' : 'A aguardar...'}</div>
+                              <div>• Soltar / rearme: {eStopReleased ? 'Detectado ✓' : 'A aguardar...'}</div>
+                            </div>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-300 pt-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={state.eStopActiveLow}
+                                onChange={(e) => void onUpdateSafetyOptions({ eStopActiveLow: e.target.checked })}
+                                className="accent-cyan-400"
+                              />
+                              <span>E-Stop Active-Low (NC)</span>
+                            </label>
+                          </div>
+
+                          <div className="bg-[#161f30] border border-[#2d3b55] rounded-lg p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-100">2. Barra Anticolisão</span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                                  noCollisionBar
+                                    ? 'bg-slate-700 text-slate-200'
+                                    : state.io.collisionTriggered
+                                      ? 'bg-red-500/20 text-red-300'
+                                      : collisionReleased
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {noCollisionBar
+                                  ? 'Dispensado'
+                                  : state.io.collisionTriggered
+                                    ? 'ACCIONADA AGORA'
+                                    : collisionReleased
+                                      ? 'Ciclo OK ✓'
+                                      : 'Por testar'}
+                              </span>
+                            </div>
+                            {!noCollisionBar && (
+                              <div className="text-[11px] text-slate-400 space-y-0.5">
+                                <div>• Accionar barra: {collisionSeenActive ? 'Detectado ✓' : 'A aguardar...'}</div>
+                                <div>• Soltar barra: {collisionReleased ? 'Detectado ✓' : 'A aguardar...'}</div>
+                              </div>
+                            )}
+                            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={collisionActiveLowInput}
+                                onChange={(e) => {
+                                  const next = e.target.checked;
+                                  setCollisionActiveLowInput(next);
+                                  void onUpdateSafetyOptions({ collisionActiveLow: next });
+                                }}
+                                className="accent-cyan-400"
+                              />
+                              <span>Anticolisão Active-Low</span>
+                            </label>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={noCollisionBar}
+                                onChange={(e) => setNoCollisionBar(e.target.checked)}
+                                className="accent-cyan-400"
+                              />
+                              <span>Máquina sem barra anticolisão física</span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <BitStrip title="Monitor ao Vivo DI 1..16 (carrega no E-Stop para ver o bit mudar)" mask={state.io.rawDiMask} color="cyan" />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={state.io.eStopActive || state.io.collisionTriggered}
+                            onClick={() =>
+                              void handleMarkStep(
+                                'safety_inputs',
+                                'Passed',
+                                `E-Stop/Anticolisão validados (EStopNC=${state.eStopActiveLow}, EStopCiclo=${eStopReleased})`
+                              )
+                            }
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold transition"
+                          >
+                            <CheckCircle2 size={14} />
+                            <span>Confirmar E-Stop OK e Bloquear Passo 3</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkStep('safety_inputs', 'Failed', notes['safety_inputs'] || 'Falha no teste de E-Stop/Anticolisão')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                          >
+                            <XCircle size={14} />
+                            <span>Marcar Falha</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'io_outputs' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-slate-300">
+                            Testa manualmente as saídas digitais com os servos desligados:
+                          </span>
+                          <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={state.outputsActiveLow}
+                              onChange={(e) => void onUpdateSafetyOptions({ outputsActiveLow: e.target.checked })}
+                              className="accent-cyan-400"
+                            />
+                            <span>Saídas ACC2 Active-Low</span>
+                          </label>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              markOutputTested('Vácuo');
+                              await onToggleVacuumMaster(!state.io.vacuumMasterOn);
+                            }}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-semibold ${
+                              state.io.vacuumMasterOn
+                                ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200'
+                                : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
+                            }`}
+                          >
+                            <Wind size={13} />
+                            <span>Vácuo Principal: {state.io.vacuumMasterOn ? 'ON' : 'OFF'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              markOutputTested('Blowback');
+                              await onToggleBlowback(!state.io.blowbackOn);
+                            }}
+                            className={`px-3 py-1.5 rounded border text-xs font-semibold ${
+                              state.io.blowbackOn
+                                ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200'
+                                : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
+                            }`}
+                          >
+                            Sopro (Blowback): {state.io.blowbackOn ? 'ON' : 'OFF'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              markOutputTested('Laser');
+                              await onToggleLaser(!state.io.laserOn);
+                            }}
+                            className={`px-3 py-1.5 rounded border text-xs font-semibold ${
+                              state.io.laserOn
+                                ? 'bg-red-600/30 border-red-400 text-red-200'
+                                : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
+                            }`}
+                          >
+                            Laser: {state.io.laserOn ? 'ON' : 'OFF'}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {Array.from({ length: totalZones }, (_, zIdx) => {
+                            const on = Boolean(state.io.vacuumZonesOn[zIdx]);
+                            return (
+                              <button
+                                key={zIdx}
+                                type="button"
+                                onClick={async () => {
+                                  markOutputTested(`Z${zIdx + 1}`);
+                                  await onToggleVacuumZone(zIdx, !on);
+                                }}
+                                className={`px-2 py-1 rounded border text-[11px] font-mono ${
+                                  on
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                                    : 'bg-[#111827] border-[#263248] text-slate-400'
+                                }`}
+                              >
+                                Z{zIdx + 1}: {on ? 'ON' : 'OFF'}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <BitStrip title="Saídas Digitais (DO 1..16)" mask={state.io.rawDoMask} color="emerald" />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onToggleVacuumMaster(false);
+                              await onToggleBlowback(false);
+                              await onToggleLaser(false);
+                              await handleMarkStep(
+                                'io_outputs',
+                                'Passed',
+                                `Saídas validadas (ActiveLow=${state.outputsActiveLow}; testado: ${testedOutputs.join(', ') || 'DO'})`
+                              );
+                            }}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <CheckCircle2 size={14} />
+                            <span>Desligar Saídas e Bloquear Passo 4</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkStep('io_outputs', 'Failed', notes['io_outputs'] || 'Falha numa saída I/O')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                          >
+                            <XCircle size={14} />
+                            <span>Marcar Falha</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'servos_jog_10' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            data-testid="wizard-run-servos_jog_10"
+                            disabled={runningStepId === 'servos_jog_10'}
+                            onClick={() => void execRunStep('servos_jog_10')}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
+                          >
+                            <Play size={14} />
+                            <span>1. Activar Servos c/ Limite 10%</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onStopMotion();
+                              await onSetServo(false);
+                            }}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition"
+                          >
+                            <Square size={14} />
+                            <span>PARAR / DESLIGAR SERVOS</span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-slate-400">Passo de Jog:</span>
+                          {([1, 5, 10] as const).map((mm) => (
+                            <button
+                              key={mm}
+                              type="button"
+                              onClick={() => setJogStepMm(mm)}
+                              className={`px-2.5 py-1 rounded border font-mono ${
+                                jogStepMm === mm
+                                  ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200 font-bold'
+                                  : 'bg-[#161f30] border-[#2d3b55] text-slate-300'
+                              }`}
+                            >
+                              {mm} mm
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 max-w-md">
+                          {(['X', 'Y', 'Z'] as const).map((axis) => (
+                            <div key={axis} className="bg-[#161f30] border border-[#2d3b55] rounded p-2 space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px] font-bold">
+                                <span className="text-slate-200">Eixo {axis}</span>
+                                <span className={movedAxes[axis] ? 'text-emerald-400' : 'text-slate-500'}>
+                                  {movedAxes[axis] ? 'Movido ✓' : '—'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!state.servoEnabled || state.monitorOnly}
+                                  onClick={async () => {
+                                    await onJog(axis, -jogStepMm, 15);
+                                    setMovedAxes((prev) => ({ ...prev, [axis]: true }));
+                                  }}
+                                  className="py-1 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] text-xs font-mono text-slate-100"
+                                >
+                                  {axis}-
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!state.servoEnabled || state.monitorOnly}
+                                  onClick={async () => {
+                                    await onJog(axis, jogStepMm, 15);
+                                    setMovedAxes((prev) => ({ ...prev, [axis]: true }));
+                                  }}
+                                  className="py-1 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] text-xs font-mono text-slate-100"
+                                >
+                                  {axis}+
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleMarkStep(
+                                'servos_jog_10',
+                                'Passed',
+                                `Servos 10% e sentido X/Y/Z confirmados (X=${state.x.toFixed(1)}, Y=${state.y.toFixed(1)}, Z=${state.z.toFixed(1)})`
+                              )
+                            }
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <CheckCircle2 size={14} />
+                            <span>Confirmar Sentidos e Bloquear Passo 5</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkStep('servos_jog_10', 'Failed', notes['servos_jog_10'] || 'Sentido invertido ou erro nos servos')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                          >
+                            <XCircle size={14} />
+                            <span>Marcar Falha</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'homing_aki' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void onHomeAxes('ALL')}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
+                          >
+                            <Play size={14} />
+                            <span>1. Executar Homing Completo (Z → X/Y → A)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onMeasureHeight();
+                              setAkiTested(true);
+                            }}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-[#2d3b55] text-slate-100 text-xs font-semibold transition"
+                          >
+                            <Ruler size={14} className="text-amber-400" />
+                            <span>2. Testar Sensor AKI</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onStopMotion()}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold transition"
+                          >
+                            <Square size={13} />
+                            <span>Parar</span>
+                          </button>
+                        </div>
+
+                        <div className="text-xs font-mono text-slate-300 bg-[#0b0f17] border border-[#263248] rounded p-2.5">
+                          Homing concluído: <strong className={state.isHomed ? 'text-emerald-400' : 'text-amber-300'}>{state.isHomed ? 'SIM ✓' : 'NÃO'}</strong> · Z AKI: {state.calibratedToolZ.toFixed(2)} mm {akiTested ? '· AKI testado ✓' : ''}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleMarkStep(
+                                'homing_aki',
+                                'Passed',
+                                `Homing Z-primeiro e AKI validados (IsHomed=${state.isHomed}, AKI Z=${state.calibratedToolZ.toFixed(2)} mm)`
+                              )
+                            }
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <CheckCircle2 size={14} />
+                            <span>Validar Homing/AKI e Bloquear Passo 6</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkStep('homing_aki', 'Failed', notes['homing_aki'] || 'Falha no Homing ou AKI')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                          >
+                            <XCircle size={14} />
+                            <span>Marcar Falha</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'dry_run_air' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="wizard-run-dry_run_air"
+                            disabled={runningStepId === 'dry_run_air'}
+                            onClick={() => void execRunStep('dry_run_air')}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
+                          >
+                            <Play size={14} />
+                            <span>Executar Teste em Corte no Ar (+10 mm)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onStopMotion()}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold transition"
+                          >
+                            <Square size={13} />
+                            <span>Parar Teste</span>
+                          </button>
+                        </div>
+
+                        <div className="text-xs font-mono text-slate-300 bg-[#0b0f17] border border-[#263248] rounded p-2.5">
+                          Estado: {state.runState} · Progresso: {Math.round(state.jobProgress * 100)}% ({state.activeSegmentIndex}/{state.totalSegments}) · Corte no Ar: {state.dryRunActive ? 'ACTIVO' : 'Parado'}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleMarkStep(
+                                'dry_run_air',
+                                'Passed',
+                                `Corte no Ar validado (progresso=${Math.round(state.jobProgress * 100)}%)`
+                              )
+                            }
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <CheckCircle2 size={14} />
+                            <span>Validar Corte no Ar e Bloquear Passo 7</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkStep('dry_run_air', 'Failed', notes['dry_run_air'] || 'Falha no percurso em Corte no Ar')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                          >
+                            <XCircle size={14} />
+                            <span>Marcar Falha</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentStep.id === 'ccd_alignment' && (
+                      <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="text-xs text-slate-300">
+                          Este passo liga a câmara Hikvision MVS e executa a leitura/alinhamento das marcas (erro máximo admissível ≤ 0.50 mm).
+                        </div>
+                        {alignment && (
+                          <div className="text-xs font-mono bg-[#0b0f17] border border-[#263248] rounded p-2.5 text-slate-200">
+                            Alinhamento: {alignment.success ? 'OK' : 'Falhou'} · Marcas: {alignment.marksUsed} · Erro máx.: {alignment.maxResidualMm.toFixed(3)} mm
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="wizard-run-ccd_alignment"
+                            disabled={runningStepId === 'ccd_alignment'}
+                            onClick={() => void execRunStep('ccd_alignment')}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <Camera size={14} />
+                            <span>
+                              {runningStepId === 'ccd_alignment'
+                                ? 'A ler marcas CCD...'
+                                : 'Ligar Câmara & Executar Alinhamento CCD'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleMarkStep(
+                                'ccd_alignment',
+                                'Passed',
+                                'Concluído sem câmara CCD instalada nesta máquina.'
+                              )
+                            }
+                            className="px-3 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-[#2d3b55] text-slate-200 text-xs font-semibold transition"
+                          >
+                            Concluir sem Câmara CCD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkStep('ccd_alignment', 'Failed', notes['ccd_alignment'] || 'Falha no alinhamento CCD')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold transition"
+                          >
+                            <XCircle size={14} />
+                            <span>Marcar Falha</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Optional Operator Note Input */}
+                    <div className="pt-1">
+                      <input
+                        type="text"
+                        value={notes[currentStep.id] ?? ''}
+                        placeholder="Nota técnica / observação do operador (opcional)..."
+                        onChange={(e) => setNotes({ ...notes, [currentStep.id]: e.target.value })}
+                        className="w-full bg-[#0b0f17] border border-[#2d3b55] rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

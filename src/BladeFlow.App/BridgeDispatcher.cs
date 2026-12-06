@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.21";
+    public const string AppVersion = "0.7.22";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -430,6 +430,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "heightMap.exportIni" => await ExportHeightMapOnUiAsync(p),
                 "commissioning.get" => BuildCommissioningSnapshot(),
                 "commissioning.setStep" => UpdateCommissioningStep(p),
+                "commissioning.runStep" => await RunCommissioningStepAsync(p),
                 "commissioning.reset" => ResetCommissioning(),
                 "diagnostics.export" => await ExportDiagnosticsOnUiAsync(),
                 "update.check" => await CheckForUpdateAsync(GetBool(p, "manual")),
@@ -889,6 +890,229 @@ public sealed class BridgeDispatcher : IDisposable
         SaveSettings();
         AppendLog($"Validação [{_activeProfile.Id}] passo '{stepId}' -> {status}.");
         return BuildCommissioningSnapshot();
+    }
+
+    private async Task<object> RunCommissioningStepAsync(JsonElement p)
+    {
+        string stepId = GetStr(p, "stepId");
+        bool allowWithoutCamera = p.ValueKind == JsonValueKind.Object &&
+                                  p.TryGetProperty("allowWithoutCamera", out var awc) &&
+                                  awc.GetBoolean();
+        var rec = GetOrCreateCommissioningRecord(_activeProfile.Id);
+
+        if (string.Equals(stepId, "env_dlls", StringComparison.OrdinalIgnoreCase))
+        {
+            string? gtsPath = FindGtsDllForCurrentProfile();
+            string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
+            bool gtsOk = gtsPath != null;
+            bool mvOk = mvPath != null;
+
+            var outcome = CommissioningService.EvaluateStep1Dlls(
+                Environment.Is64BitProcess,
+                gtsOk,
+                gtsPath,
+                mvOk,
+                mvPath,
+                allowWithoutCamera);
+
+            CommissioningService.SetStepStatus(rec, "env_dlls", outcome.Status, outcome.OperatorNote);
+            SaveSettings();
+            AppendLog($"Assistente Passo 1 (env_dlls) -> {outcome.Status}: {outcome.Message}");
+
+            return new
+            {
+                stepId = "env_dlls",
+                passed = outcome.Passed,
+                status = outcome.Status,
+                message = outcome.Message,
+                checks = outcome.Checks,
+                snapshot = BuildCommissioningSnapshot(),
+                state = _controller.GetState(),
+                gtsAvailable = gtsOk,
+                mvAvailable = mvOk
+            };
+        }
+
+        if (string.Equals(stepId, "gts_readonly", StringComparison.OrdinalIgnoreCase))
+        {
+            _hardwareSafety = new HardwareSafetyOptions
+            {
+                MonitorOnly = true,
+                SpeedLimitPercent = Math.Min(_hardwareSafety.SpeedLimitPercent, 10),
+                EStopActiveLow = _hardwareSafety.EStopActiveLow,
+                CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
+                OutputsActiveLow = _hardwareSafety.OutputsActiveLow,
+                CardNumber = _hardwareSafety.CardNumber
+            }.Normalize();
+            ApplySafetyOptionsToActiveController();
+
+            bool connectOk = false;
+            string? connectErr = null;
+            try
+            {
+                await SwitchControllerModeAsync("GtsHardware");
+                _controller.SetServoEnabled(false);
+                connectOk = _controller.Mode == ControllerMode.GtsHardware;
+            }
+            catch (Exception ex)
+            {
+                connectOk = false;
+                connectErr = ex.Message;
+            }
+
+            var st = _controller.GetState();
+            var outcome = CommissioningService.EvaluateStep2GtsReadOnly(st, connectOk, connectErr);
+            CommissioningService.SetStepStatus(rec, "gts_readonly", outcome.Status, outcome.OperatorNote);
+            SaveSettings();
+            AppendLog($"Assistente Passo 2 (gts_readonly) -> {outcome.Status}: {outcome.Message}");
+
+            return new
+            {
+                stepId = "gts_readonly",
+                passed = outcome.Passed,
+                status = outcome.Status,
+                message = outcome.Message,
+                checks = outcome.Checks,
+                snapshot = BuildCommissioningSnapshot(),
+                state = st
+            };
+        }
+
+        if (string.Equals(stepId, "servos_jog_10", StringComparison.OrdinalIgnoreCase))
+        {
+            _hardwareSafety = new HardwareSafetyOptions
+            {
+                MonitorOnly = false,
+                SpeedLimitPercent = 10,
+                EStopActiveLow = _hardwareSafety.EStopActiveLow,
+                CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
+                OutputsActiveLow = _hardwareSafety.OutputsActiveLow,
+                CardNumber = _hardwareSafety.CardNumber
+            }.Normalize();
+            ApplySafetyOptionsToActiveController();
+            bool servoOk = _controller.SetServoEnabled(true);
+            var st = _controller.GetState();
+            var checks = new List<string>
+            {
+                st.MonitorOnly ? "Aviso: Só Leitura ainda activo." : "Só Leitura desactivado.",
+                $"Limite de velocidade definido para {st.SpeedLimitPercent}%.",
+                servoOk || st.ServoEnabled ? "Servos energizados — pronto para testar jog curto." : "Falha ao activar servos."
+            };
+            AppendLog("Assistente Passo 5: modo seguro 10% + servos activado.");
+
+            return new
+            {
+                stepId = "servos_jog_10",
+                passed = false,
+                status = CommissioningStepStatus.Pending,
+                message = "Servos activos a 10%. Executa deslocamentos curtos em X, Y e Z e confirma o sentido.",
+                checks,
+                snapshot = BuildCommissioningSnapshot(),
+                state = st
+            };
+        }
+
+        if (string.Equals(stepId, "dry_run_air", StringComparison.OrdinalIgnoreCase))
+        {
+            var dryOpts = new JobExecutionOptions
+            {
+                DryRun = true,
+                ApplyHeightMap = _jobOptions.ApplyHeightMap,
+                RepeatCount = 1,
+                ConveyorAdvanceMm = 0
+            }.Normalize();
+            _jobOptions = dryOpts;
+            _plan = ToolpathPlanner.Generate(_document, _activeProfile, dryOpts.ApplyHeightMap);
+            _ = Task.Run(() => _controller.ExecutePlanAsync(_plan, dryOpts, CancellationToken.None));
+            AppendLog("Assistente Passo 7: teste em Corte no Ar (+10 mm) iniciado.");
+
+            return new
+            {
+                stepId = "dry_run_air",
+                passed = false,
+                status = CommissioningStepStatus.Pending,
+                message = "Corte no Ar iniciado (+10 mm acima do material). Observa o percurso e valida no fim.",
+                checks = new List<string>
+                {
+                    "Dry-Run (+10 mm) activo",
+                    "Fresa desligada",
+                    $"Segmentos planeados: {_plan.SegmentCount}"
+                },
+                snapshot = BuildCommissioningSnapshot(),
+                state = _controller.GetState(),
+                jobOptions = _jobOptions
+            };
+        }
+
+        if (string.Equals(stepId, "ccd_alignment", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!_camera.IsHardware)
+                    await SwitchCameraModeAsync(hardware: true);
+
+                var (res, aligned) = await RegistrationScanCoordinator.ScanAndAlignAsync(
+                    _originalDocument,
+                    _activeProfile,
+                    _controller,
+                    _camera,
+                    CancellationToken.None);
+
+                _lastAlignment = res;
+                if (aligned != null)
+                {
+                    _document = aligned;
+                    _plan = ToolpathPlanner.Generate(_document, _activeProfile, _jobOptions.ApplyHeightMap);
+                }
+
+                bool ok = res.Success && res.MaxResidualMm <= 0.5;
+                var status = ok ? CommissioningStepStatus.Passed : CommissioningStepStatus.Failed;
+                string msg = ok
+                    ? $"Alinhamento CCD validado ({res.MarksUsed} marcas · erro máx. {res.MaxResidualMm:0.000} mm)."
+                    : $"Alinhamento CCD falhou: {res.Message}";
+                CommissioningService.SetStepStatus(rec, "ccd_alignment", status, msg);
+                SaveSettings();
+                AppendLog($"Assistente Passo 8 (ccd_alignment) -> {status}: {msg}");
+
+                return new
+                {
+                    stepId = "ccd_alignment",
+                    passed = ok,
+                    status,
+                    message = msg,
+                    checks = new List<string>
+                    {
+                        $"Câmara hardware: {(_camera.IsHardware ? "Ligada" : "Inactiva")}",
+                        $"Marcas usadas: {res.MarksUsed}",
+                        $"Erro residual máx.: {res.MaxResidualMm:0.000} mm (limite 0.500 mm)"
+                    },
+                    snapshot = BuildCommissioningSnapshot(),
+                    state = _controller.GetState(),
+                    alignment = res
+                };
+            }
+            catch (Exception ex)
+            {
+                string errMsg = $"Falha ao testar câmara/alinhamento CCD: {ex.Message}";
+                CommissioningService.SetStepStatus(rec, "ccd_alignment", CommissioningStepStatus.Failed, errMsg);
+                SaveSettings();
+                AppendLog($"Assistente Passo 8 (ccd_alignment) -> Failed: {ex.Message}");
+
+                return new
+                {
+                    stepId = "ccd_alignment",
+                    passed = false,
+                    status = CommissioningStepStatus.Failed,
+                    message = errMsg,
+                    checks = new List<string> { ex.Message },
+                    snapshot = BuildCommissioningSnapshot(),
+                    state = _controller.GetState(),
+                    alignment = _lastAlignment
+                };
+            }
+        }
+
+        throw new InvalidOperationException($"Passo desconhecido ou manual: {stepId}");
     }
 
     private CommissioningSnapshot ResetCommissioning()

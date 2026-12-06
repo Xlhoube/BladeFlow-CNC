@@ -460,6 +460,20 @@ export interface CommissioningSnapshotDto {
   steps: CommissioningStepDto[];
 }
 
+export interface CommissioningStepRunResultDto {
+  stepId: string;
+  passed: boolean;
+  status: CommissioningStepStatus;
+  message: string;
+  checks: string[];
+  snapshot: CommissioningSnapshotDto;
+  state?: ControllerState;
+  gtsAvailable?: boolean;
+  mvAvailable?: boolean;
+  jobOptions?: JobExecutionOptions;
+  alignment?: AlignmentResultDto | null;
+}
+
 export interface DiagnosticExportResultDto {
   saved: boolean;
   path?: string | null;

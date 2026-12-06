@@ -21,6 +21,7 @@ import type {
   CameraFrameDto,
   CatalogFamilyDto,
   CommissioningSnapshotDto,
+  CommissioningStepRunResultDto,
   CommissioningStepStatus,
   ControllerState,
   CutterHeadConfig,
@@ -42,7 +43,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.21');
+  const [appVersion, setAppVersion] = useState<string>('0.7.22');
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<MachineProfile | null>(null);
@@ -1124,6 +1125,25 @@ export const App: React.FC = () => {
     if (snap) setCommissioning(snap);
   };
 
+  const handleRunCommissioningStep = async (
+    stepId: string,
+    opts?: Record<string, unknown>
+  ): Promise<CommissioningStepRunResultDto | null> => {
+    const res = await bridge.invoke<CommissioningStepRunResultDto>('commissioning.runStep', {
+      stepId,
+      ...(opts ?? {}),
+    });
+    if (res) {
+      if (res.snapshot) setCommissioning(res.snapshot);
+      if (res.state) setState(res.state);
+      if (typeof res.gtsAvailable === 'boolean') setGtsAvailable(res.gtsAvailable);
+      if (typeof res.mvAvailable === 'boolean') setMvAvailable(res.mvAvailable);
+      if (res.jobOptions) setJobOptions(res.jobOptions);
+      if (res.alignment !== undefined) setAlignment(res.alignment ?? null);
+    }
+    return res ?? null;
+  };
+
   const handleExportDiagnostics = async () => {
     const res = await bridge.invoke<DiagnosticExportResultDto>('diagnostics.export');
     if (res) setDiagExportResult(res);
@@ -1326,8 +1346,40 @@ export const App: React.FC = () => {
       {showCommissioning && commissioning && (
         <CommissioningModal
           snapshot={commissioning}
+          profile={activeProfile}
+          state={state}
+          alignment={alignment}
+          productionReady={productionReady}
           exportResult={diagExportResult}
           onSetStep={handleSetCommissioningStep}
+          onRunStep={handleRunCommissioningStep}
+          onUpdateSafetyOptions={async (opts) => {
+            await bridge.invoke('motion.setSafetyOptions', opts);
+          }}
+          onSetServo={async (enabled) => {
+            await bridge.invoke('motion.setServo', { enabled });
+          }}
+          onJog={async (axis, deltaMm, speedMmPerSec = 15) => {
+            await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
+          }}
+          onStopMotion={async () => {
+            await bridge.invoke('motion.stop');
+          }}
+          onHomeAxes={handleHomeAxes}
+          onMeasureHeight={async () => {
+            await bridge.invoke('motion.measureHeight');
+          }}
+          onToggleVacuumMaster={async (enabled) => {
+            await bridge.invoke('motion.vacuum', { enabled });
+          }}
+          onToggleVacuumZone={async (zoneIndex, enabled) => {
+            await bridge.invoke('motion.vacuum', { zoneIndex, enabled });
+          }}
+          onToggleBlowback={async (enabled) => {
+            await bridge.invoke('motion.blowback', { enabled });
+          }}
+          onToggleLaser={handleToggleLaser}
+          onSetProductionReady={handleSetProductionReady}
           onReset={handleResetCommissioning}
           onRefresh={() => void refreshCommissioning()}
           onExportDiagnostics={() => void handleExportDiagnostics()}

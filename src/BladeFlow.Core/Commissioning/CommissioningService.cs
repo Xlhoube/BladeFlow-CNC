@@ -156,6 +156,113 @@ public static class CommissioningService
         record.Steps.Clear();
     }
 
+    public sealed record StepCheckOutcome(
+        bool Passed,
+        CommissioningStepStatus Status,
+        string Message,
+        List<string> Checks,
+        string OperatorNote);
+
+    public static bool CanRunStep(ProfileCommissioningRecord? record, string stepId)
+    {
+        var def = Definitions.FirstOrDefault(d => string.Equals(d.Id, stepId, StringComparison.OrdinalIgnoreCase));
+        if (def == null) return false;
+        if (def.Order <= 1) return true;
+
+        var prevDef = Definitions.FirstOrDefault(d => d.Order == def.Order - 1);
+        if (prevDef == null || record == null) return false;
+
+        return record.Steps.TryGetValue(prevDef.Id, out var prevRec) &&
+               prevRec.Status == CommissioningStepStatus.Passed;
+    }
+
+    public static StepCheckOutcome EvaluateStep1Dlls(
+        bool is64BitProcess,
+        bool gtsAvailable,
+        string? gtsDllPath,
+        bool mvAvailable,
+        string? mvDllPath,
+        bool allowWithoutCamera = false)
+    {
+        var checks = new List<string>
+        {
+            is64BitProcess
+                ? "Processo Windows 64-bit (x64): OK"
+                : "Processo 32-bit detectado (requer execução 64-bit x64)",
+            gtsAvailable
+                ? $"Googoltech gts.dll x64 encontrada: {gtsDllPath}"
+                : "Googoltech gts.dll NÃO encontrada (colocar gts.dll 64-bit na pasta da app ou TPSParameters)",
+            mvAvailable
+                ? $"Hikvision MvCameraControl.dll x64 encontrada: {mvDllPath}"
+                : allowWithoutCamera
+                    ? "Hikvision MvCameraControl.dll ausente — dispensada pelo técnico (máquina sem CCD)"
+                    : "Hikvision MvCameraControl.dll NÃO encontrada (instalar MVS Runtime x64 ou avançar sem CCD se não tiver câmara)"
+        };
+
+        if (!is64BitProcess || !gtsAvailable)
+        {
+            string msg = !is64BitProcess
+                ? "Falha no Passo 1: o processo não está a correr em 64-bit (x64)."
+                : "Falha no Passo 1: biblioteca nativa gts.dll (64-bit) não encontrada.";
+            return new StepCheckOutcome(false, CommissioningStepStatus.Failed, msg, checks, msg);
+        }
+
+        if (!mvAvailable && !allowWithoutCamera)
+        {
+            string msg = "Falha no Passo 1: gts.dll OK, mas MvCameraControl.dll não foi encontrada. Instala o Hikvision MVS x64 ou usa 'Avançar sem Câmara CCD'.";
+            return new StepCheckOutcome(false, CommissioningStepStatus.Failed, msg, checks, "MvCameraControl.dll ausente");
+        }
+
+        string okNote = allowWithoutCamera && !mvAvailable
+            ? $"gts.dll OK ({gtsDllPath}); sem câmara CCD."
+            : $"gts.dll OK ({gtsDllPath}) · MvCameraControl.dll OK ({mvDllPath})";
+
+        return new StepCheckOutcome(
+            true,
+            CommissioningStepStatus.Passed,
+            "Passo 1 validado e bloqueado — bibliotecas nativas prontas.",
+            checks,
+            okNote);
+    }
+
+    public static StepCheckOutcome EvaluateStep2GtsReadOnly(
+        ControllerState state,
+        bool connectSucceeded,
+        string? connectError = null)
+    {
+        var checks = new List<string>();
+        bool isGts = connectSucceeded &&
+                     state.Mode == ControllerMode.GtsHardware &&
+                     state.RunState != MachineRunState.Disconnected;
+
+        if (!isGts)
+        {
+            string reason = string.IsNullOrWhiteSpace(connectError)
+                ? state.StatusMessage
+                : connectError;
+            checks.Add($"Ligação à placa GTS falhou: {reason}");
+            checks.Add("Servos mantidos desligados em segurança.");
+            string failMsg = $"Falha no Passo 2: não foi possível ligar à placa GTS ({reason}).";
+            return new StepCheckOutcome(false, CommissioningStepStatus.Failed, failMsg, checks, failMsg);
+        }
+
+        checks.Add("Placa Googoltech GTS ligada em modo Máquina Real.");
+        checks.Add(state.MonitorOnly ? "Modo Só Leitura ACTIVO (seguro)." : "Aviso: Só Leitura inactivo.");
+        checks.Add(!state.ServoEnabled ? "Servos DESLIGADOS (motores sem energia)." : "Aviso: servos activos.");
+        checks.Add($"Posições lidas: X={state.X:0.00} · Y={state.Y:0.00} · Z={state.Z:0.00} mm · A={state.AngleDeg:0.0}°");
+        checks.Add($"Sinais placa: DI=0x{state.Io.RawDiMask:X4} · DO=0x{state.Io.RawDoMask:X4} · Lim+=0x{state.Io.LimitPosMask:X2} · Lim-=0x{state.Io.LimitNegMask:X2} · Home=0x{state.Io.HomeMask:X2}");
+
+        if (!state.MonitorOnly || state.ServoEnabled)
+        {
+            string unsafeMsg = "Falha de segurança no Passo 2: placa não ficou em Só Leitura com servos desligados.";
+            return new StepCheckOutcome(false, CommissioningStepStatus.Failed, unsafeMsg, checks, unsafeMsg);
+        }
+
+        string okMsg = $"Passo 2 validado — GTS ligada em Só Leitura (DI=0x{state.Io.RawDiMask:X4}).";
+        string okNote = $"X={state.X:0.0}, Y={state.Y:0.0}, Z={state.Z:0.0}, DI=0x{state.Io.RawDiMask:X4}";
+        return new StepCheckOutcome(true, CommissioningStepStatus.Passed, okMsg, checks, okNote);
+    }
+
     public static DiagnosticReport BuildDiagnosticReport(
         string appVersion,
         MachineProfile profile,

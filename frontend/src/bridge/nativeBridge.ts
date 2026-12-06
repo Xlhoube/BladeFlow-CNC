@@ -831,7 +831,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.21',
+          appVersion: '0.7.22',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1458,6 +1458,86 @@ class NativeBridge {
           verifiedAtUtc: status === 'Pending' ? null : new Date().toISOString(),
         };
         return this.buildMockCommissioning();
+      }
+      case 'commissioning.runStep': {
+        const pid = this.mockActiveProfile.id;
+        const stepId = String(params.stepId || '');
+        if (!this.mockCommissioningStatus[pid]) this.mockCommissioningStatus[pid] = {};
+        if (stepId === 'env_dlls') {
+          this.mockCommissioningStatus[pid][stepId] = {
+            status: 'Passed',
+            operatorNote: 'Modo demo web: bibliotecas nativas x64 simuladas.',
+            verifiedAtUtc: new Date().toISOString(),
+          };
+          return {
+            stepId,
+            passed: true,
+            status: 'Passed',
+            message: 'Modo demo web: verificação simulada OK.',
+            checks: ['Arquitectura x64 (Demo)', 'gts.dll (Simulada)', 'MvCameraControl.dll (Simulada)'],
+            snapshot: this.buildMockCommissioning(),
+            state: this.cloneMockState(),
+            gtsAvailable: true,
+            mvAvailable: true,
+          };
+        }
+        if (stepId === 'gts_readonly') {
+          this.mockState.monitorOnly = true;
+          this.mockState.servoEnabled = false;
+          this.mockCommissioningStatus[pid][stepId] = {
+            status: 'Failed',
+            operatorNote: 'Placa GTS física indisponível no modo web.',
+            verifiedAtUtc: new Date().toISOString(),
+          };
+          return {
+            stepId,
+            passed: false,
+            status: 'Failed',
+            message: 'Sem placa física GTS no browser. Use o executável Windows na máquina.',
+            checks: ['Ligação GTS Hardware requer BladeFlow.App.exe'],
+            snapshot: this.buildMockCommissioning(),
+            state: this.cloneMockState(),
+          };
+        }
+        if (stepId === 'servos_jog_10') {
+          this.mockState.monitorOnly = false;
+          this.mockState.speedLimitPercent = 10;
+          this.mockState.servoEnabled = true;
+          this.emitMock();
+          return {
+            stepId,
+            passed: false,
+            status: 'Pending',
+            message: 'Servos simulados activos a 10%.',
+            checks: ['Só Leitura desactivado', 'Limite velocidade 10%', 'Servos ON'],
+            snapshot: this.buildMockCommissioning(),
+            state: this.cloneMockState(),
+          };
+        }
+        if (stepId === 'dry_run_air') {
+          this.mockJobOptions.dryRun = true;
+          this.mockState.dryRunActive = true;
+          this.emitMock();
+          return {
+            stepId,
+            passed: false,
+            status: 'Pending',
+            message: 'Corte no Ar iniciado (+10 mm).',
+            checks: ['DryRun=+10 mm activo', 'Fresa OFF'],
+            snapshot: this.buildMockCommissioning(),
+            state: this.cloneMockState(),
+            jobOptions: this.mockJobOptions,
+          };
+        }
+        return {
+          stepId,
+          passed: true,
+          status: 'Passed',
+          message: 'Passo executado em modo demo.',
+          checks: ['OK'],
+          snapshot: this.buildMockCommissioning(),
+          state: this.cloneMockState(),
+        };
       }
       case 'commissioning.reset':
         this.mockCommissioningStatus[this.mockActiveProfile.id] = {};
