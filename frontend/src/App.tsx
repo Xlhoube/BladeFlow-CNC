@@ -45,7 +45,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.34');
+  const [appVersion, setAppVersion] = useState<string>('0.7.35');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -509,6 +509,14 @@ export const App: React.FC = () => {
       await bridge.invoke('motion.laserPreview');
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Não foi possível iniciar a pré-visualização laser.');
+    }
+  };
+
+  const handleToggleEot = async (enabled: boolean) => {
+    try {
+      await bridge.invoke('motion.eot', { enabled });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Não foi possível controlar a faca oscilante EOT.');
     }
   };
 
@@ -1607,6 +1615,7 @@ export const App: React.FC = () => {
           onToggleBlowback={async (enabled) => {
             await bridge.invoke('motion.blowback', { enabled });
           }}
+          onToggleEot={handleToggleEot}
           onToggleLaser={handleToggleLaser}
           onSetProductionReady={handleSetProductionReady}
           onReset={handleResetCommissioning}

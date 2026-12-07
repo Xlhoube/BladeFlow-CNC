@@ -70,6 +70,7 @@ public sealed class DigitalIoSnapshot
     public int SpindleRpm { get; set; }
     public bool ConveyorMoving { get; set; }
     public bool PenDown { get; set; }
+    public bool EotOn { get; set; }
     public bool LaserOn { get; set; }
     public bool BlowbackOn { get; set; }
     public bool ExtMdlOpened { get; set; }
@@ -175,6 +176,7 @@ public interface IMotionController : IDisposable
     void SetVacuumZone(int zoneIndex, bool enabled);
     void SetVacuumZoneCount(int zoneCount);
     void SetSpindle(bool enabled, int rpm);
+    void SetEot(bool enabled);
     void SetLaser(bool enabled);
     void SetBlowback(bool enabled);
     Task<bool> FeedConveyorAsync(double distanceMm, double speedMmPerSec, CancellationToken ct = default);

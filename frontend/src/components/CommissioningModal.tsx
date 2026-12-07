@@ -62,6 +62,7 @@ interface CommissioningModalProps {
   onToggleVacuumMaster: (enabled: boolean) => Promise<void>;
   onToggleVacuumZone: (zoneIndex: number, enabled: boolean) => Promise<void>;
   onToggleBlowback: (enabled: boolean) => Promise<void>;
+  onToggleEot: (enabled: boolean) => Promise<void>;
   onToggleLaser: (enabled: boolean) => Promise<void>;
   onSetProductionReady: (ready: boolean) => Promise<void>;
   onReset: () => void | Promise<void>;
@@ -127,6 +128,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   onToggleVacuumMaster,
   onToggleVacuumZone,
   onToggleBlowback,
+  onToggleEot,
   onToggleLaser,
   onSetProductionReady,
   onReset,
@@ -1154,20 +1156,40 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                           </button>
                           <button
                             type="button"
-                            disabled={state.monitorOnly || (profile.ports.laserPort ?? 0) <= 0}
+                            data-testid="wizard-test-eot"
+                            disabled={state.monitorOnly || (profile.ports.eotPort ?? 0) <= 0}
+                            title="Liga/desliga a oscilação da faca eléctrica (EOT) — manter mãos afastadas da cabeça"
                             onClick={async () => {
-                              markOutputTested('Laser');
-                              await onToggleLaser(!state.io.laserOn);
+                              markOutputTested('EOT');
+                              await onToggleEot(!state.io.eotOn);
                             }}
                             className={`px-3 py-1.5 rounded border text-xs font-semibold disabled:opacity-45 ${
-                              state.io.laserOn
-                                ? 'bg-red-600/30 border-red-400 text-red-200'
+                              state.io.eotOn
+                                ? 'bg-amber-600/35 border-amber-400 text-amber-200'
                                 : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
                             }`}
                           >
-                            Laser (DO {profile.ports.laserPort ?? 0}):{' '}
-                            {state.io.laserOn ? 'ON' : 'OFF'}
+                            Faca EOT (DO {profile.ports.eotPort ?? 0}):{' '}
+                            {state.io.eotOn ? 'ON' : 'OFF'}
                           </button>
+                          {(profile.ports.laserPort ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              disabled={state.monitorOnly}
+                              onClick={async () => {
+                                markOutputTested('Laser');
+                                await onToggleLaser(!state.io.laserOn);
+                              }}
+                              className={`px-3 py-1.5 rounded border text-xs font-semibold disabled:opacity-45 ${
+                                state.io.laserOn
+                                  ? 'bg-red-600/30 border-red-400 text-red-200'
+                                  : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
+                              }`}
+                            >
+                              Laser (DO {profile.ports.laserPort ?? 0}):{' '}
+                              {state.io.laserOn ? 'ON' : 'OFF'}
+                            </button>
+                          )}
                         </div>
 
                         <div className="space-y-1.5">
@@ -1179,7 +1201,8 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               { port: profile.ports.vacuumPumpPort, label: 'Bomba Vácuo' },
                               { port: profile.ports.dualVacuumPumpPort ?? 0, label: 'Bomba Vácuo 2' },
                               { port: profile.ports.spindlePort, label: 'Fresa' },
-                              { port: profile.ports.penPort, label: 'Caneta/EOT' },
+                              { port: profile.ports.eotPort ?? 0, label: 'Faca EOT' },
+                              { port: profile.ports.penPort, label: 'Caneta' },
                               { port: profile.ports.tapeCutPort, label: 'Cortador Fita' },
                               { port: profile.ports.vCutPort ?? 0, label: 'V-Cut' },
                               { port: profile.ports.laserPort ?? 0, label: 'Laser' },

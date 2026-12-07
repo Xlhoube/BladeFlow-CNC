@@ -155,6 +155,8 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       spindlePort: 0,
       penPort: 16,
       tapeCutPort: 16,
+      eotPort: 5,
+      laserPort: 0,
       vacuumZonePorts: [6, 7],
     },
     materials: [
@@ -210,6 +212,8 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       spindlePort: 0,
       penPort: 16,
       tapeCutPort: 16,
+      eotPort: 13,
+      laserPort: 0,
       vacuumZonePorts: [6, 7],
     },
     materials: [
@@ -264,6 +268,8 @@ const SAMPLE_PROFILES: MachineProfile[] = [
       spindlePort: 0,
       penPort: 16,
       tapeCutPort: 16,
+      eotPort: 4,
+      laserPort: 0,
       vacuumZonePorts: [6, 7, 8, 9, 10, 11],
     },
     materials: [
@@ -532,6 +538,7 @@ class NativeBridge {
       spindleRpm: 0,
       conveyorMoving: false,
       penDown: false,
+      eotOn: false,
       laserOn: false,
       rawDiMask: 0xFFFE,
       rawDoMask: 0,
@@ -833,7 +840,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.34',
+          appVersion: '0.7.35',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1252,6 +1259,13 @@ class NativeBridge {
           plan: buildMockCutPlan(this.mockDoc),
         };
       }
+      case 'motion.eot': {
+        const enabled = Boolean(params.enabled);
+        this.mockState.io.eotOn = enabled;
+        this.mockState.statusMessage = enabled ? 'Faca oscilante EOT ligada' : 'Faca oscilante EOT desligada';
+        this.emitMock();
+        return true;
+      }
       case 'motion.laser': {
         const enabled = Boolean(params.enabled);
         this.mockState.io.laserOn = enabled;
@@ -1300,6 +1314,7 @@ class NativeBridge {
         let step = 0;
         this.mockState.runState = 'Running';
         this.mockState.laserPreviewActive = true;
+        this.mockState.io.eotOn = false;
         this.mockState.io.laserOn = true;
         this.mockState.io.spindleOn = false;
         this.mockState.z = 10;

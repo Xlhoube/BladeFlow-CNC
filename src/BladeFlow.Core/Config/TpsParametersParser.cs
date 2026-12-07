@@ -223,7 +223,8 @@ public static class TpsParametersParser
             TapeCutPort = GetInt(portData, "m_comboTapeCutPort", 0),
             AutoHeightPort = GetInt(portData, "m_iHeightPort", 0),
             VCutPort = GetInt(portData, "m_iVCutPort", 0),
-            LaserPort = GetInt(portData, "m_i5VoltPort", 0),
+            EotPort = GetInt(portData, "m_i5VoltPort", 0),
+            LaserPort = 0,
             BlowbackPort = GetInt(portData, "m_iFanchuiCylinderPort", 0),
             DustCoverPort = userData.ContainsKey("m_iVacumePortCover")
                 ? GetInt(userData, "m_iVacumePortCover", 0)

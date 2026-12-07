@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.34";
+    public const string AppVersion = "0.7.35";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -394,6 +394,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "motion.vacuum" => SetVacuum(p),
                 "motion.blowback" => CallVoid(() => _controller.SetBlowback(GetBool(p, "enabled"))),
                 "motion.spindle" => SetSpindle(p),
+                "motion.eot" => CallVoid(() => _controller.SetEot(GetBool(p, "enabled"))),
                 "motion.laser" => CallVoid(() => _controller.SetLaser(GetBool(p, "enabled"))),
                 "motion.laserPreview" => StartLaserPreview(),
                 "motion.conveyor" => await _controller.FeedConveyorAsync(GetDouble(p, "distanceMm"), 40.0),
@@ -2800,7 +2801,13 @@ public sealed class BridgeDispatcher : IDisposable
 
             if (sysOv.Ports != null)
             {
+                int parsedEotPort = profile.Ports.EotPort;
                 profile.Ports = sysOv.Ports.Clone();
+                if (profile.Ports.EotPort <= 0 && parsedEotPort > 0 && profile.Ports.LaserPort == parsedEotPort)
+                {
+                    profile.Ports.EotPort = parsedEotPort;
+                    profile.Ports.LaserPort = 0;
+                }
             }
         }
 
@@ -2919,6 +2926,8 @@ public sealed class BridgeDispatcher : IDisposable
                 _activeProfile.Ports.AutoHeightPort = Math.Clamp(GetInt(portsEl, "autoHeightPort", _activeProfile.Ports.AutoHeightPort), 0, 16);
                 _activeProfile.Ports.VacuumPumpPort = Math.Clamp(GetInt(portsEl, "vacuumPumpPort", _activeProfile.Ports.VacuumPumpPort), 0, 16);
                 _activeProfile.Ports.BlowbackPort = Math.Clamp(GetInt(portsEl, "blowbackPort", _activeProfile.Ports.BlowbackPort), 0, 16);
+                _activeProfile.Ports.EotPort = Math.Clamp(GetInt(portsEl, "eotPort", _activeProfile.Ports.EotPort), 0, 16);
+                _activeProfile.Ports.PotPort = Math.Clamp(GetInt(portsEl, "potPort", _activeProfile.Ports.PotPort), 0, 16);
                 _activeProfile.Ports.LaserPort = Math.Clamp(GetInt(portsEl, "laserPort", _activeProfile.Ports.LaserPort), 0, 16);
                 _activeProfile.Ports.SpindlePort = Math.Clamp(GetInt(portsEl, "spindlePort", _activeProfile.Ports.SpindlePort), 0, 16);
                 _activeProfile.Ports.PenPort = Math.Clamp(GetInt(portsEl, "penPort", _activeProfile.Ports.PenPort), 0, 16);

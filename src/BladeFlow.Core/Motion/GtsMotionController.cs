@@ -102,6 +102,7 @@ public sealed class GtsMotionController : IMotionController
                     SpindleRpm = _state.Io.SpindleRpm,
                     ConveyorMoving = _state.Io.ConveyorMoving,
                     PenDown = _state.Io.PenDown,
+                    EotOn = _state.Io.EotOn,
                     LaserOn = _state.Io.LaserOn,
                     BlowbackOn = _state.Io.BlowbackOn,
                     ExtMdlOpened = _state.Io.ExtMdlOpened,
@@ -276,6 +277,7 @@ public sealed class GtsMotionController : IMotionController
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
+            _state.Io.EotOn = false;
             _state.Io.LaserOn = false;
             _state.Io.ExtMdlOpened = false;
             _state.StatusMessage = "Placa GTS desligada com segurança";
@@ -446,6 +448,7 @@ public sealed class GtsMotionController : IMotionController
                 _state.Io.VacuumMasterOn = false;
                 _state.Io.SpindleOn = false;
                 _state.Io.PenDown = false;
+                _state.Io.EotOn = false;
                 _state.Io.BlowbackOn = false;
                 _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA (DI)";
             }
@@ -454,6 +457,7 @@ public sealed class GtsMotionController : IMotionController
                 _state.RunState = MachineRunState.Alarm;
                 _state.Io.VacuumMasterOn = false;
                 _state.Io.SpindleOn = false;
+                _state.Io.EotOn = false;
                 _state.Io.BlowbackOn = false;
                 _state.StatusMessage = "ALARME: Sensor anticolisão activado";
             }
@@ -1036,6 +1040,7 @@ public sealed class GtsMotionController : IMotionController
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
+            _state.Io.EotOn = false;
             _state.Io.LaserOn = false;
             _state.Io.ConveyorMoving = false;
             _state.StatusMessage = "Paragem executada";
@@ -1068,6 +1073,7 @@ public sealed class GtsMotionController : IMotionController
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
+            _state.Io.EotOn = false;
             _state.Io.LaserOn = false;
             _state.Io.BlowbackOn = false;
             _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
@@ -1204,13 +1210,37 @@ public sealed class GtsMotionController : IMotionController
         PollHardwareOnce();
     }
 
+    public void SetEot(bool enabled)
+    {
+        if (!CanWriteOutput(enabled)) return;
+        if (_profile.Ports.EotPort > 0)
+        {
+            lock (_hwLock) SetOutputPortLocked(_profile.Ports.EotPort, enabled);
+        }
+        lock (_stateLock)
+        {
+            _state.Io.EotOn = enabled;
+            _state.StatusMessage = enabled
+                ? $"Faca oscilante EOT ligada (DO {_profile.Ports.EotPort})"
+                : "Faca oscilante EOT desligada";
+        }
+        PollHardwareOnce();
+    }
+
     public void SetLaser(bool enabled)
     {
         if (!CanWriteOutput(enabled)) return;
-        if (_profile.Ports.LaserPort > 0)
+        if (_profile.Ports.LaserPort <= 0)
         {
-            lock (_hwLock) SetOutputPortLocked(_profile.Ports.LaserPort, enabled);
+            lock (_stateLock)
+            {
+                _state.Io.LaserOn = false;
+                _state.StatusMessage = "Ponteiro laser com alimentação fixa (sem relé DO configurado)";
+            }
+            Notify();
+            return;
         }
+        lock (_hwLock) SetOutputPortLocked(_profile.Ports.LaserPort, enabled);
         lock (_stateLock)
         {
             _state.Io.LaserOn = enabled;
@@ -1243,8 +1273,13 @@ public sealed class GtsMotionController : IMotionController
         lock (_hwLock)
         {
             SetOutputPortLocked(_profile.Ports.SpindlePort, false);
+            if (_profile.Ports.EotPort > 0)
+                SetOutputPortLocked(_profile.Ports.EotPort, false);
             SetOutputPortLocked(_profile.Ports.PenPort, false);
-            SetOutputPortLocked(_profile.Ports.LaserPort, true);
+            if (_profile.Ports.PotPort > 0)
+                SetOutputPortLocked(_profile.Ports.PotPort, false);
+            if (_profile.Ports.LaserPort > 0)
+                SetOutputPortLocked(_profile.Ports.LaserPort, true);
         }
 
         double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
@@ -1262,6 +1297,7 @@ public sealed class GtsMotionController : IMotionController
             _state.DryRunActive = false;
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
+            _state.Io.EotOn = false;
             _state.Io.PenDown = false;
             _state.Io.LaserOn = true;
             _state.JobProgress = 0.0;
@@ -1458,9 +1494,21 @@ public sealed class GtsMotionController : IMotionController
                             {
                                 lock (_hwLock) SetOutputPortLocked(_profile.Ports.PenPort, true);
                             }
+                            if (!jobOpts.DryRun &&
+                                seg.Operation == CutOperationType.OscillatingKnife &&
+                                _profile.Ports.EotPort > 0)
+                            {
+                                lock (_hwLock) SetOutputPortLocked(_profile.Ports.EotPort, true);
+                                lock (_stateLock) _state.Io.EotOn = true;
+                            }
                             break;
 
                         case MotionSegmentType.ToolUp:
+                            if (_profile.Ports.EotPort > 0)
+                            {
+                                lock (_hwLock) SetOutputPortLocked(_profile.Ports.EotPort, false);
+                                lock (_stateLock) _state.Io.EotOn = false;
+                            }
                             if (_profile.Ports.PenPort > 0)
                             {
                                 lock (_hwLock) SetOutputPortLocked(_profile.Ports.PenPort, false);
@@ -1497,6 +1545,7 @@ public sealed class GtsMotionController : IMotionController
                 _state.JobProgress = 1.0;
                 _state.Z = 10.0;
                 _state.Io.PenDown = false;
+                _state.Io.EotOn = false;
                 _state.Io.SpindleOn = false;
                 _state.StatusMessage = jobOpts.DryRun
                     ? "Corte no Ar concluído com sucesso"
@@ -1514,6 +1563,7 @@ public sealed class GtsMotionController : IMotionController
                     _state.RunState = MachineRunState.Idle;
                 _state.DryRunActive = false;
                 _state.Io.PenDown = false;
+                _state.Io.EotOn = false;
                 _state.Io.SpindleOn = false;
             }
             PollHardwareOnce();
@@ -1750,6 +1800,10 @@ public sealed class GtsMotionController : IMotionController
         SetOutputPortLocked(_profile.Ports.VacuumPumpPort, false);
         SetOutputPortLocked(_profile.Ports.SpindlePort, false);
         SetOutputPortLocked(_profile.Ports.PenPort, false);
+        if (_profile.Ports.EotPort > 0)
+            SetOutputPortLocked(_profile.Ports.EotPort, false);
+        if (_profile.Ports.PotPort > 0)
+            SetOutputPortLocked(_profile.Ports.PotPort, false);
         SetOutputPortLocked(_profile.Ports.LaserPort, false);
         if (_profile.Ports.BlowbackPort > 0)
             SetOutputPortLocked(_profile.Ports.BlowbackPort, false);

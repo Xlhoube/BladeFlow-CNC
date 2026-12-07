@@ -195,6 +195,7 @@ export interface MachineProfile {
     tapeCutPort: number;
     autoHeightPort?: number;
     vCutPort?: number;
+    eotPort?: number;
     laserPort?: number;
     blowbackPort?: number;
     dustCoverPort?: number;
@@ -430,6 +431,7 @@ export interface ControllerState {
     spindleRpm: number;
     conveyorMoving: boolean;
     penDown: boolean;
+    eotOn?: boolean;
     laserOn?: boolean;
     blowbackOn?: boolean;
     extMdlOpened?: boolean;

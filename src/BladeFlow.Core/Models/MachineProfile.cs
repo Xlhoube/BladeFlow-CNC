@@ -116,6 +116,7 @@ public sealed class PortMapping
     public int TapeCutPort { get; set; }
     public int AutoHeightPort { get; set; }
     public int VCutPort { get; set; }
+    public int EotPort { get; set; }
     public int LaserPort { get; set; }
     public int BlowbackPort { get; set; }
     public int DustCoverPort { get; set; }
@@ -135,6 +136,7 @@ public sealed class PortMapping
             || oneBasedPort == PenPort
             || oneBasedPort == TapeCutPort
             || oneBasedPort == VCutPort
+            || oneBasedPort == EotPort
             || oneBasedPort == LaserPort
             || oneBasedPort == BlowbackPort
             || oneBasedPort == DustCoverPort
@@ -154,6 +156,7 @@ public sealed class PortMapping
         TapeCutPort = TapeCutPort,
         AutoHeightPort = AutoHeightPort,
         VCutPort = VCutPort,
+        EotPort = EotPort,
         LaserPort = LaserPort,
         BlowbackPort = BlowbackPort,
         DustCoverPort = DustCoverPort,

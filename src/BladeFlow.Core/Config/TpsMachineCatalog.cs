@@ -399,7 +399,8 @@ public static class TpsMachineCatalog
             TapeCutPort = 16,
             AutoHeightPort = 1,
             VCutPort = 8,
-            LaserPort = 5,
+            EotPort = 5,
+            LaserPort = 0,
             BlowbackPort = 10,
             VacuumZonePorts = new List<int> { 6, 7, 8, 9, 10, 11 }
         },
@@ -463,7 +464,8 @@ public static class TpsMachineCatalog
             SpindlePort = 0,
             PenPort = 16,
             TapeCutPort = 16,
-            LaserPort = 13,
+            EotPort = 13,
+            LaserPort = 0,
             VacuumZonePorts = new List<int> { 6, 7 }
         },
         Materials = new List<MaterialPreset>
@@ -501,8 +503,8 @@ public static class TpsMachineCatalog
         };
         if (cz.Ports.VacuumZonePorts.Count < 6)
             cz.Ports.VacuumZonePorts = new List<int> { 6, 7, 8, 9, 10, 11 };
-        if (cz.Ports.LaserPort <= 0)
-            cz.Ports.LaserPort = 4;
+        if (cz.Ports.EotPort <= 0)
+            cz.Ports.EotPort = 4;
 
         cz.Materials = GetDefaultCzMaterials();
         return cz;

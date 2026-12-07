@@ -72,6 +72,7 @@ public sealed class SimulatedMotionController : IMotionController
                     SpindleRpm = _state.Io.SpindleRpm,
                     ConveyorMoving = _state.Io.ConveyorMoving,
                     PenDown = _state.Io.PenDown,
+                    EotOn = _state.Io.EotOn,
                     LaserOn = _state.Io.LaserOn,
                     BlowbackOn = _state.Io.BlowbackOn,
                     ExtMdlOpened = _state.Io.ExtMdlOpened,
@@ -142,6 +143,7 @@ public sealed class SimulatedMotionController : IMotionController
             _state.ServoEnabled = false;
             _state.Io.VacuumMasterOn = false;
             _state.Io.SpindleOn = false;
+            _state.Io.EotOn = false;
             _state.Io.LaserOn = false;
             _state.Io.BlowbackOn = false;
             _state.LaserPreviewActive = false;
@@ -349,6 +351,7 @@ public sealed class SimulatedMotionController : IMotionController
             _state.LaserPreviewActive = false;
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
+            _state.Io.EotOn = false;
             _state.Io.LaserOn = false;
             _state.Io.ConveyorMoving = false;
             _state.StatusMessage = "Movimento parado";
@@ -373,6 +376,7 @@ public sealed class SimulatedMotionController : IMotionController
             _state.Io.VacuumMasterOn = false;
             _state.Io.ConveyorMoving = false;
             _state.Io.PenDown = false;
+            _state.Io.EotOn = false;
             _state.Io.LaserOn = false;
             _state.Io.BlowbackOn = false;
             _state.StatusMessage = "PARAGEM DE EMERGÊNCIA ACTIVA";
@@ -639,15 +643,35 @@ public sealed class SimulatedMotionController : IMotionController
         Notify();
     }
 
+    public void SetEot(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_state.Io.EStopActive && enabled) return;
+            _state.Io.EotOn = enabled;
+            if (_profile.Ports.EotPort > 0)
+                SyncDoBit(_profile.Ports.EotPort, enabled);
+            _state.StatusMessage = enabled ? "Faca oscilante EOT ligada" : "Faca oscilante EOT desligada";
+        }
+        Notify();
+    }
+
     public void SetLaser(bool enabled)
     {
         lock (_gate)
         {
             if (_state.Io.EStopActive && enabled) return;
-            _state.Io.LaserOn = enabled;
-            if (_profile.Ports.LaserPort > 0)
+            if (_profile.Ports.LaserPort <= 0)
+            {
+                _state.Io.LaserOn = false;
+                _state.StatusMessage = "Ponteiro laser com alimentação fixa (sem relé DO configurado)";
+            }
+            else
+            {
+                _state.Io.LaserOn = enabled;
                 SyncDoBit(_profile.Ports.LaserPort, enabled);
-            _state.StatusMessage = enabled ? "Ponteiro laser ligado" : "Ponteiro laser desligado";
+                _state.StatusMessage = enabled ? "Ponteiro laser ligado" : "Ponteiro laser desligado";
+            }
         }
         Notify();
     }
@@ -692,6 +716,9 @@ public sealed class SimulatedMotionController : IMotionController
             _state.Io.SpindleOn = false;
             _state.Io.SpindleRpm = 0;
             _state.Io.PenDown = false;
+            _state.Io.EotOn = false;
+            if (_profile.Ports.EotPort > 0)
+                SyncDoBit(_profile.Ports.EotPort, false);
             _state.Io.LaserOn = true;
             if (_profile.Ports.LaserPort > 0)
                 SyncDoBit(_profile.Ports.LaserPort, true);

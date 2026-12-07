@@ -54,6 +54,8 @@ export const SystemParamsModal: React.FC<SystemParamsModalProps> = ({
   const [ports, setPorts] = useState<MachineProfile['ports']>({
     ...profile.ports,
     blowbackPort: profile.ports.blowbackPort ?? 0,
+    eotPort: profile.ports.eotPort ?? 0,
+    potPort: profile.ports.potPort ?? 0,
     laserPort: profile.ports.laserPort ?? 0,
     dustCoverPort: profile.ports.dustCoverPort ?? 0,
     vacuumZonesUseExtIo: profile.ports.vacuumZonesUseExtIo ?? false,
@@ -473,12 +475,14 @@ export const SystemParamsModal: React.FC<SystemParamsModalProps> = ({
                   [
                     { key: 'vacuumPumpPort', label: 'Bomba de Vácuo (Fan)' },
                     { key: 'blowbackPort', label: 'Sopro Inverso (Blowback)' },
-                    { key: 'laserPort', label: 'Ponteiro Laser Vermelho' },
+                    { key: 'eotPort', label: 'Faca Oscilante Eléctrica (EOT)' },
                     { key: 'spindlePort', label: 'Fresa / Spindle' },
-                    { key: 'penPort', label: 'Caneta / EOT' },
+                    { key: 'potPort', label: 'Faca Pneumática (POT)' },
+                    { key: 'penPort', label: 'Caneta / Marcador (Pen)' },
                     { key: 'vCutPort', label: 'V-Cut' },
                     { key: 'tapeCutPort', label: 'Cortador de Fita' },
                     { key: 'dustCoverPort', label: 'Copa do Aspirador (Dust Cover)' },
+                    { key: 'laserPort', label: 'Ponteiro Laser (Opcional · 0 = fixo)' },
                   ] as const
                 ).map((item) => {
                   const val = Number(ports[item.key] ?? 0);

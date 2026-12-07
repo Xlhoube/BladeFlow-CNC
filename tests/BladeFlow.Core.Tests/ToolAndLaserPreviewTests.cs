@@ -13,7 +13,7 @@ namespace BladeFlow.Core.Tests;
 public class ToolAndLaserPreviewTests
 {
     [Fact]
-    public void TpsParametersParserParsesLaserPortForAllThreeModels()
+    public void TpsParametersParserParsesEotPortFrom5VoltPortAndLeavesLaserUnmapped()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         string? paramLibRoot = null;
@@ -35,9 +35,12 @@ public class ToolAndLaserPreviewTests
         var s2 = profiles.Single(p => p.Id == "s2-9062");
         var cz = profiles.Single(p => p.Id == "cz-2513");
 
-        Assert.Equal(5, x9.Ports.LaserPort);
-        Assert.Equal(13, s2.Ports.LaserPort);
-        Assert.Equal(4, cz.Ports.LaserPort);
+        Assert.Equal(5, x9.Ports.EotPort);
+        Assert.Equal(13, s2.Ports.EotPort);
+        Assert.Equal(4, cz.Ports.EotPort);
+        Assert.Equal(0, x9.Ports.LaserPort);
+        Assert.Equal(0, s2.Ports.LaserPort);
+        Assert.Equal(0, cz.Ports.LaserPort);
     }
 
     [Fact]
@@ -95,7 +98,7 @@ public class ToolAndLaserPreviewTests
             Name = "X9 Laser Test",
             TableWidthMm = 2500,
             TableHeightMm = 1600,
-            Ports = new PortMapping { LaserPort = 5, SpindlePort = 6, PenPort = 16 },
+            Ports = new PortMapping { EotPort = 5, LaserPort = 11, SpindlePort = 6, PenPort = 16 },
             Axes = new List<AxisConfig>
             {
                 new() { Index = 0, PulseStep = 100, DirFlag = 1 },
@@ -110,24 +113,77 @@ public class ToolAndLaserPreviewTests
         ctrl.UpdateSafetyOptions(new HardwareSafetyOptions { MonitorOnly = true, OutputsActiveLow = true });
         Assert.False(await ctrl.RunLaserFramePreviewAsync(10, 10, 100, 100));
 
-        // Disable MonitorOnly, enable servos -> preview traces box with laser ON and turns OFF after
+        // Disable MonitorOnly, enable servos -> preview traces box with Laser DO 11 ON while keeping EOT DO 5 OFF
         ctrl.UpdateSafetyOptions(new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 100, OutputsActiveLow = true });
         Assert.True(ctrl.SetServoEnabled(true));
+        ctrl.SetEot(true); // Start with EOT ON to verify preview explicitly turns EOT OFF before moving
 
-        int laserBitMask = 1 << 4; // LaserPort=5 (1-based) -> bit 4
+        int eotBitMask = 1 << 4;   // EotPort=5 (1-based) -> bit 4
+        int laserBitMask = 1 << 10; // LaserPort=11 (1-based) -> bit 10
         bool sawLaserDoActive = false;
+        bool sawEotActiveDuringPreview = false;
         ctrl.StateChanged += st =>
         {
-            if (st.LaserPreviewActive && (api.DoGpoMask & laserBitMask) == 0) // Active-low: 0 means ON
-                sawLaserDoActive = true;
+            if (st.LaserPreviewActive)
+            {
+                if ((api.DoGpoMask & laserBitMask) == 0) // Active-low: 0 means ON
+                    sawLaserDoActive = true;
+                if ((api.DoGpoMask & eotBitMask) == 0)
+                    sawEotActiveDuringPreview = true;
+            }
         };
 
         bool ok = await ctrl.RunLaserFramePreviewAsync(50, 40, 350, 240, 120.0);
         Assert.True(ok);
         Assert.True(sawLaserDoActive);
+        Assert.False(sawEotActiveDuringPreview);
         Assert.NotEqual(0, api.DoGpoMask & laserBitMask); // Active-low: back to 1 (OFF) at end
+        Assert.NotEqual(0, api.DoGpoMask & eotBitMask);
         Assert.False(ctrl.GetState().Io.LaserOn);
+        Assert.False(ctrl.GetState().Io.EotOn);
         Assert.False(ctrl.GetState().LaserPreviewActive);
+    }
+
+    [Fact]
+    public async Task GtsMotionControllerSetEotAndEmergencyStopControlEotPort()
+    {
+        var api = new MockGtsApi();
+        using var ctrl = new GtsMotionController(api);
+        var profile = new MachineProfile
+        {
+            Id = "x9-eot-test",
+            Name = "X9 EOT Test",
+            TableWidthMm = 1200,
+            TableHeightMm = 1600,
+            Ports = new PortMapping { EotPort = 5, LaserPort = 0, SpindlePort = 6, PenPort = 0 },
+            Axes = new List<AxisConfig>
+            {
+                new() { Index = 0, PulseStep = 100, DirFlag = 1 },
+                new() { Index = 1, PulseStep = 100, DirFlag = 1 },
+                new() { Index = 2, PulseStep = 100, DirFlag = 1 },
+            }
+        };
+
+        Assert.True(await ctrl.ConnectAsync(profile));
+        ctrl.UpdateSafetyOptions(new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 10, OutputsActiveLow = true });
+
+        int eotBitMask = 1 << 4; // EotPort=5 (1-based) -> bit 4
+        Assert.NotEqual(0, api.DoGpoMask & eotBitMask); // OFF (active-low = 1) initially
+
+        ctrl.SetEot(true);
+        Assert.Equal(0, api.DoGpoMask & eotBitMask); // ON (active-low = 0)
+        Assert.True(ctrl.GetState().Io.EotOn);
+
+        ctrl.SetEot(false);
+        Assert.NotEqual(0, api.DoGpoMask & eotBitMask); // OFF (active-low = 1)
+        Assert.False(ctrl.GetState().Io.EotOn);
+
+        ctrl.SetEot(true);
+        Assert.True(ctrl.GetState().Io.EotOn);
+
+        ctrl.EmergencyStop();
+        Assert.NotEqual(0, api.DoGpoMask & eotBitMask); // Must be turned OFF immediately
+        Assert.False(ctrl.GetState().Io.EotOn);
     }
 
     [Fact]

@@ -11,3 +11,5 @@ release/
 *.lnk
 
 .env*
+
+.env*
