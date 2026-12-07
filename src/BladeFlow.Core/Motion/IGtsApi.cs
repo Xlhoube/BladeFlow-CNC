@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace BladeFlow.Core.Motion;
@@ -56,15 +58,17 @@ public interface IGtsApi
 public sealed class NativeGtsApi : IGtsApi
 {
     private readonly string? _hintFolder;
+    private readonly IReadOnlyList<string>? _additionalTpsFolders;
 
-    public NativeGtsApi(string? profileSourceFolder = null)
+    public NativeGtsApi(string? profileSourceFolder = null, IEnumerable<string>? additionalTpsFolders = null)
     {
         _hintFolder = profileSourceFolder;
+        _additionalTpsFolders = additionalTpsFolders?.ToList();
     }
 
     public bool EnsureLoaded(out string? resolvedPath)
     {
-        resolvedPath = GtsNativeBridge.FindGtsDllPath(_hintFolder);
+        resolvedPath = GtsNativeBridge.FindGtsDllPath(_hintFolder, _additionalTpsFolders);
         if (resolvedPath == null) return false;
         return NativeLibrary.TryLoad(resolvedPath, out _);
     }

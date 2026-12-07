@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,14 +13,21 @@ namespace BladeFlow.Core.Vision;
 public sealed class HikvisionCameraService : ICameraService
 {
     private readonly string? _profileFolder;
+    private readonly IReadOnlyList<string>? _additionalSearchFolders;
+    private readonly string? _customDllPath;
     private readonly object _camLock = new();
     private IntPtr _handle = IntPtr.Zero;
     private IntPtr _grabBuffer = IntPtr.Zero;
     private uint _payloadSize;
 
-    public HikvisionCameraService(string? profileSourceFolder = null)
+    public HikvisionCameraService(
+        string? profileSourceFolder = null,
+        IEnumerable<string>? additionalSearchFolders = null,
+        string? customDllPath = null)
     {
         _profileFolder = profileSourceFolder;
+        _additionalSearchFolders = additionalSearchFolders?.ToList();
+        _customDllPath = customDllPath;
     }
 
     public bool IsConnected { get; private set; }
@@ -29,8 +38,8 @@ public sealed class HikvisionCameraService : ICameraService
     public Task<bool> ConnectAsync(CameraParameters parameters)
     {
         Parameters = parameters ?? new CameraParameters();
-        string? dllPath = HikvisionNativeBridge.FindMvCameraDllPath(_profileFolder);
-        if (dllPath == null || !NativeLibrary.TryLoad(dllPath, out _))
+        string? dllPath = HikvisionNativeBridge.FindMvCameraDllPath(_profileFolder, _additionalSearchFolders, _customDllPath);
+        if (dllPath == null || !HikvisionNativeBridge.TryLoadMvCameraLibrary(dllPath))
         {
             StatusMessage = "MvCameraControl.dll (x64) não encontrada";
             return Task.FromResult(false);

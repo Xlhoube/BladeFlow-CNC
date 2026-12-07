@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.28";
+    public const string AppVersion = "0.7.29";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -425,6 +425,7 @@ public sealed class BridgeDispatcher : IDisposable
                 "commissioning.get" => BuildCommissioningSnapshot(),
                 "commissioning.setStep" => UpdateCommissioningStep(p),
                 "commissioning.runStep" => await RunCommissioningStepAsync(p),
+                "commissioning.pickMvDll" => await PickMvCameraDllOnUiAsync(),
                 "commissioning.completeForSimulation" => CompleteCommissioningForSimulation(),
                 "commissioning.reset" => ResetCommissioning(),
                 "diagnostics.export" => await ExportDiagnosticsOnUiAsync(),
@@ -460,12 +461,21 @@ public sealed class BridgeDispatcher : IDisposable
         jobOptions = _jobOptions,
         spindleConfig = _spindleController.Config,
         gtsAvailable = FindGtsDllForCurrentProfile() != null,
-        mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
+        mvAvailable = FindMvCameraDllForCurrentProfile() != null,
         commissioning = BuildCommissioningSnapshot()
     };
 
+    private IEnumerable<string> GetNativeDllSearchFolders()
+        => _settings.ImportedTpsFolders.Concat(_settings.NativeDllSearchFolders);
+
     private string? FindGtsDllForCurrentProfile()
-        => GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath, _settings.ImportedTpsFolders);
+        => GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath, GetNativeDllSearchFolders());
+
+    private string? FindMvCameraDllForCurrentProfile()
+        => HikvisionNativeBridge.FindMvCameraDllPath(
+            _activeProfile.SourceFolderPath,
+            GetNativeDllSearchFolders(),
+            _settings.CustomMvCameraDllPath);
 
     private bool IsProfileProductionReady(string profileId)
     {
@@ -1001,7 +1011,7 @@ public sealed class BridgeDispatcher : IDisposable
     private CommissioningSnapshot BuildCommissioningSnapshot()
     {
         string? gtsPath = FindGtsDllForCurrentProfile();
-        string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
+        string? mvPath = FindMvCameraDllForCurrentProfile();
         _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
         return CommissioningService.Evaluate(
             _activeProfile,
@@ -1032,9 +1042,9 @@ public sealed class BridgeDispatcher : IDisposable
     private async Task<object> RunCommissioningStepAsync(JsonElement p)
     {
         string stepId = GetStr(p, "stepId");
-        bool allowWithoutCamera = p.ValueKind == JsonValueKind.Object &&
-                                  p.TryGetProperty("allowWithoutCamera", out var awc) &&
-                                  awc.GetBoolean();
+        bool allowWithoutCamera = !(p.ValueKind == JsonValueKind.Object &&
+                                    p.TryGetProperty("allowWithoutCamera", out var awc) &&
+                                    awc.ValueKind == JsonValueKind.False);
         bool bypassSimulation = p.ValueKind == JsonValueKind.Object &&
                                 p.TryGetProperty("bypassSimulation", out var bsim) &&
                                 bsim.GetBoolean();
@@ -1068,7 +1078,7 @@ public sealed class BridgeDispatcher : IDisposable
         if (string.Equals(stepId, "env_dlls", StringComparison.OrdinalIgnoreCase))
         {
             string? gtsPath = FindGtsDllForCurrentProfile();
-            string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
+            string? mvPath = FindMvCameraDllForCurrentProfile();
             bool gtsOk = gtsPath != null;
             bool mvOk = mvPath != null;
 
@@ -1369,6 +1379,76 @@ public sealed class BridgeDispatcher : IDisposable
         throw new InvalidOperationException($"Passo desconhecido ou manual: {stepId}");
     }
 
+    private Task<object?> PickMvCameraDllOnUiAsync()
+    {
+        var tcs = new TaskCompletionSource<object?>();
+        _ownerForm.BeginInvoke(() =>
+        {
+            try
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = "Seleccionar MvCameraControl.dll (64-bit / Win64_x64)",
+                    Filter = "Hikvision MVS (MvCameraControl.dll)|MvCameraControl.dll|Bibliotecas DLL (*.dll)|*.dll",
+                    FileName = HikvisionNativeBridge.DllName,
+                    CheckFileExists = true
+                };
+
+                if (dlg.ShowDialog(_ownerForm) != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    tcs.SetResult(new
+                    {
+                        cancelled = true,
+                        mvAvailable = FindMvCameraDllForCurrentProfile() != null,
+                        path = (string?)null,
+                        message = "Selecção cancelada.",
+                        snapshot = BuildCommissioningSnapshot()
+                    });
+                    return;
+                }
+
+                string selected = Path.GetFullPath(dlg.FileName);
+                if (HikvisionNativeBridge.IsExplicitly32BitPe(selected))
+                {
+                    tcs.SetResult(new
+                    {
+                        cancelled = false,
+                        mvAvailable = FindMvCameraDllForCurrentProfile() != null,
+                        path = selected,
+                        error = "O ficheiro seleccionado é 32-bit (x86). Selecciona a versão 64-bit (ex: Win64_x64\\MvCameraControl.dll).",
+                        snapshot = BuildCommissioningSnapshot()
+                    });
+                    return;
+                }
+
+                _settings.CustomMvCameraDllPath = selected;
+                string? dir = Path.GetDirectoryName(selected);
+                if (!string.IsNullOrWhiteSpace(dir) &&
+                    !_settings.NativeDllSearchFolders.Any(f => string.Equals(f.Trim().TrimEnd('\\', '/'), dir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)))
+                {
+                    _settings.NativeDllSearchFolders.Add(dir);
+                }
+                SaveSettings();
+                AppendLog($"Biblioteca Hikvision MvCameraControl.dll configurada: {selected}");
+
+                string? resolved = FindMvCameraDllForCurrentProfile();
+                tcs.SetResult(new
+                {
+                    cancelled = false,
+                    mvAvailable = resolved != null,
+                    path = resolved ?? selected,
+                    message = $"MvCameraControl.dll x64 configurada com sucesso: {resolved ?? selected}",
+                    snapshot = BuildCommissioningSnapshot()
+                });
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
     private CommissioningSnapshot ResetCommissioning()
     {
         var rec = GetOrCreateCommissioningRecord(_activeProfile.Id);
@@ -1499,7 +1579,7 @@ public sealed class BridgeDispatcher : IDisposable
     private Task<object> ExportDiagnosticsOnUiAsync()
     {
         string? gtsPath = FindGtsDllForCurrentProfile();
-        string? mvPath = HikvisionNativeBridge.FindMvCameraDllPath(_activeProfile.SourceFolderPath);
+        string? mvPath = FindMvCameraDllForCurrentProfile();
         _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
 
         var report = CommissioningService.BuildDiagnosticReport(
@@ -1573,7 +1653,10 @@ public sealed class BridgeDispatcher : IDisposable
     {
         if (hardware)
         {
-            var cam = new HikvisionCameraService(_activeProfile.SourceFolderPath);
+            var cam = new HikvisionCameraService(
+                _activeProfile.SourceFolderPath,
+                GetNativeDllSearchFolders(),
+                _settings.CustomMvCameraDllPath);
             bool ok = await cam.ConnectAsync(_camera.Parameters);
             if (!ok)
             {
@@ -1598,7 +1681,7 @@ public sealed class BridgeDispatcher : IDisposable
             isConnected = _camera.IsConnected,
             statusMessage = _camera.StatusMessage,
             parameters = _camera.Parameters,
-            mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath)
+            mvAvailable = FindMvCameraDllForCurrentProfile() != null
         };
     }
 
@@ -1646,7 +1729,7 @@ public sealed class BridgeDispatcher : IDisposable
             detectedMark = detected,
             isHardware = _camera.IsHardware,
             statusMessage = _camera.StatusMessage,
-            mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
+            mvAvailable = FindMvCameraDllForCurrentProfile() != null,
             parameters = _camera.Parameters
         };
     }
@@ -1704,7 +1787,7 @@ public sealed class BridgeDispatcher : IDisposable
             if (dllPath == null)
                 throw new InvalidOperationException("Ficheiro gts.dll não encontrado na pasta da aplicação nem na pasta TPS.");
 
-            var nativeApi = new NativeGtsApi(_activeProfile.SourceFolderPath);
+            var nativeApi = new NativeGtsApi(_activeProfile.SourceFolderPath, GetNativeDllSearchFolders());
             if (!nativeApi.EnsureLoaded(out dllPath))
                 throw new InvalidOperationException("Falha ao carregar gts.dll (verifique se a versão é 64-bit x64).");
 
@@ -1806,7 +1889,7 @@ public sealed class BridgeDispatcher : IDisposable
         {
             gtsAvailable = dllPath != null,
             gtsDllPath = dllPath,
-            mvAvailable = HikvisionNativeBridge.IsMvCameraDllAvailable(_activeProfile.SourceFolderPath),
+            mvAvailable = FindMvCameraDllForCurrentProfile() != null,
             cardConnected = st.Mode == ControllerMode.GtsHardware && st.RunState != MachineRunState.Disconnected,
             mode = st.Mode,
             safetyOptions = _hardwareSafety,
@@ -2085,6 +2168,14 @@ public sealed class BridgeDispatcher : IDisposable
         string normManaged = Path.GetFullPath(managedDir.Trim()).TrimEnd('\\', '/');
         if (!_settings.ImportedTpsFolders.Any(f => string.Equals(f.Trim().TrimEnd('\\', '/'), normManaged, StringComparison.OrdinalIgnoreCase)))
             _settings.ImportedTpsFolders.Add(managedDir);
+
+        // Remember the original scanned TPS installation folder so gts.dll / MvCameraControl.dll beside TPSCuttingStudio.exe stay discoverable
+        if (!candidate.IsFromZip && !string.IsNullOrWhiteSpace(candidate.SourcePath) && Directory.Exists(candidate.SourcePath))
+        {
+            string normOrig = Path.GetFullPath(candidate.SourcePath.Trim()).TrimEnd('\\', '/');
+            if (!_settings.NativeDllSearchFolders.Any(f => string.Equals(f.Trim().TrimEnd('\\', '/'), normOrig, StringComparison.OrdinalIgnoreCase)))
+                _settings.NativeDllSearchFolders.Add(normOrig);
+        }
 
         _settings.ActiveProfileId = _activeProfile.Id;
         SaveSettings();

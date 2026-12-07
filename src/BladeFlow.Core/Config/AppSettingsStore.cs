@@ -62,6 +62,8 @@ public sealed class AppSettings
 {
     public string? ActiveProfileId { get; set; }
     public List<string> ImportedTpsFolders { get; set; } = new();
+    public List<string> NativeDllSearchFolders { get; set; } = new();
+    public string? CustomMvCameraDllPath { get; set; }
     public bool TechnicianMode { get; set; } = false;
     public List<string> ProductionApprovedProfiles { get; set; } = new();
     public List<string> CalibratedProfiles { get; set; } = new();
@@ -141,7 +143,9 @@ public sealed class AppSettingsStore
                 return new AppSettings();
 
             loaded.ImportedTpsFolders ??= new List<string>();
+            loaded.NativeDllSearchFolders ??= new List<string>();
             loaded.ProductionApprovedProfiles ??= new List<string>();
+            loaded.CalibratedProfiles ??= new List<string>();
             loaded.CustomMachinePresets ??= new List<CustomMachinePresetRecord>();
             loaded.HiddenAutoDetectedFolders ??= new List<string>();
             loaded.ProfileNamesById ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

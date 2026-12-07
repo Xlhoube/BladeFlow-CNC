@@ -833,7 +833,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.28',
+          appVersion: '0.7.29',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1509,6 +1509,15 @@ class NativeBridge {
           verifiedAtUtc: status === 'Pending' ? null : new Date().toISOString(),
         };
         return this.buildMockCommissioning();
+      }
+      case 'commissioning.pickMvDll': {
+        return {
+          cancelled: false,
+          mvAvailable: true,
+          path: 'C:\\Program Files (x86)\\Common Files\\MVS\\Runtime\\Win64_x64\\MvCameraControl.dll',
+          message: 'Modo demo web: MvCameraControl.dll (Simulada) configurada.',
+          snapshot: this.buildMockCommissioning(),
+        };
       }
       case 'commissioning.runStep': {
         const pid = this.mockActiveProfile.id;

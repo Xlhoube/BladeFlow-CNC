@@ -25,8 +25,8 @@ public static class CommissioningService
             "env_dlls",
             1,
             "Ambiente 64-bit e DLLs (GTS & Hikvision)",
-            "Confirmar que as bibliotecas nativas x64 gts.dll (Googoltech) e MvCameraControl.dll (Hikvision MVS) estão acessíveis no PC da máquina.",
-            "Sem ambas as bibliotecas x64 carregadas, apenas o modo de simulação pode ser usado."
+            "Confirmar que o programa corre em 64-bit e que gts.dll (Googoltech — obrigatória) está acessível. MvCameraControl.dll (Hikvision CCD) é opcional se a máquina não usar câmara CCD.",
+            "Sem gts.dll (64-bit) carregada, apenas o modo de simulação pode ser usado. MvCameraControl.dll só é necessária para a câmara CCD (Passo 8)."
         ),
         new(
             "gts_readonly",
@@ -201,7 +201,7 @@ public static class CommissioningService
         string? gtsDllPath,
         bool mvAvailable,
         string? mvDllPath,
-        bool allowWithoutCamera = false)
+        bool allowWithoutCamera = true)
     {
         var checks = new List<string>
         {
@@ -214,7 +214,7 @@ public static class CommissioningService
             mvAvailable
                 ? $"Hikvision MvCameraControl.dll x64 encontrada: {mvDllPath}"
                 : allowWithoutCamera
-                    ? "Hikvision MvCameraControl.dll ausente — dispensada pelo técnico (máquina sem CCD)"
+                    ? "Aviso (opcional): Hikvision MvCameraControl.dll ausente — movimento GTS pronto; instala o Hikvision MVS x64 ou usa 'Localizar MvCameraControl.dll...' apenas se a máquina tiver câmara CCD."
                     : "Hikvision MvCameraControl.dll NÃO encontrada (instalar MVS Runtime x64 ou avançar sem CCD se não tiver câmara)"
         };
 
@@ -232,14 +232,18 @@ public static class CommissioningService
             return new StepCheckOutcome(false, CommissioningStepStatus.Failed, msg, checks, "MvCameraControl.dll ausente");
         }
 
-        string okNote = allowWithoutCamera && !mvAvailable
-            ? $"gts.dll OK ({gtsDllPath}); sem câmara CCD."
+        string okMsg = !mvAvailable
+            ? "Passo 1 validado — gts.dll x64 pronta (MvCameraControl.dll ausente; câmara CCD opcional)."
+            : "Passo 1 validado e bloqueado — bibliotecas nativas GTS e Hikvision CCD prontas.";
+
+        string okNote = !mvAvailable
+            ? $"gts.dll OK ({gtsDllPath}) · sem MvCameraControl.dll (CCD opcional)"
             : $"gts.dll OK ({gtsDllPath}) · MvCameraControl.dll OK ({mvDllPath})";
 
         return new StepCheckOutcome(
             true,
             CommissioningStepStatus.Passed,
-            "Passo 1 validado e bloqueado — bibliotecas nativas prontas.",
+            okMsg,
             checks,
             okNote);
     }
@@ -418,9 +422,11 @@ public static class CommissioningService
         {
             case "env_dlls":
             {
-                bool ok = gtsAvailable && mvAvailable;
+                bool ok = gtsAvailable;
                 string gtsTxt = gtsAvailable ? $"gts.dll OK ({gtsDllPath})" : "gts.dll ausente";
-                string mvTxt = mvAvailable ? $"MvCameraControl.dll OK ({mvDllPath})" : "MvCameraControl.dll ausente";
+                string mvTxt = mvAvailable
+                    ? $"MvCameraControl.dll OK ({mvDllPath})"
+                    : "MvCameraControl.dll ausente (câmara CCD opcional)";
                 return (ok, $"{gtsTxt} · {mvTxt}");
             }
             case "gts_readonly":

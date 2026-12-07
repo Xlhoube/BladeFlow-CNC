@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileDown,
+  FolderOpen,
   Lock,
   Play,
   RefreshCw,
@@ -36,11 +37,13 @@ interface CommissioningModalProps {
   profile: MachineProfile;
   state: ControllerState;
   alignment: AlignmentResultDto | null;
+  mvAvailable?: boolean;
   productionReady: boolean;
   mandatoryOnboarding?: boolean;
   exportResult: DiagnosticExportResultDto | null;
   onSetStep: (stepId: string, status: CommissioningStepStatus, note: string) => void | Promise<void>;
   onRunStep: (stepId: string, opts?: Record<string, unknown>) => Promise<CommissioningStepRunResultDto | null>;
+  onPickMvDll?: () => Promise<{ cancelled?: boolean; mvAvailable?: boolean; path?: string | null; message?: string; error?: string } | null>;
   onBypassAllForSimulation: () => Promise<void>;
   onUpdateSafetyOptions: (opts: {
     monitorOnly?: boolean;
@@ -104,11 +107,13 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   profile,
   state,
   alignment,
+  mvAvailable = false,
   productionReady,
   mandatoryOnboarding = false,
   exportResult,
   onSetStep,
   onRunStep,
+  onPickMvDll,
   onBypassAllForSimulation,
   onUpdateSafetyOptions,
   onSetServo,
@@ -133,6 +138,8 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
     return firstOpen >= 0 ? firstOpen : 0;
   });
   const [runningStepId, setRunningStepId] = useState<string | null>(null);
+  const [pickingMvDll, setPickingMvDll] = useState(false);
+  const [mvDllFeedback, setMvDllFeedback] = useState<string | null>(null);
   const [runResults, setRunResults] = useState<Record<string, CommissioningStepRunResultDto>>({});
   const [stepError, setStepError] = useState<string | null>(null);
 
@@ -276,6 +283,26 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
       return null;
     } finally {
       setRunningStepId(null);
+    }
+  };
+
+  const handlePickMvDll = async () => {
+    if (!onPickMvDll) return;
+    setPickingMvDll(true);
+    setStepError(null);
+    setMvDllFeedback(null);
+    try {
+      const res = await onPickMvDll();
+      if (!res || res.cancelled) return;
+      if (res.error) {
+        setStepError(res.error);
+      } else if (res.message) {
+        setMvDllFeedback(res.message);
+      }
+    } catch (err) {
+      setStepError(err instanceof Error ? err.message : 'Falha ao localizar MvCameraControl.dll.');
+    } finally {
+      setPickingMvDll(false);
     }
   };
 
@@ -693,6 +720,26 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                     <div className="text-[11px] text-emerald-100/90 font-mono">
                       Registo: {currentStep.operatorNote || currentStep.autoCheckDetail}
                     </div>
+                    {currentStep.id === 'env_dlls' && !mvAvailable && onPickMvDll && (
+                      <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                        <span>
+                          <b>Nota CCD (opcional):</b> <code className="text-amber-100">MvCameraControl.dll</code> não foi detectada. A placa GTS está pronta; se esta máquina tiver câmara CCD Hikvision, indica a localização da DLL.
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="wizard-pick-mv-dll-passed"
+                          disabled={pickingMvDll}
+                          onClick={() => void handlePickMvDll()}
+                          className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-600/80 hover:bg-amber-500 text-white text-[11px] font-semibold shrink-0"
+                        >
+                          <FolderOpen size={12} />
+                          <span>{pickingMvDll ? 'A abrir...' : 'Localizar MvCameraControl.dll...'}</span>
+                        </button>
+                      </div>
+                    )}
+                    {mvDllFeedback && currentStep.id === 'env_dlls' && (
+                      <div className="text-[11px] text-cyan-300 font-semibold">{mvDllFeedback}</div>
+                    )}
                     {activeStepIdx + 1 < snapshot.steps.length && (
                       <div className="pt-1">
                         <button
@@ -734,11 +781,14 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                     {currentStep.id === 'env_dlls' && (
                       <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
                         <div className="text-xs text-slate-300">
-                          O assistente vai verificar se o programa corre em 64-bit e procurar <code className="text-cyan-300">gts.dll</code> e <code className="text-cyan-300">MvCameraControl.dll</code>.
+                          O assistente verifica se o programa corre em 64-bit e confirma <code className="text-cyan-300">gts.dll</code> (obrigatória para a placa GTS). <code className="text-cyan-300">MvCameraControl.dll</code> (Hikvision CCD) é opcional e só é necessária no Passo 8 caso a máquina tenha câmara CCD.
                         </div>
                         <div className="text-[11px] text-slate-400">
                           Estado actual: <span className="text-slate-200">{currentStep.autoCheckDetail}</span>
                         </div>
+                        {mvDllFeedback && (
+                          <div className="text-[11px] text-emerald-300 font-semibold">{mvDllFeedback}</div>
+                        )}
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
@@ -757,15 +807,16 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                             </span>
                           </button>
 
-                          {currentRunResult?.gtsAvailable && !currentRunResult?.mvAvailable && (
+                          {!mvAvailable && onPickMvDll && (
                             <button
                               type="button"
-                              data-testid="wizard-skip-cam-env_dlls"
-                              disabled={runningStepId === 'env_dlls'}
-                              onClick={() => void execRunStep('env_dlls', { allowWithoutCamera: true })}
-                              className="px-3 py-2 rounded-lg bg-amber-600/80 hover:bg-amber-500 text-white text-xs font-semibold transition"
+                              data-testid="wizard-pick-mv-dll"
+                              disabled={pickingMvDll || runningStepId === 'env_dlls'}
+                              onClick={() => void handlePickMvDll()}
+                              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-amber-500/40 text-amber-200 text-xs font-semibold transition"
                             >
-                              Avançar sem Câmara CCD (Só GTS)
+                              <FolderOpen size={13} />
+                              <span>{pickingMvDll ? 'A abrir...' : 'Localizar MvCameraControl.dll...'}</span>
                             </button>
                           )}
 
@@ -1547,6 +1598,28 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                         <div className="text-xs text-slate-300">
                           Este passo liga a câmara Hikvision MVS e executa a leitura/alinhamento das marcas (erro máximo admissível ≤ 0.50 mm).
                         </div>
+                        {!mvAvailable && (
+                          <div className="bg-amber-500/10 border border-amber-500/35 rounded-md p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                            <span>
+                              <code className="text-amber-100">MvCameraControl.dll</code> (x64) ainda não foi encontrada neste PC. Se a máquina tiver câmara CCD Hikvision, indica a localização da DLL ou instala o Hikvision MVS x64; caso contrário, usa <b>Concluir sem Câmara CCD</b>.
+                            </span>
+                            {onPickMvDll && (
+                              <button
+                                type="button"
+                                data-testid="wizard-pick-mv-dll-step8"
+                                disabled={pickingMvDll}
+                                onClick={() => void handlePickMvDll()}
+                                className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-600/80 hover:bg-amber-500 text-white text-[11px] font-semibold shrink-0"
+                              >
+                                <FolderOpen size={12} />
+                                <span>{pickingMvDll ? 'A abrir...' : 'Localizar MvCameraControl.dll...'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {mvDllFeedback && (
+                          <div className="text-[11px] text-emerald-300 font-semibold">{mvDllFeedback}</div>
+                        )}
                         {alignment && (
                           <div className="text-xs font-mono bg-[#0b0f17] border border-[#263248] rounded p-2.5 text-slate-200">
                             Alinhamento: {alignment.success ? 'OK' : 'Falhou'} · Marcas: {alignment.marksUsed} · Erro máx.: {alignment.maxResidualMm.toFixed(3)} mm

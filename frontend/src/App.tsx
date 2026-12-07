@@ -44,7 +44,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.28');
+  const [appVersion, setAppVersion] = useState<string>('0.7.29');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -1254,6 +1254,22 @@ export const App: React.FC = () => {
     return res ?? null;
   };
 
+  const handlePickMvDll = async () => {
+    const res = await bridge.invoke<{
+      cancelled?: boolean;
+      mvAvailable?: boolean;
+      path?: string | null;
+      message?: string;
+      error?: string;
+      snapshot?: CommissioningSnapshotDto;
+    }>('commissioning.pickMvDll');
+    if (res) {
+      if (typeof res.mvAvailable === 'boolean') setMvAvailable(res.mvAvailable);
+      if (res.snapshot) setCommissioning(res.snapshot);
+    }
+    return res ?? null;
+  };
+
   const handleBypassAllCommissioningForSimulation = async () => {
     const snap = await bridge.invoke<CommissioningSnapshotDto>('commissioning.completeForSimulation');
     if (snap) setCommissioning(snap);
@@ -1484,11 +1500,13 @@ export const App: React.FC = () => {
           profile={activeProfile}
           state={state}
           alignment={alignment}
+          mvAvailable={mvAvailable}
           productionReady={productionReady}
           mandatoryOnboarding={mandatoryCommissioning}
           exportResult={diagExportResult}
           onSetStep={handleSetCommissioningStep}
           onRunStep={handleRunCommissioningStep}
+          onPickMvDll={handlePickMvDll}
           onBypassAllForSimulation={handleBypassAllCommissioningForSimulation}
           onUpdateSafetyOptions={async (opts) => {
             await bridge.invoke('motion.setSafetyOptions', opts);

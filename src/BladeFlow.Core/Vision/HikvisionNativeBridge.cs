@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -85,25 +86,197 @@ public static class HikvisionNativeBridge
         public uint[] nReserved;
     }
 
-    public static string? FindMvCameraDllPath(string? profileSourceFolder = null)
+    private const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
+    private const uint LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
+    /// <summary>
+    /// Returns true only if the file is a valid PE executable explicitly compiled for 32-bit x86 (0x014C).
+    /// Non-PE or tiny test sentinel files return false so unit tests using placeholder files still work.
+    /// </summary>
+    public static bool IsExplicitly32BitPe(string filePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return false;
+
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length < 64)
+                return false;
+
+            using var br = new BinaryReader(fs);
+            if (br.ReadUInt16() != 0x5A4D) // "MZ"
+                return false;
+
+            fs.Seek(0x3C, SeekOrigin.Begin);
+            int peOffset = br.ReadInt32();
+            if (peOffset < 0 || peOffset + 6 > fs.Length)
+                return false;
+
+            fs.Seek(peOffset, SeekOrigin.Begin);
+            if (br.ReadUInt32() != 0x00004550) // "PE\0\0"
+                return false;
+
+            ushort machine = br.ReadUInt16();
+            return machine == 0x014C; // IMAGE_FILE_MACHINE_I386 (32-bit)
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryLoadMvCameraLibrary(string dllPath)
+    {
+        if (string.IsNullOrWhiteSpace(dllPath))
+            return false;
+
+        if (OperatingSystem.IsWindows() && Path.IsPathRooted(dllPath) && File.Exists(dllPath))
+        {
+            if (IsExplicitly32BitPe(dllPath))
+                return false;
+
+            IntPtr h = LoadLibraryExW(
+                dllPath,
+                IntPtr.Zero,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (h != IntPtr.Zero)
+                return true;
+        }
+
+        return NativeLibrary.TryLoad(dllPath, out _);
+    }
+
+    public static string? FindMvCameraDllPath(
+        string? profileSourceFolder = null,
+        IEnumerable<string>? additionalSearchFolders = null,
+        string? customDllPath = null)
     {
         if (!OperatingSystem.IsWindows()) return null;
 
-        string local = Path.Combine(AppContext.BaseDirectory, DllName);
-        if (File.Exists(local)) return local;
+        // 1. Explicit user-configured path (file or folder)
+        string? hit = ProbeFileOrDirectory(customDllPath);
+        if (hit != null) return hit;
 
-        if (!string.IsNullOrWhiteSpace(profileSourceFolder))
+        // 2. Beside BladeFlow.App.exe and bundled Parameter Library
+        hit = ProbeCandidateFile(Path.Combine(AppContext.BaseDirectory, DllName));
+        if (hit != null) return hit;
+
+        hit = ProbeCandidateFile(Path.Combine(AppContext.BaseDirectory, "Parameter Library", DllName));
+        if (hit != null) return hit;
+
+        // 3. Active machine profile folder & parent/grandparent TPS installation folder
+        hit = ProbeFolderAndAncestors(profileSourceFolder);
+        if (hit != null) return hit;
+
+        // 4. Additional imported/remembered TPS search folders
+        if (additionalSearchFolders != null)
         {
-            var parent = Directory.GetParent(profileSourceFolder);
-            if (parent != null)
+            foreach (string folder in additionalSearchFolders)
             {
-                string besideTps = Path.Combine(parent.FullName, DllName);
-                if (File.Exists(besideTps)) return besideTps;
+                hit = ProbeFolderAndAncestors(folder);
+                if (hit != null) return hit;
             }
         }
 
-        string mvsCommon = @"C:\Program Files (x86)\Common Files\MVS\Runtime\Win64_x64\" + DllName;
-        if (File.Exists(mvsCommon)) return mvsCommon;
+        // 5. Hikvision MVS official environment variables (MVCAM_COMMON_RUNENV, MVS_HOME, etc.)
+        foreach (string envName in new[] { "MVCAM_COMMON_RUNENV", "MVCAM_MVS_PATH", "MVS_HOME" })
+        {
+            string? envVal = Environment.GetEnvironmentVariable(envName);
+            if (string.IsNullOrWhiteSpace(envVal)) continue;
+
+            string cleanEnv = envVal.Trim().Trim('"').TrimEnd('\\', '/');
+            foreach (string rel in new[] { "Win64_x64", "win64", @"Runtime\Win64_x64", @"Development\Bin\win64", "" })
+            {
+                string candidate = string.IsNullOrEmpty(rel)
+                    ? Path.Combine(cleanEnv, DllName)
+                    : Path.Combine(cleanEnv, rel, DllName);
+                hit = ProbeCandidateFile(candidate);
+                if (hit != null) return hit;
+            }
+        }
+
+        // 6. Standard Hikvision MVS 64-bit Runtime & SDK paths (x86 Common Files, x64 Common Files, Program Files, D:\)
+        var mvsDirs = new List<string>
+        {
+            @"C:\Program Files (x86)\Common Files\MVS\Runtime\Win64_x64",
+            @"C:\Program Files\Common Files\MVS\Runtime\Win64_x64",
+            @"C:\Program Files\MVS\Runtime\Win64_x64",
+            @"C:\Program Files (x86)\MVS\Runtime\Win64_x64",
+            @"C:\Program Files\MVS\Development\Bin\win64",
+            @"C:\Program Files (x86)\MVS\Development\Bin\win64",
+            @"D:\Program Files (x86)\Common Files\MVS\Runtime\Win64_x64",
+            @"D:\Program Files\Common Files\MVS\Runtime\Win64_x64",
+            @"D:\MVS\Runtime\Win64_x64"
+        };
+
+        string commonPf = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
+        string commonPfX86 = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86);
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pfX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        foreach (string root in new[] { commonPfX86, commonPf, pf, pfX86 })
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            mvsDirs.Add(Path.Combine(root, "MVS", "Runtime", "Win64_x64"));
+            mvsDirs.Add(Path.Combine(root, "MVS", "Development", "Bin", "win64"));
+        }
+
+        foreach (string dir in mvsDirs)
+        {
+            hit = ProbeCandidateFile(Path.Combine(dir, DllName));
+            if (hit != null) return hit;
+        }
+
+        // 7. Standard TPS Studio installation folders across common drives
+        foreach (string drive in new[] { @"C:\", @"D:\", @"E:\" })
+        {
+            foreach (string name in new[] { "TPS", "TPSStudio", "TPSCuttingStudio", "TPS_Studio", "TPSTech" })
+            {
+                string tpsDir = Path.Combine(drive, name);
+                hit = ProbeFolderDirectAndSubdirs(tpsDir);
+                if (hit != null) return hit;
+            }
+        }
+
+        foreach (string pfRoot in new[] { pf, pfX86 })
+        {
+            if (string.IsNullOrWhiteSpace(pfRoot) || !Directory.Exists(pfRoot)) continue;
+            try
+            {
+                foreach (string dir in Directory.EnumerateDirectories(pfRoot, "*TPS*"))
+                {
+                    hit = ProbeFolderDirectAndSubdirs(dir);
+                    if (hit != null) return hit;
+                }
+            }
+            catch
+            {
+                // Ignore restricted directories
+            }
+        }
+
+        // 8. System32 & PATH entries
+        string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        if (!string.IsNullOrWhiteSpace(sysDir))
+        {
+            hit = ProbeCandidateFile(Path.Combine(sysDir, DllName));
+            if (hit != null) return hit;
+        }
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (string rawDir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string cleanDir = rawDir.Trim().Trim('"');
+                if (string.IsNullOrEmpty(cleanDir)) continue;
+                hit = ProbeCandidateFile(Path.Combine(cleanDir, DllName));
+                if (hit != null) return hit;
+            }
+        }
 
         if (NativeLibrary.TryLoad(DllName, out nint handle))
         {
@@ -114,8 +287,117 @@ public static class HikvisionNativeBridge
         return null;
     }
 
-    public static bool IsMvCameraDllAvailable(string? profileSourceFolder = null)
-        => FindMvCameraDllPath(profileSourceFolder) != null;
+    private static string? ProbeCandidateFile(string? candidatePath)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath))
+            return null;
+
+        try
+        {
+            if (File.Exists(candidatePath) && !IsExplicitly32BitPe(candidatePath))
+                return Path.GetFullPath(candidatePath);
+        }
+        catch
+        {
+            // Ignore invalid paths
+        }
+
+        return null;
+    }
+
+    private static string? ProbeFileOrDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        string clean = path.Trim().Trim('"').TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(clean))
+            return null;
+
+        try
+        {
+            if (File.Exists(clean))
+                return IsExplicitly32BitPe(clean) ? null : Path.GetFullPath(clean);
+
+            if (Directory.Exists(clean))
+                return ProbeFolderDirectAndSubdirs(clean);
+        }
+        catch
+        {
+            // Ignore invalid paths
+        }
+
+        return null;
+    }
+
+    private static string? ProbeFolderDirectAndSubdirs(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir))
+            return null;
+
+        try
+        {
+            if (!Directory.Exists(dir))
+                return null;
+
+            foreach (string rel in new[] { "", "x64", "bin", "Win64_x64", @"Runtime\Win64_x64" })
+            {
+                string candidate = string.IsNullOrEmpty(rel)
+                    ? Path.Combine(dir, DllName)
+                    : Path.Combine(dir, rel, DllName);
+                string? hit = ProbeCandidateFile(candidate);
+                if (hit != null) return hit;
+            }
+        }
+        catch
+        {
+            // Ignore malformed or inaccessible directories
+        }
+
+        return null;
+    }
+
+    private static string? ProbeFolderAndAncestors(string? folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return null;
+
+        string clean = folderPath.Trim().Trim('"').TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(clean))
+            return null;
+
+        try
+        {
+            string? hit = ProbeFolderDirectAndSubdirs(clean);
+            if (hit != null) return hit;
+
+            var parent = Directory.GetParent(clean);
+            if (parent != null)
+            {
+                hit = ProbeFolderDirectAndSubdirs(parent.FullName);
+                if (hit != null) return hit;
+
+                var grandParent = parent.Parent;
+                if (grandParent != null)
+                {
+                    hit = ProbeCandidateFile(Path.Combine(grandParent.FullName, DllName));
+                    if (hit != null) return hit;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed path strings
+        }
+
+        return null;
+    }
+
+    public static bool IsMvCameraDllAvailable(
+        string? profileSourceFolder = null,
+        IEnumerable<string>? additionalSearchFolders = null,
+        string? customDllPath = null)
+        => FindMvCameraDllPath(profileSourceFolder, additionalSearchFolders, customDllPath) != null;
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int MV_CC_EnumDevices(uint nTLayerType, ref MV_CC_DEVICE_INFO_LIST pstDevList);
