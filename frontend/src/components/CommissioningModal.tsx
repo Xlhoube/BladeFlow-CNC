@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type {
   AlignmentResultDto,
+  CameraFrameDto,
   CommissioningSnapshotDto,
   CommissioningStepDto,
   CommissioningStepRunResultDto,
@@ -29,6 +30,7 @@ import type {
   DiagnosticExportResultDto,
   MachineProfile,
 } from '../types/cnc';
+import { bridge } from '../bridge/nativeBridge';
 import { resolveProfileVacuumGrid } from '../constants/vacuum';
 import { getToolLabel, toolSupportsAki } from '../constants/tools';
 
@@ -230,13 +232,64 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   const [busyProdReady, setBusyProdReady] = useState(false);
   const [busyBypassAll, setBusyBypassAll] = useState(false);
 
+  // Step 8 live camera preview test state
+  const [camTestBusy, setCamTestBusy] = useState(false);
+  const [camTestConnected, setCamTestConnected] = useState(false);
+  const [camTestStatus, setCamTestStatus] = useState<string | null>(null);
+  const [camPreviewFrame, setCamPreviewFrame] = useState<CameraFrameDto | null>(null);
+  const camCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const prevStepStatusRef = useRef<Record<string, CommissioningStepStatus>>({});
 
   useEffect(() => {
     setTestedJogDirs({ ...EMPTY_JOG_DIRS });
     setAkiTested(false);
     setAkiSavedMsg(null);
+    setCamTestConnected(false);
+    setCamTestStatus(null);
+    setCamPreviewFrame(null);
   }, [snapshot.profileId]);
+
+  useEffect(() => {
+    const canvas = camCanvasRef.current;
+    if (!canvas || !camPreviewFrame?.grayBase64) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(0, 0, w, h);
+
+    const bin = atob(camPreviewFrame.grayBase64);
+    const fw = camPreviewFrame.width;
+    const fh = camPreviewFrame.height;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = fw;
+    offscreen.height = fh;
+    const octx = offscreen.getContext('2d');
+    if (octx) {
+      const img = octx.createImageData(fw, fh);
+      for (let i = 0; i < fw * fh && i < bin.length; i++) {
+        const v = bin.charCodeAt(i);
+        img.data[i * 4] = v;
+        img.data[i * 4 + 1] = v;
+        img.data[i * 4 + 2] = v;
+        img.data[i * 4 + 3] = 255;
+      }
+      octx.putImageData(img, 0, 0);
+      ctx.drawImage(offscreen, 0, 0, w, h);
+    }
+
+    ctx.strokeStyle = 'rgba(6, 182, 212, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w / 2, 0);
+    ctx.lineTo(w / 2, h);
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+  }, [camPreviewFrame]);
 
   useEffect(() => {
     setAkiXInput((profile.autoToolHeightX ?? 0).toFixed(1));
@@ -337,6 +390,38 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
       setStepError(err instanceof Error ? err.message : 'Falha ao localizar MvCameraControl.dll.');
     } finally {
       setPickingMvDll(false);
+    }
+  };
+
+  const handleTestCameraPreview = async (connectHardwareFirst: boolean) => {
+    setCamTestBusy(true);
+    setStepError(null);
+    try {
+      if (connectHardwareFirst || !camTestConnected) {
+        const connRes = await bridge.invoke<{
+          isHardware?: boolean;
+          isConnected?: boolean;
+          statusMessage?: string;
+        }>('ccd.connect', { hardware: true });
+        setCamTestConnected(Boolean(connRes?.isConnected));
+        if (connRes?.statusMessage) {
+          setCamTestStatus(connRes.statusMessage);
+        }
+      }
+
+      const frame = await bridge.invoke<CameraFrameDto>('ccd.captureFrame');
+      if (frame) {
+        setCamPreviewFrame(frame);
+        if (frame.statusMessage) setCamTestStatus(frame.statusMessage);
+        if (frame.isHardware) setCamTestConnected(true);
+      }
+    } catch (err) {
+      setCamTestConnected(false);
+      setStepError(
+        err instanceof Error ? err.message : 'Falha ao ligar ou capturar imagem da câmara Hikvision.'
+      );
+    } finally {
+      setCamTestBusy(false);
     }
   };
 
@@ -2002,16 +2087,41 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            data-testid="wizard-run-ccd_alignment"
-                            disabled={runningStepId === 'ccd_alignment'}
-                            onClick={() => void execRunStep('ccd_alignment')}
-                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                            data-testid="wizard-test-camera-step8"
+                            disabled={camTestBusy || runningStepId === 'ccd_alignment'}
+                            onClick={() => void handleTestCameraPreview(true)}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition"
                           >
                             <Camera size={14} />
                             <span>
+                              {camTestBusy
+                                ? 'A ligar câmara...'
+                                : '1. Ligar e Testar Câmara (Ver Imagem)'}
+                            </span>
+                          </button>
+                          {camTestConnected && (
+                            <button
+                              type="button"
+                              disabled={camTestBusy}
+                              onClick={() => void handleTestCameraPreview(false)}
+                              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#161f30] hover:bg-[#243049] border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition"
+                            >
+                              <RefreshCw size={13} />
+                              <span>Actualizar Imagem</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="wizard-run-ccd_alignment"
+                            disabled={camTestBusy || runningStepId === 'ccd_alignment'}
+                            onClick={() => void execRunStep('ccd_alignment')}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          >
+                            <Play size={14} />
+                            <span>
                               {runningStepId === 'ccd_alignment'
                                 ? 'A ler marcas CCD...'
-                                : 'Ligar Câmara & Executar Alinhamento CCD'}
+                                : '2. Executar Alinhamento CCD (4 Marcas)'}
                             </span>
                           </button>
                           <button
@@ -2036,6 +2146,35 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                             <span>Marcar Falha</span>
                           </button>
                         </div>
+
+                        {(camTestStatus || camPreviewFrame) && (
+                          <div className="bg-[#0b0f17] border border-[#263248] rounded-lg p-3 flex flex-col sm:flex-row gap-3 items-start">
+                            <canvas
+                              ref={camCanvasRef}
+                              width={320}
+                              height={240}
+                              data-testid="wizard-camera-preview-canvas"
+                              className="w-[240px] h-[180px] rounded border border-[#2d3b55] bg-[#090d14] shrink-0"
+                            />
+                            <div className="text-[11px] font-mono text-slate-300 space-y-1">
+                              <div>
+                                Estado Câmara:{' '}
+                                <strong className={camTestConnected ? 'text-emerald-400' : 'text-amber-300'}>
+                                  {camTestConnected ? 'Ligada (Hardware MVS)' : 'Desligada'}
+                                </strong>
+                              </div>
+                              {camTestStatus && (
+                                <div className="text-slate-400">{camTestStatus}</div>
+                              )}
+                              {camPreviewFrame && (
+                                <div>
+                                  Resolução prévia: {camPreviewFrame.width}×{camPreviewFrame.height} px · Marca detectada:{' '}
+                                  {camPreviewFrame.detectedMark.found ? 'SIM' : 'Não'}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 

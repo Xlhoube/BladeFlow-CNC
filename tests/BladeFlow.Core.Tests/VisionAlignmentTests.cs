@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using BladeFlow.Core.Models;
 using BladeFlow.Core.Motion;
@@ -180,5 +181,45 @@ public class VisionAlignmentTests
         Assert.Equal(50.0, doc.RegistrationMarks[0].Y, 2);
         Assert.Equal(260.0, doc.RegistrationMarks[2].X, 2);
         Assert.Equal(190.0, doc.RegistrationMarks[2].Y, 2);
+    }
+
+    [Fact]
+    public void HikvisionNativeBridge_StructOffsetsMatch64BitWindowsAbi()
+    {
+        Assert.Equal(IntPtr.Size, Marshal.OffsetOf<HikvisionNativeBridge.MV_CC_DEVICE_INFO_LIST>("pDeviceInfo").ToInt32());
+        Assert.Equal(32, Marshal.OffsetOf<HikvisionNativeBridge.MV_FRAME_OUT_INFO_EX>("nFrameLen").ToInt32());
+    }
+
+    [Fact]
+    public void HikvisionCameraService_DownsampleHandlesMono8Rgb8AndTruncatedBuffers()
+    {
+        const int srcW = 640;
+        const int srcH = 480;
+
+        byte[] mono8 = new byte[srcW * srcH];
+        Array.Fill(mono8, (byte)123);
+        byte[] outMono = HikvisionCameraService.DownsampleToGrayscale320x240(mono8, srcW, srcH, HikvisionNativeBridge.PixelType_Gvsp_Mono8);
+        Assert.Equal(320 * 240, outMono.Length);
+        Assert.Equal(123, outMono[0]);
+        Assert.Equal(123, outMono[^1]);
+
+        const uint pixelTypeRgb8Packed = 0x02180014;
+        byte[] rgb8 = new byte[srcW * srcH * 3];
+        for (int i = 0; i < srcW * srcH; i++)
+        {
+            rgb8[i * 3] = 30;
+            rgb8[i * 3 + 1] = 60;
+            rgb8[i * 3 + 2] = 90;
+        }
+        byte[] outRgb = HikvisionCameraService.DownsampleToGrayscale320x240(rgb8, srcW, srcH, pixelTypeRgb8Packed);
+        Assert.Equal(320 * 240, outRgb.Length);
+        Assert.Equal(60, outRgb[0]);
+
+        byte[] truncated = new byte[100];
+        Array.Fill(truncated, (byte)77);
+        byte[] outTrunc = HikvisionCameraService.DownsampleToGrayscale320x240(truncated, srcW, srcH, HikvisionNativeBridge.PixelType_Gvsp_Mono8);
+        Assert.Equal(320 * 240, outTrunc.Length);
+        Assert.Equal(77, outTrunc[0]);
+        Assert.Equal(0, outTrunc[^1]);
     }
 }

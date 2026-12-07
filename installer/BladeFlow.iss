@@ -1,6 +1,6 @@
 ; Inno Setup 6 Script for BladeFlow CNC v0.6.0 (x64)
 #define MyAppName "BladeFlow CNC"
-#define MyAppVersion "0.7.36"
+#define MyAppVersion "0.7.37"
 #define MyAppPublisher "BladeFlow CNC"
 #define MyAppExeName "BladeFlow.App.exe"
 

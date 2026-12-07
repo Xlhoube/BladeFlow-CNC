@@ -19,7 +19,7 @@ public static class HikvisionNativeBridge
     public const uint MV_ACCESS_Exclusive = 1;
     public const uint PixelType_Gvsp_Mono8 = 0x01080001;
 
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    [StructLayout(LayoutKind.Sequential)]
     public struct MV_CC_DEVICE_INFO_LIST
     {
         public uint nDeviceNum;
@@ -27,7 +27,7 @@ public static class HikvisionNativeBridge
         public IntPtr[] pDeviceInfo;
     }
 
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    [StructLayout(LayoutKind.Sequential)]
     public struct MV_CC_DEVICE_INFO
     {
         public ushort nMajorVer;
@@ -41,7 +41,7 @@ public static class HikvisionNativeBridge
         public byte[] SpecialInfo;
     }
 
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    [StructLayout(LayoutKind.Sequential)]
     public struct MVCC_INTVALUE
     {
         public uint nCurValue;
@@ -52,7 +52,7 @@ public static class HikvisionNativeBridge
         public uint[] nReserved;
     }
 
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    [StructLayout(LayoutKind.Sequential)]
     public struct MV_FRAME_OUT_INFO_EX
     {
         public ushort nWidth;
@@ -87,11 +87,44 @@ public static class HikvisionNativeBridge
         public uint[] nReserved;
     }
 
+    private const uint LOAD_WITH_ALTERED_SEARCH_PATH = 0x00000008;
     private const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
     private const uint LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int MvInitializeDelegate();
+
+    private static readonly object _loadLock = new();
+    private static IntPtr _loadedMvHandle = IntPtr.Zero;
+    private static bool _resolverRegistered = false;
+    private static bool _sdkInitialized = false;
+
+    private static void EnsureDllImportResolverRegistered()
+    {
+        if (_resolverRegistered)
+            return;
+
+        _resolverRegistered = true;
+        try
+        {
+            NativeLibrary.SetDllImportResolver(typeof(HikvisionNativeBridge).Assembly, (libraryName, assembly, searchPath) =>
+            {
+                if (string.Equals(libraryName, DllName, StringComparison.OrdinalIgnoreCase) &&
+                    _loadedMvHandle != IntPtr.Zero)
+                {
+                    return _loadedMvHandle;
+                }
+                return IntPtr.Zero;
+            });
+        }
+        catch
+        {
+            // Ignore if resolver is already set on this assembly
+        }
+    }
 
     /// <summary>
     /// Returns true only if the file is a valid PE executable explicitly compiled for 32-bit x86 (0x014C).
@@ -135,20 +168,58 @@ public static class HikvisionNativeBridge
         if (string.IsNullOrWhiteSpace(dllPath))
             return false;
 
-        if (OperatingSystem.IsWindows() && Path.IsPathRooted(dllPath) && File.Exists(dllPath))
+        string clean = dllPath.Trim().Trim('"');
+        if (OperatingSystem.IsWindows() && IsExplicitly32BitPe(clean))
+            return false;
+
+        lock (_loadLock)
         {
-            if (IsExplicitly32BitPe(dllPath))
+            EnsureDllImportResolverRegistered();
+
+            if (_loadedMvHandle != IntPtr.Zero)
+                return true;
+
+            IntPtr h = IntPtr.Zero;
+            if (OperatingSystem.IsWindows() && Path.IsPathRooted(clean) && File.Exists(clean))
+            {
+                h = LoadLibraryExW(
+                    clean,
+                    IntPtr.Zero,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if (h == IntPtr.Zero)
+                {
+                    h = LoadLibraryExW(clean, IntPtr.Zero, LOAD_WITH_ALTERED_SEARCH_PATH);
+                }
+            }
+
+            if (h == IntPtr.Zero)
+            {
+                NativeLibrary.TryLoad(clean, out h);
+            }
+
+            if (h == IntPtr.Zero)
                 return false;
 
-            IntPtr h = LoadLibraryExW(
-                dllPath,
-                IntPtr.Zero,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-            if (h != IntPtr.Zero)
-                return true;
-        }
+            if (!NativeLibrary.TryGetExport(h, "MV_CC_EnumDevices", out _))
+                return false;
 
-        return NativeLibrary.TryLoad(dllPath, out _);
+            _loadedMvHandle = h;
+            if (!_sdkInitialized && NativeLibrary.TryGetExport(h, "MV_CC_Initialize", out IntPtr initFn))
+            {
+                try
+                {
+                    var initCall = Marshal.GetDelegateForFunctionPointer<MvInitializeDelegate>(initFn);
+                    initCall();
+                }
+                catch
+                {
+                    // Ignore optional MV_CC_Initialize error on older SDK builds
+                }
+                _sdkInitialized = true;
+            }
+
+            return true;
+        }
     }
 
     public static string? FindMvCameraDllPath(
@@ -708,10 +779,10 @@ public static class HikvisionNativeBridge
         => FindMvCameraDllPath(profileSourceFolder, additionalSearchFolders, customDllPath) != null;
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
-    public static extern int MV_CC_EnumDevices(uint nTLayerType, ref MV_CC_DEVICE_INFO_LIST pstDevList);
+    public static extern int MV_CC_EnumDevices(uint nTLayerType, IntPtr pstDevList);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
-    public static extern int MV_CC_CreateHandle(ref IntPtr handle, ref MV_CC_DEVICE_INFO pstDevInfo);
+    public static extern int MV_CC_CreateHandle(ref IntPtr handle, IntPtr pstDevInfo);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int MV_CC_DestroyHandle(IntPtr handle);
@@ -733,7 +804,7 @@ public static class HikvisionNativeBridge
         IntPtr handle,
         IntPtr pData,
         uint nDataSize,
-        ref MV_FRAME_OUT_INFO_EX pFrameInfo,
+        IntPtr pFrameInfo,
         uint nMsec);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
@@ -752,5 +823,5 @@ public static class HikvisionNativeBridge
     public static extern int MV_CC_GetIntValue(
         IntPtr handle,
         [MarshalAs(UnmanagedType.LPStr)] string strKey,
-        ref MVCC_INTVALUE pstValue);
+        IntPtr pstValue);
 }

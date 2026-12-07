@@ -37,70 +37,116 @@ public sealed class HikvisionCameraService : ICameraService
 
     public Task<bool> ConnectAsync(CameraParameters parameters)
     {
-        Parameters = parameters ?? new CameraParameters();
-        string? dllPath = HikvisionNativeBridge.FindMvCameraDllPath(_profileFolder, _additionalSearchFolders, _customDllPath);
-        if (dllPath == null || !HikvisionNativeBridge.TryLoadMvCameraLibrary(dllPath))
+        return Task.Run(() =>
         {
-            StatusMessage = "MvCameraControl.dll (x64) não encontrada";
-            return Task.FromResult(false);
-        }
-
-        lock (_camLock)
-        {
-            var devList = new HikvisionNativeBridge.MV_CC_DEVICE_INFO_LIST
+            Parameters = parameters ?? new CameraParameters();
+            string? dllPath = HikvisionNativeBridge.FindMvCameraDllPath(_profileFolder, _additionalSearchFolders, _customDllPath);
+            if (dllPath == null || !HikvisionNativeBridge.TryLoadMvCameraLibrary(dllPath))
             {
-                pDeviceInfo = new IntPtr[256]
-            };
-
-            int rc = HikvisionNativeBridge.MV_CC_EnumDevices(
-                HikvisionNativeBridge.MV_GIGE_DEVICE | HikvisionNativeBridge.MV_USB_DEVICE,
-                ref devList);
-            if (rc != HikvisionNativeBridge.MV_OK || devList.nDeviceNum == 0)
-            {
-                StatusMessage = "Nenhuma câmara Hikvision GigE/USB detectada";
-                return Task.FromResult(false);
+                StatusMessage = "MvCameraControl.dll (x64) não encontrada ou falhou ao carregar";
+                return false;
             }
 
-            var devInfo = Marshal.PtrToStructure<HikvisionNativeBridge.MV_CC_DEVICE_INFO>(devList.pDeviceInfo[0]);
-            rc = HikvisionNativeBridge.MV_CC_CreateHandle(ref _handle, ref devInfo);
-            if (rc != HikvisionNativeBridge.MV_OK || _handle == IntPtr.Zero)
+            lock (_camLock)
             {
-                StatusMessage = $"Falha ao criar handle MVS ({rc})";
-                return Task.FromResult(false);
+                try
+                {
+                    CleanupLocked();
+                    IsConnected = false;
+
+                    IntPtr listBuf = AllocZeroed(4096);
+                    uint devCount;
+                    try
+                    {
+                        int rc = HikvisionNativeBridge.MV_CC_EnumDevices(
+                            HikvisionNativeBridge.MV_GIGE_DEVICE | HikvisionNativeBridge.MV_USB_DEVICE,
+                            listBuf);
+                        devCount = (uint)Marshal.ReadInt32(listBuf, 0);
+                        if (rc != HikvisionNativeBridge.MV_OK)
+                        {
+                            StatusMessage = $"Falha ao enumerar câmaras MVS (0x{rc:X8})";
+                            return false;
+                        }
+                        if (devCount == 0 || devCount > 256)
+                        {
+                            StatusMessage = "Nenhuma câmara Hikvision GigE/USB detectada";
+                            return false;
+                        }
+
+                        // On 64-bit Windows MSVC ABI: nDeviceNum (uint, 4 bytes) + 4 bytes padding -> pDeviceInfo[0] at offset IntPtr.Size (8)
+                        IntPtr pDev0 = Marshal.ReadIntPtr(listBuf, IntPtr.Size);
+                        if (pDev0 == IntPtr.Zero)
+                        {
+                            StatusMessage = "Ponteiro de dispositivo MVS inválido";
+                            return false;
+                        }
+
+                        rc = HikvisionNativeBridge.MV_CC_CreateHandle(ref _handle, pDev0);
+                        if (rc != HikvisionNativeBridge.MV_OK || _handle == IntPtr.Zero)
+                        {
+                            _handle = IntPtr.Zero;
+                            StatusMessage = $"Falha ao criar handle MVS (0x{rc:X8})";
+                            return false;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(listBuf);
+                    }
+
+                    int openRc = HikvisionNativeBridge.MV_CC_OpenDevice(_handle, HikvisionNativeBridge.MV_ACCESS_Exclusive, 0);
+                    if (openRc != HikvisionNativeBridge.MV_OK)
+                    {
+                        HikvisionNativeBridge.MV_CC_DestroyHandle(_handle);
+                        _handle = IntPtr.Zero;
+                        StatusMessage = $"Falha ao abrir câmara MVS (0x{openRc:X8}) — fecha o MVS Viewer se estiver aberto";
+                        return false;
+                    }
+
+                    // Best-effort trigger mode & Mono8 preference; color cameras may ignore Mono8 cleanly
+                    HikvisionNativeBridge.MV_CC_SetEnumValue(_handle, "TriggerMode", 0);
+                    HikvisionNativeBridge.MV_CC_SetEnumValue(_handle, "PixelFormat", HikvisionNativeBridge.PixelType_Gvsp_Mono8);
+                    ApplyParametersLocked();
+
+                    IntPtr valBuf = AllocZeroed(128);
+                    uint queriedPayload = 0;
+                    try
+                    {
+                        int pRc = HikvisionNativeBridge.MV_CC_GetIntValue(_handle, "PayloadSize", valBuf);
+                        if (pRc == HikvisionNativeBridge.MV_OK)
+                            queriedPayload = (uint)Marshal.ReadInt32(valBuf, 0);
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(valBuf);
+                    }
+
+                    _payloadSize = queriedPayload > 0
+                        ? Math.Clamp(queriedPayload, 4u * 1024u * 1024u, 64u * 1024u * 1024u)
+                        : 16u * 1024u * 1024u;
+                    _grabBuffer = Marshal.AllocHGlobal((int)_payloadSize);
+
+                    int grabRc = HikvisionNativeBridge.MV_CC_StartGrabbing(_handle);
+                    if (grabRc != HikvisionNativeBridge.MV_OK)
+                    {
+                        CleanupLocked();
+                        StatusMessage = $"Falha ao iniciar captura MVS (0x{grabRc:X8})";
+                        return false;
+                    }
+
+                    IsConnected = true;
+                    StatusMessage = $"Câmara Hikvision MVS ligada ({devCount} detectada(s))";
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    CleanupLocked();
+                    IsConnected = false;
+                    StatusMessage = $"Erro ao ligar câmara Hikvision: {ex.Message}";
+                    return false;
+                }
             }
-
-            rc = HikvisionNativeBridge.MV_CC_OpenDevice(_handle, HikvisionNativeBridge.MV_ACCESS_Exclusive, 0);
-            if (rc != HikvisionNativeBridge.MV_OK)
-            {
-                HikvisionNativeBridge.MV_CC_DestroyHandle(_handle);
-                _handle = IntPtr.Zero;
-                StatusMessage = $"Falha ao abrir câmara MVS ({rc})";
-                return Task.FromResult(false);
-            }
-
-            HikvisionNativeBridge.MV_CC_SetEnumValue(_handle, "TriggerMode", 0);
-            HikvisionNativeBridge.MV_CC_SetEnumValue(_handle, "PixelFormat", HikvisionNativeBridge.PixelType_Gvsp_Mono8);
-            ApplyParametersLocked();
-
-            var payloadVal = new HikvisionNativeBridge.MVCC_INTVALUE();
-            rc = HikvisionNativeBridge.MV_CC_GetIntValue(_handle, "PayloadSize", ref payloadVal);
-            _payloadSize = rc == HikvisionNativeBridge.MV_OK && payloadVal.nCurValue > 0
-                ? payloadVal.nCurValue
-                : 4 * 1024 * 1024;
-            _grabBuffer = Marshal.AllocHGlobal((int)_payloadSize);
-
-            rc = HikvisionNativeBridge.MV_CC_StartGrabbing(_handle);
-            if (rc != HikvisionNativeBridge.MV_OK)
-            {
-                CleanupLocked();
-                StatusMessage = $"Falha ao iniciar captura MVS ({rc})";
-                return Task.FromResult(false);
-            }
-
-            IsConnected = true;
-            StatusMessage = "Câmara Hikvision MVS ligada";
-            return Task.FromResult(true);
-        }
+        });
     }
 
     public Task DisconnectAsync()
@@ -131,40 +177,102 @@ public sealed class HikvisionCameraService : ICameraService
             if (!IsConnected || _handle == IntPtr.Zero || _grabBuffer == IntPtr.Zero)
                 return Task.FromResult<CameraFrame?>(null);
 
-            var frameInfo = new HikvisionNativeBridge.MV_FRAME_OUT_INFO_EX();
-            int rc = HikvisionNativeBridge.MV_CC_GetOneFrameTimeout(_handle, _grabBuffer, _payloadSize, ref frameInfo, 1000);
-            if (rc != HikvisionNativeBridge.MV_OK || frameInfo.nWidth == 0 || frameInfo.nHeight == 0)
-                return Task.FromResult<CameraFrame?>(null);
-
-            int srcW = frameInfo.nWidth;
-            int srcH = frameInfo.nHeight;
-            int len = Math.Min((int)frameInfo.nFrameLen, srcW * srcH);
-            byte[] full = new byte[len];
-            Marshal.Copy(_grabBuffer, full, 0, len);
-
-            // Downsample to 320x240 for fast UI streaming while preserving spatial geometry
-            const int dstW = 320;
-            const int dstH = 240;
-            byte[] scaled = new byte[dstW * dstH];
-            for (int y = 0; y < dstH; y++)
+            IntPtr frameInfoBuf = IntPtr.Zero;
+            try
             {
-                int sy = Math.Clamp(y * srcH / dstH, 0, srcH - 1);
-                for (int x = 0; x < dstW; x++)
+                frameInfoBuf = AllocZeroed(4096);
+                int rc = HikvisionNativeBridge.MV_CC_GetOneFrameTimeout(_handle, _grabBuffer, _payloadSize, frameInfoBuf, 1000);
+                if (rc != HikvisionNativeBridge.MV_OK)
+                    return Task.FromResult<CameraFrame?>(null);
+
+                int srcW = (ushort)Marshal.ReadInt16(frameInfoBuf, 0);
+                int srcH = (ushort)Marshal.ReadInt16(frameInfoBuf, 2);
+                uint pixelType = (uint)Marshal.ReadInt32(frameInfoBuf, 4);
+                uint frameLen = (uint)Marshal.ReadInt32(frameInfoBuf, 32);
+
+                if (srcW <= 0 || srcH <= 0 || frameLen == 0)
+                    return Task.FromResult<CameraFrame?>(null);
+
+                int copyLen = (int)Math.Min(frameLen, _payloadSize);
+                if (copyLen <= 0)
+                    return Task.FromResult<CameraFrame?>(null);
+
+                byte[] raw = new byte[copyLen];
+                Marshal.Copy(_grabBuffer, raw, 0, copyLen);
+
+                byte[] scaled = DownsampleToGrayscale320x240(raw, srcW, srcH, pixelType);
+
+                return Task.FromResult<CameraFrame?>(new CameraFrame
                 {
-                    int sx = Math.Clamp(x * srcW / dstW, 0, srcW - 1);
-                    int idx = sy * srcW + sx;
-                    scaled[y * dstW + x] = idx < full.Length ? full[idx] : (byte)0;
+                    Width = 320,
+                    Height = 240,
+                    GrayPixels = scaled,
+                    TimestampUtc = DateTime.UtcNow
+                });
+            }
+            catch
+            {
+                return Task.FromResult<CameraFrame?>(null);
+            }
+            finally
+            {
+                if (frameInfoBuf != IntPtr.Zero)
+                    Marshal.FreeHGlobal(frameInfoBuf);
+            }
+        }
+    }
+
+    public static byte[] DownsampleToGrayscale320x240(byte[] raw, int srcW, int srcH, uint pixelType)
+    {
+        const int dstW = 320;
+        const int dstH = 240;
+        byte[] scaled = new byte[dstW * dstH];
+        if (raw == null || raw.Length == 0 || srcW <= 0 || srcH <= 0)
+            return scaled;
+
+        uint bppBits = (pixelType >> 16) & 0xFF;
+        long totalPixels = (long)srcW * srcH;
+        int bpp = 1;
+        if (bppBits == 24 || (bppBits == 0 && raw.Length >= totalPixels * 3))
+            bpp = 3;
+        else if (bppBits == 16 || (bppBits == 0 && raw.Length >= totalPixels * 2))
+            bpp = 2;
+
+        for (int y = 0; y < dstH; y++)
+        {
+            int sy = Math.Clamp(y * srcH / dstH, 0, srcH - 1);
+            for (int x = 0; x < dstW; x++)
+            {
+                int sx = Math.Clamp(x * srcW / dstW, 0, srcW - 1);
+                long offset = ((long)sy * srcW + sx) * bpp;
+                if (offset < 0 || offset >= raw.Length)
+                    continue;
+
+                int idx = (int)offset;
+                if (bpp == 3 && idx + 2 < raw.Length)
+                {
+                    scaled[y * dstW + x] = (byte)((raw[idx] + raw[idx + 1] + raw[idx + 2]) / 3);
+                }
+                else if (bpp == 2 && idx + 1 < raw.Length)
+                {
+                    // Use high byte of 10/12/16-bit little-endian monochrome sample
+                    scaled[y * dstW + x] = raw[idx + 1];
+                }
+                else
+                {
+                    scaled[y * dstW + x] = raw[idx];
                 }
             }
-
-            return Task.FromResult<CameraFrame?>(new CameraFrame
-            {
-                Width = dstW,
-                Height = dstH,
-                GrayPixels = scaled,
-                TimestampUtc = DateTime.UtcNow
-            });
         }
+
+        return scaled;
+    }
+
+    private static IntPtr AllocZeroed(int bytes)
+    {
+        IntPtr ptr = Marshal.AllocHGlobal(bytes);
+        Marshal.Copy(new byte[bytes], 0, ptr, bytes);
+        return ptr;
     }
 
     private void ApplyParametersLocked()
