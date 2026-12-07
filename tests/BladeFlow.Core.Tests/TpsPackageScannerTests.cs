@@ -270,4 +270,100 @@ public class TpsPackageScannerTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void ScanDirectory_SetsScanRootPathOnCandidates()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_scan_root_{Guid.NewGuid():N}");
+
+        try
+        {
+            string tpsDir = Path.Combine(tempRoot, "MinhaMaquina", "TPSParameters");
+            CopyDirectory(Path.Combine(libRoot, "TPSParameters_X9"), tpsDir);
+
+            var results = TpsPackageScanner.ScanDirectory(tempRoot, Array.Empty<MachineProfile>());
+
+            Assert.Single(results);
+            Assert.Equal(Path.GetFullPath(tempRoot), results[0].ScanRootPath);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ImportCandidateToManagedLibrary_FromZipExtracts64BitMvsRuntimeOr32BitFallback()
+    {
+        string libRoot = LocateParameterLibraryRoot();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bf_zip_mv_{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            string x9Dir = Path.Combine(libRoot, "TPSParameters_X9");
+
+            // 1. ZIP containing 64-bit MvCameraControl.dll + sibling runtime DLL
+            string zip64 = Path.Combine(tempRoot, "equip_x64.zip");
+            using (var archive = ZipFile.Open(zip64, ZipArchiveMode.Create))
+            {
+                foreach (string file in Directory.EnumerateFiles(x9Dir))
+                    archive.CreateEntryFromFile(file, $"X9-1612/TPSParameters/{Path.GetFileName(file)}");
+
+                WriteZipEntryBytes(archive, "X9-1612/Camera/x64/MvCameraControl.dll", BuildMinimalPeBytes(0x8664));
+                WriteZipEntryBytes(archive, "X9-1612/Camera/x64/MVGigEVisionSDK.dll", BuildMinimalPeBytes(0x8664));
+            }
+
+            var scanned64 = TpsPackageScanner.ScanZipArchive(zip64, Array.Empty<MachineProfile>());
+            Assert.Single(scanned64);
+            string managed64 = Path.Combine(tempRoot, "Managed64");
+            string imported64 = TpsPackageScanner.ImportCandidateToManagedLibrary(scanned64[0], managed64);
+            Assert.True(File.Exists(Path.Combine(imported64, "MvsRuntime", "MvCameraControl.dll")));
+            Assert.True(File.Exists(Path.Combine(imported64, "MvsRuntime", "MVGigEVisionSDK.dll")));
+
+            // 2. ZIP containing only 32-bit MvCameraControl.dll
+            string zip32 = Path.Combine(tempRoot, "equip_x86.zip");
+            using (var archive = ZipFile.Open(zip32, ZipArchiveMode.Create))
+            {
+                foreach (string file in Directory.EnumerateFiles(x9Dir))
+                    archive.CreateEntryFromFile(file, $"X9-1612/TPSParameters/{Path.GetFileName(file)}");
+
+                WriteZipEntryBytes(archive, "X9-1612/Camera/x86/MvCameraControl.dll", BuildMinimalPeBytes(0x014C));
+            }
+
+            var scanned32 = TpsPackageScanner.ScanZipArchive(zip32, Array.Empty<MachineProfile>());
+            Assert.Single(scanned32);
+            string managed32 = Path.Combine(tempRoot, "Managed32");
+            string imported32 = TpsPackageScanner.ImportCandidateToManagedLibrary(scanned32[0], managed32);
+            Assert.True(File.Exists(Path.Combine(imported32, "MvsRuntime_x86", "MvCameraControl.dll")));
+            Assert.False(Directory.Exists(Path.Combine(imported32, "MvsRuntime")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static void WriteZipEntryBytes(ZipArchive archive, string entryPath, byte[] data)
+    {
+        var entry = archive.CreateEntry(entryPath);
+        using var s = entry.Open();
+        s.Write(data, 0, data.Length);
+    }
+
+    private static byte[] BuildMinimalPeBytes(ushort machine)
+    {
+        byte[] buf = new byte[128];
+        buf[0] = (byte)'M';
+        buf[1] = (byte)'Z';
+        buf[0x3C] = 0x40;
+        buf[0x40] = (byte)'P';
+        buf[0x41] = (byte)'E';
+        buf[0x42] = 0x00;
+        buf[0x43] = 0x00;
+        buf[0x44] = (byte)(machine & 0xFF);
+        buf[0x45] = (byte)((machine >> 8) & 0xFF);
+        return buf;
+    }
 }

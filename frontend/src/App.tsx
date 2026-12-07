@@ -45,7 +45,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.33');
+  const [appVersion, setAppVersion] = useState<string>('0.7.34');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -927,6 +927,9 @@ export const App: React.FC = () => {
       document?: VectorDocument;
       plan?: CutPlan;
       state?: ControllerState;
+      gtsAvailable?: boolean;
+      mvAvailable?: boolean;
+      commissioning?: CommissioningSnapshotDto;
     }>('profile.importFolder');
     if (res?.activeProfile) {
       setProfiles(res.profiles);
@@ -934,7 +937,11 @@ export const App: React.FC = () => {
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      const snap = await refreshCommissioning();
+      if (typeof res.gtsAvailable === 'boolean') setGtsAvailable(res.gtsAvailable);
+      if (typeof res.mvAvailable === 'boolean') setMvAvailable(res.mvAvailable);
+      const snap = res.commissioning
+        ? (setCommissioning(res.commissioning), res.commissioning)
+        : await refreshCommissioning();
       openMandatoryValidationIfNeeded(snap);
     }
   };
@@ -960,6 +967,9 @@ export const App: React.FC = () => {
       document?: VectorDocument;
       plan?: CutPlan;
       state?: ControllerState;
+      gtsAvailable?: boolean;
+      mvAvailable?: boolean;
+      commissioning?: CommissioningSnapshotDto;
     }>('profile.importScanned', {
       candidate,
       customName: customName ?? '',
@@ -973,7 +983,11 @@ export const App: React.FC = () => {
       if (res.document) setDoc(res.document);
       if (res.plan) setPlan(res.plan);
       if (res.state) setState(res.state);
-      const snap = await refreshCommissioning();
+      if (typeof res.gtsAvailable === 'boolean') setGtsAvailable(res.gtsAvailable);
+      if (typeof res.mvAvailable === 'boolean') setMvAvailable(res.mvAvailable);
+      const snap = res.commissioning
+        ? (setCommissioning(res.commissioning), res.commissioning)
+        : await refreshCommissioning();
       openMandatoryValidationIfNeeded(snap);
     }
   };

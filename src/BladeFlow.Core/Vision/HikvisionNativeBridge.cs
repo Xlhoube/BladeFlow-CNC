@@ -321,14 +321,81 @@ public static class HikvisionNativeBridge
         return null;
     }
 
-    private static string? ProbeCandidateFile(string? candidatePath)
+    private static readonly HashSet<string> SkippedProbeDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules",
+        ".git",
+        "obj",
+        "Backup",
+        "Backups",
+        "$RECYCLE.BIN",
+        "System Volume Information",
+        "Temp",
+        "Tmp",
+        "publish_stage"
+    };
+
+    private static bool IsDriveRoot(string dir)
+    {
+        try
+        {
+            string full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return string.Equals(full, root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    public static string? FindMvCameraDllInFolders(
+        IEnumerable<string>? folders,
+        bool want32Bit = false,
+        int maxDepth = 3)
+    {
+        if (!OperatingSystem.IsWindows() || folders == null)
+            return null;
+
+        foreach (string rawFolder in folders)
+        {
+            if (string.IsNullOrWhiteSpace(rawFolder)) continue;
+            string clean = rawFolder.Trim().Trim('"').TrimEnd('\\', '/');
+            if (string.IsNullOrEmpty(clean) || !Directory.Exists(clean)) continue;
+
+            string? hit = ProbeFolderTree(clean, maxDepth, want32Bit);
+            if (hit != null) return hit;
+
+            try
+            {
+                var parent = Directory.GetParent(clean);
+                if (parent != null && !IsDriveRoot(parent.FullName))
+                {
+                    hit = ProbeFolderTree(parent.FullName, Math.Min(maxDepth, 2), want32Bit);
+                    if (hit != null) return hit;
+                }
+            }
+            catch
+            {
+                // Ignore malformed paths
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ProbeCandidateFile(string? candidatePath, bool want32Bit = false)
     {
         if (string.IsNullOrWhiteSpace(candidatePath))
             return null;
 
         try
         {
-            if (File.Exists(candidatePath) && !IsExplicitly32BitPe(candidatePath))
+            if (!File.Exists(candidatePath))
+                return null;
+
+            bool is32 = IsExplicitly32BitPe(candidatePath);
+            if (want32Bit ? is32 : !is32)
                 return Path.GetFullPath(candidatePath);
         }
         catch
@@ -354,7 +421,7 @@ public static class HikvisionNativeBridge
                 return IsExplicitly32BitPe(clean) ? null : Path.GetFullPath(clean);
 
             if (Directory.Exists(clean))
-                return ProbeFolderDirectAndSubdirs(clean);
+                return ProbeFolderTree(clean, maxDepth: 3, want32Bit: false);
         }
         catch
         {
@@ -364,7 +431,7 @@ public static class HikvisionNativeBridge
         return null;
     }
 
-    private static string? ProbeFolderDirectAndSubdirs(string dir)
+    private static string? ProbeFolderDirectAndSubdirs(string dir, bool want32Bit = false)
     {
         if (string.IsNullOrWhiteSpace(dir))
             return null;
@@ -374,18 +441,78 @@ public static class HikvisionNativeBridge
             if (!Directory.Exists(dir))
                 return null;
 
-            foreach (string rel in new[] { "", "x64", "bin", "Win64_x64", @"Runtime\Win64_x64" })
+            string[] rels = want32Bit
+                ? new[] { "", "Win32_i86", "win32", "x86" }
+                : new[] { "", "x64", "bin", "Win64_x64", @"Runtime\Win64_x64" };
+
+            foreach (string rel in rels)
             {
                 string candidate = string.IsNullOrEmpty(rel)
                     ? Path.Combine(dir, DllName)
                     : Path.Combine(dir, rel, DllName);
-                string? hit = ProbeCandidateFile(candidate);
+                string? hit = ProbeCandidateFile(candidate, want32Bit);
                 if (hit != null) return hit;
             }
         }
         catch
         {
             // Ignore malformed or inaccessible directories
+        }
+
+        return null;
+    }
+
+    private static string? ProbeFolderTree(string? rootDir, int maxDepth, bool want32Bit)
+    {
+        if (string.IsNullOrWhiteSpace(rootDir))
+            return null;
+
+        string clean = rootDir.Trim().Trim('"').TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(clean) || !Directory.Exists(clean))
+            return null;
+
+        string? fastHit = ProbeFolderDirectAndSubdirs(clean, want32Bit);
+        if (fastHit != null)
+            return fastHit;
+
+        if (IsDriveRoot(clean) || maxDepth <= 0)
+            return null;
+
+        const int maxVisitedDirs = 200;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<(string Dir, int Depth)>();
+        queue.Enqueue((clean, 0));
+
+        while (queue.Count > 0 && visited.Count < maxVisitedDirs)
+        {
+            var (dir, depth) = queue.Dequeue();
+            if (!visited.Add(dir))
+                continue;
+
+            string? hit = ProbeCandidateFile(Path.Combine(dir, DllName), want32Bit);
+            if (hit != null)
+                return hit;
+
+            if (depth >= maxDepth)
+                continue;
+
+            IEnumerable<string> subdirs;
+            try
+            {
+                subdirs = Directory.EnumerateDirectories(dir);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (string sub in subdirs)
+            {
+                string name = Path.GetFileName(sub);
+                if (string.IsNullOrWhiteSpace(name) || SkippedProbeDirs.Contains(name))
+                    continue;
+                queue.Enqueue((sub, depth + 1));
+            }
         }
 
         return null;
@@ -402,13 +529,13 @@ public static class HikvisionNativeBridge
 
         try
         {
-            string? hit = ProbeFolderDirectAndSubdirs(clean);
+            string? hit = ProbeFolderTree(clean, maxDepth: 3, want32Bit: false);
             if (hit != null) return hit;
 
             var parent = Directory.GetParent(clean);
             if (parent != null)
             {
-                hit = ProbeFolderDirectAndSubdirs(parent.FullName);
+                hit = ProbeFolderTree(parent.FullName, maxDepth: 2, want32Bit: false);
                 if (hit != null) return hit;
 
                 var grandParent = parent.Parent;
@@ -416,6 +543,12 @@ public static class HikvisionNativeBridge
                 {
                     hit = ProbeCandidateFile(Path.Combine(grandParent.FullName, DllName));
                     if (hit != null) return hit;
+
+                    if (!IsDriveRoot(grandParent.FullName))
+                    {
+                        hit = ProbeFolderDirectAndSubdirs(grandParent.FullName);
+                        if (hit != null) return hit;
+                    }
                 }
             }
         }
@@ -432,6 +565,16 @@ public static class HikvisionNativeBridge
         IEnumerable<string>? additionalSearchFolders = null)
     {
         if (!OperatingSystem.IsWindows()) return null;
+
+        var equipmentFolders = new List<string>();
+        if (!string.IsNullOrWhiteSpace(profileSourceFolder))
+            equipmentFolders.Add(profileSourceFolder);
+        if (additionalSearchFolders != null)
+            equipmentFolders.AddRange(additionalSearchFolders);
+
+        string? equipmentHit = FindMvCameraDllInFolders(equipmentFolders, want32Bit: true, maxDepth: 3);
+        if (equipmentHit != null)
+            return equipmentHit;
 
         var dirs = new List<string>
         {

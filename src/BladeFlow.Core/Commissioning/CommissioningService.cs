@@ -87,7 +87,8 @@ public static class CommissioningService
         bool mvAvailable,
         string? mvDllPath,
         AlignmentResult? alignment,
-        ProfileCommissioningRecord? saved)
+        ProfileCommissioningRecord? saved,
+        string? mv32BitPath = null)
     {
         var stepStates = new List<CommissioningStepState>(Definitions.Count);
 
@@ -100,7 +101,8 @@ public static class CommissioningService
                 gtsDllPath,
                 mvAvailable,
                 mvDllPath,
-                alignment);
+                alignment,
+                mv32BitPath);
 
             CommissioningStepRecord? rec = null;
             saved?.Steps.TryGetValue(def.Id, out rec);
@@ -419,7 +421,8 @@ public static class CommissioningService
         string? gtsDllPath,
         bool mvAvailable,
         string? mvDllPath,
-        AlignmentResult? alignment)
+        AlignmentResult? alignment,
+        string? mv32BitPath = null)
     {
         switch (stepId)
         {
@@ -429,7 +432,9 @@ public static class CommissioningService
                 string gtsTxt = gtsAvailable ? $"gts.dll OK ({gtsDllPath})" : "gts.dll ausente";
                 string mvTxt = mvAvailable
                     ? $"MvCameraControl.dll OK ({mvDllPath})"
-                    : "MvCameraControl.dll ausente (câmara CCD opcional)";
+                    : !string.IsNullOrWhiteSpace(mv32BitPath)
+                        ? $"MvCameraControl.dll 32-bit encontrada em {mv32BitPath} (requer 64-bit Win64_x64)"
+                        : "MvCameraControl.dll ausente (câmara CCD opcional)";
                 return (ok, $"{gtsTxt} · {mvTxt}");
             }
             case "gts_readonly":

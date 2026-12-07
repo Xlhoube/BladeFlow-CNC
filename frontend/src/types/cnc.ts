@@ -111,6 +111,7 @@ export interface NestingDefaultsDto {
 
 export interface TpsScanCandidateDto {
   sourcePath: string;
+  scanRootPath?: string | null;
   isFromZip: boolean;
   zipFilePath?: string | null;
   zipInnerDir?: string | null;

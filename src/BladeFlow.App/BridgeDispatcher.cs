@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.33";
+    public const string AppVersion = "0.7.34";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -469,6 +469,66 @@ public sealed class BridgeDispatcher : IDisposable
 
     private IEnumerable<string> GetNativeDllSearchFolders()
         => _settings.ImportedTpsFolders.Concat(_settings.NativeDllSearchFolders);
+
+    private void RememberNativeDllFolder(string? folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return;
+
+        try
+        {
+            string norm = Path.GetFullPath(folderPath.Trim()).TrimEnd('\\', '/');
+            if (string.IsNullOrEmpty(norm) || !Directory.Exists(norm))
+                return;
+
+            string? root = Path.GetPathRoot(norm)?.TrimEnd('\\', '/');
+            if (string.Equals(norm, root, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (!_settings.NativeDllSearchFolders.Any(f =>
+                    string.Equals(f.Trim().TrimEnd('\\', '/'), norm, StringComparison.OrdinalIgnoreCase)))
+            {
+                _settings.NativeDllSearchFolders.Add(norm);
+            }
+        }
+        catch
+        {
+            // Ignore invalid folder paths
+        }
+    }
+
+    private void TryCaptureEquipmentMvDll(params string?[] folders)
+    {
+        var validFolders = folders
+            .Where(f => !string.IsNullOrWhiteSpace(f))
+            .Select(f => f!.Trim())
+            .Where(Directory.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (validFolders.Count == 0)
+            return;
+
+        string? found64 = HikvisionNativeBridge.FindMvCameraDllInFolders(validFolders, want32Bit: false, maxDepth: 3);
+        if (!string.IsNullOrWhiteSpace(found64))
+        {
+            if (string.IsNullOrWhiteSpace(_settings.CustomMvCameraDllPath) ||
+                !File.Exists(_settings.CustomMvCameraDllPath) ||
+                HikvisionNativeBridge.IsExplicitly32BitPe(_settings.CustomMvCameraDllPath))
+            {
+                _settings.CustomMvCameraDllPath = found64;
+            }
+            RememberNativeDllFolder(Path.GetDirectoryName(found64));
+            AppendLog($"Biblioteca Hikvision MvCameraControl.dll x64 detectada na pasta do equipamento: {found64}");
+            return;
+        }
+
+        string? found32 = HikvisionNativeBridge.FindMvCameraDllInFolders(validFolders, want32Bit: true, maxDepth: 3);
+        if (!string.IsNullOrWhiteSpace(found32))
+        {
+            AppendLog($"Aviso: MvCameraControl.dll encontrada na pasta do equipamento ({found32}) é 32-bit (x86); o BladeFlow requer 64-bit (Win64_x64).");
+        }
+    }
 
     private string? FindGtsDllForCurrentProfile()
         => GtsNativeBridge.FindGtsDllPath(_activeProfile.SourceFolderPath, GetNativeDllSearchFolders());
@@ -1016,6 +1076,9 @@ public sealed class BridgeDispatcher : IDisposable
     {
         string? gtsPath = FindGtsDllForCurrentProfile();
         string? mvPath = FindMvCameraDllForCurrentProfile();
+        string? mv32Path = mvPath == null
+            ? HikvisionNativeBridge.Find32BitMvCameraDllPath(_activeProfile.SourceFolderPath, GetNativeDllSearchFolders())
+            : null;
         _settings.CommissioningByProfile.TryGetValue(_activeProfile.Id, out var saved);
         return CommissioningService.Evaluate(
             _activeProfile,
@@ -1025,7 +1088,8 @@ public sealed class BridgeDispatcher : IDisposable
             mvPath != null,
             mvPath,
             _lastAlignment,
-            saved);
+            saved,
+            mv32Path);
     }
 
     private CommissioningSnapshot UpdateCommissioningStep(JsonElement p)
@@ -2018,6 +2082,9 @@ public sealed class BridgeDispatcher : IDisposable
                     _settings.HiddenAutoDetectedFolders.RemoveAll(h =>
                         string.Equals(h.Trim().TrimEnd('\\', '/'), normSelected, StringComparison.OrdinalIgnoreCase));
                     _settings.ActiveProfileId = _activeProfile.Id;
+                    RememberNativeDllFolder(selectedDir);
+                    RememberNativeDllFolder(Directory.GetParent(selectedDir)?.FullName);
+                    TryCaptureEquipmentMvDll(selectedDir, Directory.GetParent(selectedDir)?.FullName);
                     SaveSettings();
                     AppendLog($"Pasta TPS importada: {selectedDir} ({loaded.Name}).");
                     await _controller.ConnectAsync(_activeProfile);
@@ -2030,7 +2097,10 @@ public sealed class BridgeDispatcher : IDisposable
                         activeProfile = MapProfileDto(_activeProfile),
                         document = _document,
                         plan = _plan,
-                        state = _controller.GetState()
+                        state = _controller.GetState(),
+                        gtsAvailable = FindGtsDllForCurrentProfile() != null,
+                        mvAvailable = FindMvCameraDllForCurrentProfile() != null,
+                        commissioning = BuildCommissioningSnapshot()
                     });
                 }
                 else
@@ -2054,6 +2124,9 @@ public sealed class BridgeDispatcher : IDisposable
         string explicitPath = GetStr(p, "folderPath");
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
+            RememberNativeDllFolder(explicitPath);
+            TryCaptureEquipmentMvDll(explicitPath);
+            SaveSettings();
             var candidates = TpsPackageScanner.ScanDirectory(explicitPath, _profiles);
             return Task.FromResult<object?>(new
             {
@@ -2076,6 +2149,9 @@ public sealed class BridgeDispatcher : IDisposable
                 };
                 if (dlg.ShowDialog(_ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
                 {
+                    RememberNativeDllFolder(dlg.SelectedPath);
+                    TryCaptureEquipmentMvDll(dlg.SelectedPath);
+                    SaveSettings();
                     var candidates = TpsPackageScanner.ScanDirectory(dlg.SelectedPath, _profiles);
                     tcs.SetResult(new
                     {
@@ -2255,11 +2331,19 @@ public sealed class BridgeDispatcher : IDisposable
             _settings.ImportedTpsFolders.Add(managedDir);
 
         // Remember the original scanned TPS installation folder so gts.dll / MvCameraControl.dll beside TPSCuttingStudio.exe stay discoverable
-        if (!candidate.IsFromZip && !string.IsNullOrWhiteSpace(candidate.SourcePath) && Directory.Exists(candidate.SourcePath))
+        if (!candidate.IsFromZip)
         {
-            string normOrig = Path.GetFullPath(candidate.SourcePath.Trim()).TrimEnd('\\', '/');
-            if (!_settings.NativeDllSearchFolders.Any(f => string.Equals(f.Trim().TrimEnd('\\', '/'), normOrig, StringComparison.OrdinalIgnoreCase)))
-                _settings.NativeDllSearchFolders.Add(normOrig);
+            string? origParent = !string.IsNullOrWhiteSpace(candidate.SourcePath) && Directory.Exists(candidate.SourcePath)
+                ? Directory.GetParent(candidate.SourcePath)?.FullName
+                : null;
+            RememberNativeDllFolder(candidate.ScanRootPath);
+            RememberNativeDllFolder(candidate.SourcePath);
+            RememberNativeDllFolder(origParent);
+            TryCaptureEquipmentMvDll(candidate.ScanRootPath, candidate.SourcePath, origParent, managedDir);
+        }
+        else
+        {
+            TryCaptureEquipmentMvDll(managedDir);
         }
 
         _settings.ActiveProfileId = _activeProfile.Id;
@@ -2279,7 +2363,10 @@ public sealed class BridgeDispatcher : IDisposable
             productionReady = IsProfileProductionReady(_activeProfile.Id),
             document = _document,
             plan = _plan,
-            state = _controller.GetState()
+            state = _controller.GetState(),
+            gtsAvailable = FindGtsDllForCurrentProfile() != null,
+            mvAvailable = FindMvCameraDllForCurrentProfile() != null,
+            commissioning = BuildCommissioningSnapshot()
         };
     }
 

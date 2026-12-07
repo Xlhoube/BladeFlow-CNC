@@ -9,3 +9,5 @@ src/BladeFlow.App/wwwroot/
 *.suo
 release/
 *.lnk
+
+.env*

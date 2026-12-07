@@ -12,6 +12,7 @@ namespace BladeFlow.Core.Config;
 public sealed class TpsScanCandidate
 {
     public string SourcePath { get; set; } = string.Empty;
+    public string? ScanRootPath { get; set; }
     public bool IsFromZip { get; set; }
     public string? ZipFilePath { get; set; }
     public string? ZipInnerDir { get; set; }
@@ -110,8 +111,9 @@ public static class TpsPackageScanner
         if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir))
             return new List<TpsScanCandidate>();
 
+        string fullRoot = Path.GetFullPath(rootDir);
         var discoveredDirs = new List<string>();
-        CollectCandidateDirectories(Path.GetFullPath(rootDir), 0, maxDepth, discoveredDirs);
+        CollectCandidateDirectories(fullRoot, 0, maxDepth, discoveredDirs);
 
         var results = new List<TpsScanCandidate>();
         foreach (string dir in discoveredDirs.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -124,7 +126,10 @@ public static class TpsPackageScanner
                 zipInnerDir: null,
                 existingProfiles);
             if (candidate != null)
+            {
+                candidate.ScanRootPath = fullRoot;
                 results.Add(candidate);
+            }
         }
 
         return results;
@@ -238,6 +243,8 @@ public static class TpsPackageScanner
                 using var dst = File.Create(destFile);
                 src.CopyTo(dst);
             }
+
+            ExtractNativeDllsFromZip(archive, expectedDir, targetDir);
         }
         else
         {
@@ -606,6 +613,176 @@ public static class TpsPackageScanner
                 return parentName.Trim();
         }
         return dirInfo.Name;
+    }
+
+    private static readonly HashSet<string> SkippedNativeDllDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules",
+        ".git",
+        "obj",
+        "publish_stage",
+        "Backup",
+        "Backups",
+        "Old",
+        "Temp",
+        "Tmp",
+        "$RECYCLE.BIN",
+        "System Volume Information"
+    };
+
+    private static void ExtractNativeDllsFromZip(ZipArchive archive, string expectedDir, string targetDir)
+    {
+        string? parentDir = string.IsNullOrEmpty(expectedDir)
+            ? null
+            : (expectedDir.Contains('/') ? expectedDir[..expectedDir.LastIndexOf('/')] : string.Empty);
+
+        var mvEntries = archive.Entries
+            .Where(e => !string.IsNullOrEmpty(e.Name) &&
+                        string.Equals(e.Name, "MvCameraControl.dll", StringComparison.OrdinalIgnoreCase) &&
+                        !HasSkippedNativeDllSegment(e.FullName))
+            .ToList();
+
+        if (mvEntries.Count > 0)
+        {
+            var x64Candidates = new List<(ZipArchiveEntry Entry, string Dir, int Score)>();
+            var x86Candidates = new List<(ZipArchiveEntry Entry, string Dir, int Score)>();
+
+            foreach (var entry in mvEntries)
+            {
+                string entryDir = NormalizeZipDir(entry.FullName);
+                int score = ScoreZipDllLocation(entryDir, expectedDir, parentDir);
+                if (IsZipEntryExplicitly32BitPe(entry))
+                {
+                    x86Candidates.Add((entry, entryDir, score));
+                }
+                else
+                {
+                    if (entryDir.Contains("64", StringComparison.OrdinalIgnoreCase) ||
+                        entryDir.Contains("x64", StringComparison.OrdinalIgnoreCase))
+                    {
+                        score += 100;
+                    }
+                    x64Candidates.Add((entry, entryDir, score));
+                }
+            }
+
+            if (x64Candidates.Count > 0)
+            {
+                var chosen = x64Candidates.OrderByDescending(c => c.Score).First();
+                string runtimeDir = Path.Combine(targetDir, "MvsRuntime");
+                Directory.CreateDirectory(runtimeDir);
+                foreach (var dllEntry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(dllEntry.Name) ||
+                        !dllEntry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string dllDir = NormalizeZipDir(dllEntry.FullName);
+                    if (!string.Equals(dllDir, chosen.Dir, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string destPath = Path.Combine(runtimeDir, Path.GetFileName(dllEntry.Name));
+                    using var src = dllEntry.Open();
+                    using var dst = File.Create(destPath);
+                    src.CopyTo(dst);
+                }
+            }
+            else if (x86Candidates.Count > 0)
+            {
+                var chosen = x86Candidates.OrderByDescending(c => c.Score).First();
+                string x86Dir = Path.Combine(targetDir, "MvsRuntime_x86");
+                Directory.CreateDirectory(x86Dir);
+                string destPath = Path.Combine(x86Dir, Path.GetFileName(chosen.Entry.Name));
+                using var src = chosen.Entry.Open();
+                using var dst = File.Create(destPath);
+                src.CopyTo(dst);
+            }
+        }
+
+        string gtsDest = Path.Combine(targetDir, "gts.dll");
+        if (!File.Exists(gtsDest))
+        {
+            var gtsCandidates = archive.Entries
+                .Where(e => !string.IsNullOrEmpty(e.Name) &&
+                            string.Equals(e.Name, "gts.dll", StringComparison.OrdinalIgnoreCase) &&
+                            !HasSkippedNativeDllSegment(e.FullName) &&
+                            !IsZipEntryExplicitly32BitPe(e))
+                .Select(e => (Entry: e, Dir: NormalizeZipDir(e.FullName)))
+                .Where(x => string.Equals(x.Dir, expectedDir, StringComparison.OrdinalIgnoreCase) ||
+                            (parentDir != null && string.Equals(x.Dir, parentDir, StringComparison.OrdinalIgnoreCase)) ||
+                            string.IsNullOrEmpty(x.Dir))
+                .OrderByDescending(x => ScoreZipDllLocation(x.Dir, expectedDir, parentDir))
+                .ToList();
+
+            if (gtsCandidates.Count > 0)
+            {
+                using var src = gtsCandidates[0].Entry.Open();
+                using var dst = File.Create(gtsDest);
+                src.CopyTo(dst);
+            }
+        }
+    }
+
+    private static int ScoreZipDllLocation(string entryDir, string expectedDir, string? parentDir)
+    {
+        if (string.Equals(entryDir, expectedDir, StringComparison.OrdinalIgnoreCase))
+            return 50;
+        if (parentDir != null && string.Equals(entryDir, parentDir, StringComparison.OrdinalIgnoreCase))
+            return 40;
+        if (string.IsNullOrEmpty(entryDir))
+            return 30;
+        if (!string.IsNullOrEmpty(expectedDir) &&
+            entryDir.StartsWith(expectedDir + "/", StringComparison.OrdinalIgnoreCase))
+            return 25;
+        if (!string.IsNullOrEmpty(parentDir) &&
+            entryDir.StartsWith(parentDir + "/", StringComparison.OrdinalIgnoreCase))
+            return 20;
+        return 10;
+    }
+
+    private static bool HasSkippedNativeDllSegment(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return false;
+        var segs = relativePath.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        return segs.Any(seg => SkippedNativeDllDirectories.Contains(seg));
+    }
+
+    private static bool IsZipEntryExplicitly32BitPe(ZipArchiveEntry entry)
+    {
+        try
+        {
+            if (entry.Length < 64)
+                return false;
+
+            using var stream = entry.Open();
+            byte[] buf = new byte[Math.Min(4096, (int)entry.Length)];
+            int readTotal = 0;
+            while (readTotal < buf.Length)
+            {
+                int n = stream.Read(buf, readTotal, buf.Length - readTotal);
+                if (n <= 0) break;
+                readTotal += n;
+            }
+
+            if (readTotal < 64)
+                return false;
+            if (BitConverter.ToUInt16(buf, 0) != 0x5A4D) // "MZ"
+                return false;
+
+            int peOffset = BitConverter.ToInt32(buf, 0x3C);
+            if (peOffset < 0 || peOffset + 6 > readTotal)
+                return false;
+
+            if (BitConverter.ToUInt32(buf, peOffset) != 0x00004550) // "PE\0\0"
+                return false;
+
+            ushort machine = BitConverter.ToUInt16(buf, peOffset + 4);
+            return machine == 0x014C; // IMAGE_FILE_MACHINE_I386 (32-bit)
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool HasSkippedPathSegment(string relativePath)
