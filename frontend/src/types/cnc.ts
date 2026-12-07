@@ -414,7 +414,11 @@ export interface ControllerState {
   x: number;
   y: number;
   z: number;
+  z2?: number;
+  z3?: number;
   angleDeg: number;
+  angle2Deg?: number;
+  angle3Deg?: number;
   conveyorPosMm: number;
   workOriginX: number;
   workOriginY: number;

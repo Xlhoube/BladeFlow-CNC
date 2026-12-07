@@ -158,8 +158,8 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   // Step 4 output test tracking
   const [testedOutputs, setTestedOutputs] = useState<string[]>([]);
 
-  // Step 5 jog tracking (every direction must pass individually)
-  type JogDirKey = 'X-' | 'X+' | 'Y-' | 'Y+' | 'Z-' | 'Z+';
+  // Step 5 jog tracking (every active direction X, Y, Z1..Z3 must pass individually)
+  type JogDirKey = 'X-' | 'X+' | 'Y-' | 'Y+' | 'Z-' | 'Z+' | 'Z2-' | 'Z2+' | 'Z3-' | 'Z3+';
   const EMPTY_JOG_DIRS: Record<JogDirKey, boolean> = {
     'X-': false,
     'X+': false,
@@ -167,9 +167,46 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
     'Y+': false,
     'Z-': false,
     'Z+': false,
+    'Z2-': false,
+    'Z2+': false,
+    'Z3-': false,
+    'Z3+': false,
   };
   const [jogStepMm, setJogStepMm] = useState<1 | 5 | 10>(5);
   const [testedJogDirs, setTestedJogDirs] = useState<Record<JogDirKey, boolean>>(EMPTY_JOG_DIRS);
+
+  const activeZHeads = useMemo(() => {
+    const shortToolName = (headIdx: number) => {
+      const c = profile.cutters.find((x) => x.index === headIdx);
+      if (!c) return '';
+      const raw = getToolLabel(c.currentTool);
+      const paren = raw.indexOf('(');
+      return (paren > 0 ? raw.slice(0, paren) : raw).trim();
+    };
+    const hasZ2 =
+      profile.cutters.some((c) => c.index === 1) ||
+      profile.axes.some((a) => a.index === 4 && a.pulseStep > 0 && a.maxTravel > 0 && a.maxTravel <= 500);
+    const hasZ3 =
+      profile.cutters.some((c) => c.index === 2) ||
+      profile.axes.some((a) => a.index === 6 && a.pulseStep > 0 && a.maxTravel > 0 && a.maxTravel <= 500);
+
+    const heads: Array<{
+      headIdx: number;
+      jogAxis: 'Z' | 'Z2' | 'Z3';
+      keyPrefix: 'Z' | 'Z2' | 'Z3';
+      title: string;
+      toolShort: string;
+    }> = [
+      { headIdx: 0, jogAxis: 'Z', keyPrefix: 'Z', title: 'Z1 · T1', toolShort: shortToolName(0) },
+    ];
+    if (hasZ2) {
+      heads.push({ headIdx: 1, jogAxis: 'Z2', keyPrefix: 'Z2', title: 'Z2 · T2', toolShort: shortToolName(1) });
+    }
+    if (hasZ3) {
+      heads.push({ headIdx: 2, jogAxis: 'Z3', keyPrefix: 'Z3', title: 'Z3 · T3', toolShort: shortToolName(2) });
+    }
+    return heads;
+  }, [profile.cutters, profile.axes]);
 
   // Step 6 AKI position & tested flag
   const akiCompatibleHeads = useMemo(
@@ -196,14 +233,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   const prevStepStatusRef = useRef<Record<string, CommissioningStepStatus>>({});
 
   useEffect(() => {
-    setTestedJogDirs({
-      'X-': false,
-      'X+': false,
-      'Y-': false,
-      'Y+': false,
-      'Z-': false,
-      'Z+': false,
-    });
+    setTestedJogDirs({ ...EMPTY_JOG_DIRS });
     setAkiTested(false);
     setAkiSavedMsg(null);
   }, [snapshot.profileId]);
@@ -324,14 +354,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
     setCollisionSeenActive(false);
     setCollisionReleased(false);
     setTestedOutputs([]);
-    setTestedJogDirs({
-      'X-': false,
-      'X+': false,
-      'Y-': false,
-      'Y+': false,
-      'Z-': false,
-      'Z+': false,
-    });
+    setTestedJogDirs({ ...EMPTY_JOG_DIRS });
     setAkiTested(false);
     setAkiSavedMsg(null);
     setActiveStepIdx(0);
@@ -1335,12 +1358,34 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
 
                     {currentStep.id === 'servos_jog_10' && (() => {
                       const servosArmed = state.servoEnabled && !state.monitorOnly;
-                      const allJogDirsTested = (Object.values(testedJogDirs) as boolean[]).every(Boolean);
-                      const handleTestJog = async (axis: 'X' | 'Y' | 'Z', sign: -1 | 1) => {
-                        const dirKey = `${axis}${sign > 0 ? '+' : '-'}` as JogDirKey;
+                      const axisCards: Array<{
+                        jogAxis: 'X' | 'Y' | 'Z' | 'Z2' | 'Z3';
+                        keyPrefix: 'X' | 'Y' | 'Z' | 'Z2' | 'Z3';
+                        title: string;
+                        sub: string;
+                      }> = [
+                        { jogAxis: 'X', keyPrefix: 'X', title: 'Eixo X', sub: `${state.x.toFixed(1)} mm` },
+                        { jogAxis: 'Y', keyPrefix: 'Y', title: 'Eixo Y', sub: `${state.y.toFixed(1)} mm` },
+                        ...activeZHeads.map((h) => ({
+                          jogAxis: h.jogAxis,
+                          keyPrefix: h.keyPrefix,
+                          title: h.title,
+                          sub: `${h.toolShort ? `${h.toolShort} · ` : ''}${(h.headIdx === 0 ? state.z : h.headIdx === 1 ? (state.z2 ?? 0) : (state.z3 ?? 0)).toFixed(1)} mm`,
+                        })),
+                      ];
+                      const requiredJogKeys = axisCards.flatMap(
+                        (c) => [`${c.keyPrefix}-`, `${c.keyPrefix}+`] as JogDirKey[]
+                      );
+                      const allJogDirsTested = requiredJogKeys.every((k) => testedJogDirs[k]);
+                      const handleTestJog = async (
+                        jogAxis: 'X' | 'Y' | 'Z' | 'Z2' | 'Z3',
+                        keyPrefix: 'X' | 'Y' | 'Z' | 'Z2' | 'Z3',
+                        sign: -1 | 1
+                      ) => {
+                        const dirKey = `${keyPrefix}${sign > 0 ? '+' : '-'}` as JogDirKey;
                         setStepError(null);
                         try {
-                          const ok = await onJog(axis, sign * jogStepMm, 15);
+                          const ok = await onJog(jogAxis, sign * jogStepMm, 15);
                           if (ok) {
                             setTestedJogDirs((prev) => ({ ...prev, [dirKey]: true }));
                           } else {
@@ -1402,35 +1447,44 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                             ))}
                           </div>
 
-                          <div className="grid grid-cols-3 gap-2 max-w-md">
-                            {(['X', 'Y', 'Z'] as const).map((axis) => {
-                              const negKey = `${axis}-` as JogDirKey;
-                              const posKey = `${axis}+` as JogDirKey;
+                          <div
+                            className={`grid gap-2 ${
+                              axisCards.length > 3
+                                ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                                : 'grid-cols-3 max-w-md'
+                            }`}
+                          >
+                            {axisCards.map((card) => {
+                              const negKey = `${card.keyPrefix}-` as JogDirKey;
+                              const posKey = `${card.keyPrefix}+` as JogDirKey;
                               const negOk = testedJogDirs[negKey];
                               const posOk = testedJogDirs[posKey];
                               const axisDoneCount = (negOk ? 1 : 0) + (posOk ? 1 : 0);
                               return (
-                                <div key={axis} className="bg-[#161f30] border border-[#2d3b55] rounded p-2 space-y-1.5">
-                                  <div className="flex items-center justify-between text-[11px] font-bold">
-                                    <span className="text-slate-200">Eixo {axis}</span>
+                                <div key={card.keyPrefix} className="bg-[#161f30] border border-[#2d3b55] rounded p-2 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px] font-bold gap-1">
+                                    <span className="text-slate-200 truncate">{card.title}</span>
                                     <span
-                                      className={
+                                      className={`shrink-0 ${
                                         axisDoneCount === 2
                                           ? 'text-emerald-400'
                                           : axisDoneCount === 1
                                             ? 'text-amber-300'
                                             : 'text-slate-500'
-                                      }
+                                      }`}
                                     >
                                       {axisDoneCount === 2 ? 'OK ✓' : `${axisDoneCount}/2`}
                                     </span>
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400 truncate" title={card.sub}>
+                                    {card.sub}
                                   </div>
                                   <div className="grid grid-cols-2 gap-1">
                                     <button
                                       type="button"
                                       data-testid={`wizard-jog-${negKey}`}
                                       disabled={!servosArmed}
-                                      onClick={() => void handleTestJog(axis, -1)}
+                                      onClick={() => void handleTestJog(card.jogAxis, card.keyPrefix, -1)}
                                       className={`py-1 rounded disabled:opacity-40 border text-xs font-mono transition ${
                                         negOk
                                           ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200 font-bold'
@@ -1443,7 +1497,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                                       type="button"
                                       data-testid={`wizard-jog-${posKey}`}
                                       disabled={!servosArmed}
-                                      onClick={() => void handleTestJog(axis, 1)}
+                                      onClick={() => void handleTestJog(card.jogAxis, card.keyPrefix, 1)}
                                       className={`py-1 rounded disabled:opacity-40 border text-xs font-mono transition ${
                                         posOk
                                           ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200 font-bold'
@@ -1460,7 +1514,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
 
                           {!allJogDirsTested && (
                             <div className="text-[11px] text-amber-300">
-                              Testa todos os 6 sentidos (X-, X+, Y-, Y+, Z-, Z+) até ficarem verdes para desbloquear o Passo 6.
+                              Testa todos os {requiredJogKeys.length} sentidos ({axisCards.map((c) => c.title.replace('Eixo ', '')).join(', ')}) até ficarem verdes para desbloquear o Passo 6.
                             </div>
                           )}
 
@@ -1473,7 +1527,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                                 void handleMarkStep(
                                   'servos_jog_10',
                                   'Passed',
-                                  `Servos 10% e 6 sentidos (X-/X+/Y-/Y+/Z-/Z+) validados (X=${state.x.toFixed(1)}, Y=${state.y.toFixed(1)}, Z=${state.z.toFixed(1)})`
+                                  `Servos 10% e ${requiredJogKeys.length} sentidos validados (X=${state.x.toFixed(1)}, Y=${state.y.toFixed(1)}, Z1=${state.z.toFixed(1)}${activeZHeads.length > 1 ? `, Z2=${(state.z2 ?? 0).toFixed(1)}` : ''}${activeZHeads.length > 2 ? `, Z3=${(state.z3 ?? 0).toFixed(1)}` : ''})`
                                 )
                               }
                               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold transition"
@@ -1606,7 +1660,9 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               Posição do Sensor AKI na Mesa
                             </span>
                             <span className="text-[11px] font-mono text-slate-400">
-                              Posição actual: X {state.x.toFixed(1)} · Y {state.y.toFixed(1)} mm
+                              Posição actual: X {state.x.toFixed(1)} · Y {state.y.toFixed(1)} · Z1 {state.z.toFixed(1)}
+                              {activeZHeads.length > 1 ? ` · Z2 ${(state.z2 ?? 0).toFixed(1)}` : ''}
+                              {activeZHeads.length > 2 ? ` · Z3 ${(state.z3 ?? 0).toFixed(1)}` : ''} mm
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-400">
@@ -1707,30 +1763,38 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               >
                                 Y+
                               </button>
-                              <button
-                                type="button"
-                                disabled={!state.servoEnabled || state.monitorOnly}
-                                onClick={async () => {
-                                  setStepError(null);
-                                  const ok = await onJog('Z', -akiJogStepMm, 15);
-                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover Z-.');
-                                }}
-                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
-                              >
-                                Z-
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!state.servoEnabled || state.monitorOnly}
-                                onClick={async () => {
-                                  setStepError(null);
-                                  const ok = await onJog('Z', akiJogStepMm, 15);
-                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover Z+.');
-                                }}
-                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
-                              >
-                                Z+
-                              </button>
+                              {(() => {
+                                const akiZAxis = akiHeadIdx === 1 ? 'Z2' : akiHeadIdx === 2 ? 'Z3' : 'Z';
+                                const akiZLabel = akiHeadIdx === 1 ? 'Z2' : akiHeadIdx === 2 ? 'Z3' : 'Z1';
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={!state.servoEnabled || state.monitorOnly}
+                                      onClick={async () => {
+                                        setStepError(null);
+                                        const ok = await onJog(akiZAxis, -akiJogStepMm, 15);
+                                        if (!ok) setStepError(state.statusMessage || `Não foi possível mover ${akiZLabel}-.`);
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                                    >
+                                      {akiZLabel}-
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!state.servoEnabled || state.monitorOnly}
+                                      onClick={async () => {
+                                        setStepError(null);
+                                        const ok = await onJog(akiZAxis, akiJogStepMm, 15);
+                                        if (!ok) setStepError(state.statusMessage || `Não foi possível mover ${akiZLabel}+.`);
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                                    >
+                                      {akiZLabel}+
+                                    </button>
+                                  </>
+                                );
+                              })()}
                             </div>
                           </div>
 

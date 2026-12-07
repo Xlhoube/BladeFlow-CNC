@@ -521,7 +521,11 @@ class NativeBridge {
     x: 0,
     y: 0,
     z: 10,
+    z2: 10,
+    z3: 10,
     angleDeg: 0,
+    angle2Deg: 0,
+    angle3Deg: 0,
     conveyorPosMm: 0,
     workOriginX: 0,
     workOriginY: 0,
@@ -840,7 +844,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.35',
+          appVersion: '0.7.36',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1747,20 +1751,32 @@ class NativeBridge {
           this.mockState.x = 0;
           this.mockState.y = 0;
           this.mockState.z = Math.max(this.mockState.z, 10);
+          this.mockState.z2 = Math.max(this.mockState.z2 ?? 10, 10);
+          this.mockState.z3 = Math.max(this.mockState.z3 ?? 10, 10);
           this.mockState.isHomed = true;
           this.mockState.statusMessage = 'Reset XY concluído (X:0, Y:0)';
         } else if (axes === 'Z') {
           this.mockState.z = 10;
-          this.mockState.statusMessage = 'Reset Z concluído (Z:10.0)';
+          this.mockState.z2 = 10;
+          this.mockState.z3 = 10;
+          this.mockState.statusMessage = 'Reset Z concluído (Z1/Z2/Z3: 10.0)';
         } else if (axes === 'ZA') {
           this.mockState.z = 10;
+          this.mockState.z2 = 10;
+          this.mockState.z3 = 10;
           this.mockState.angleDeg = 0;
+          this.mockState.angle2Deg = 0;
+          this.mockState.angle3Deg = 0;
           this.mockState.statusMessage = 'Reset Z/A concluído (Z:10.0, A:0°)';
         } else {
           this.mockState.x = 0;
           this.mockState.y = 0;
           this.mockState.z = 10;
+          this.mockState.z2 = 10;
+          this.mockState.z3 = 10;
           this.mockState.angleDeg = 0;
+          this.mockState.angle2Deg = 0;
+          this.mockState.angle3Deg = 0;
           this.mockState.isHomed = true;
           this.mockState.statusMessage = 'Homing concluído (Origem máquina 0, 0)';
         }
@@ -1778,9 +1794,19 @@ class NativeBridge {
         const speed = Math.max(1, Math.min(500, Number(params.speedMmPerSec ?? 30)));
         if (axis === 'X') this.mockState.x = Math.max(0, Math.min(this.mockActiveProfile.tableWidthMm, this.mockState.x + delta));
         if (axis === 'Y') this.mockState.y = Math.max(0, Math.min(this.mockActiveProfile.tableHeightMm, this.mockState.y + delta));
-        if (axis === 'Z') this.mockState.z = Math.max(-50, Math.min(60, this.mockState.z + delta));
-        if (axis === 'A') this.mockState.angleDeg = ((this.mockState.angleDeg + delta) % 360 + 360) % 360;
-        this.mockState.statusMessage = `Jog ${axis} (${Math.round(speed)} mm/s) → X:${this.mockState.x.toFixed(1)} Y:${this.mockState.y.toFixed(1)} Z:${this.mockState.z.toFixed(1)}`;
+        if (axis === 'Z' || axis === 'Z1') this.mockState.z = Math.max(-50, Math.min(80, this.mockState.z + delta));
+        if (axis === 'Z2') this.mockState.z2 = Math.max(-50, Math.min(80, (this.mockState.z2 ?? 10) + delta));
+        if (axis === 'Z3') this.mockState.z3 = Math.max(-50, Math.min(80, (this.mockState.z3 ?? 10) + delta));
+        if (axis === 'A' || axis === 'A1') this.mockState.angleDeg = ((this.mockState.angleDeg + delta) % 360 + 360) % 360;
+        if (axis === 'A2') this.mockState.angle2Deg = (((this.mockState.angle2Deg ?? 0) + delta) % 360 + 360) % 360;
+        if (axis === 'A3') this.mockState.angle3Deg = (((this.mockState.angle3Deg ?? 0) + delta) % 360 + 360) % 360;
+        const zInfo =
+          axis === 'Z2'
+            ? `Z2:${(this.mockState.z2 ?? 0).toFixed(1)}`
+            : axis === 'Z3'
+              ? `Z3:${(this.mockState.z3 ?? 0).toFixed(1)}`
+              : `Z:${this.mockState.z.toFixed(1)}`;
+        this.mockState.statusMessage = `Jog ${axis} (${Math.round(speed)} mm/s) → X:${this.mockState.x.toFixed(1)} Y:${this.mockState.y.toFixed(1)} ${zInfo}`;
         this.emitMock();
         return true;
       }

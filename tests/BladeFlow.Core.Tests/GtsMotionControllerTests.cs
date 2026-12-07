@@ -709,4 +709,70 @@ public class GtsMotionControllerTests
         Assert.True(mock.Servos[4]);
         Assert.False(mock.Servos[6]);
     }
+
+    [Fact]
+    public async Task TripleHeadProfileJogsZ1Z2Z3AndHomesAllActiveZAxesFirst()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions
+        {
+            MonitorOnly = false,
+            SpeedLimitPercent = 25,
+            EStopActiveLow = true
+        });
+
+        var profile = new MachineProfile
+        {
+            Id = "x9-triple-z",
+            Name = "X9 Triple Z",
+            TableWidthMm = 1200,
+            TableHeightMm = 1600,
+            AutoToolHeightX = 29,
+            AutoToolHeightY = -61,
+            Ports = new PortMapping { StopPort = 3, CollisionAvoidancePort = 1, AutoHeightPort = 1 },
+            Axes = new List<AxisConfig>
+            {
+                new() { Index = 0, Name = "X", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 1250, HomingSpeed = 4 },
+                new() { Index = 1, Name = "Y", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 1880, HomingSpeed = 4 },
+                new() { Index = 2, Name = "Z1 (T1)", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 50, HomingSpeed = 2 },
+                new() { Index = 3, Name = "A1 (T1)", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 100000, MinTravel = -100000, HomingSpeed = 5 },
+                new() { Index = 4, Name = "Z2 (T2)", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 20, HomingSpeed = 2 },
+                new() { Index = 5, Name = "A2 (T2)", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 100000, MinTravel = -100000, HomingSpeed = 5 },
+                new() { Index = 6, Name = "Z3 (T3)", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 65, HomingSpeed = 2 },
+                new() { Index = 7, Name = "A3 (T3)", PulseStep = 100, DirFlag = 1, HomeDir = 1, MaxTravel = 100000, MinTravel = -100000, HomingSpeed = 5 },
+            }
+        };
+
+        await ctrl.ConnectAsync(profile);
+        Assert.True(ctrl.SetServoEnabled(true));
+
+        // Jog Z1 (GTS axis 3), Z2 (GTS axis 5), Z3 (GTS axis 7) independently
+        Assert.True(await ctrl.JogAsync("Z", 5.0, 15.0));
+        Assert.Equal(500, mock.PrfPos[3]);
+        Assert.Equal(5.0, ctrl.GetState().Z, 2);
+
+        Assert.True(await ctrl.JogAsync("Z2", 6.0, 15.0));
+        Assert.Equal(600, mock.PrfPos[5]);
+        Assert.Equal(6.0, ctrl.GetState().Z2, 2);
+
+        Assert.True(await ctrl.JogAsync("Z3", 7.0, 15.0));
+        Assert.Equal(700, mock.PrfPos[7]);
+        Assert.Equal(7.0, ctrl.GetState().Z3, 2);
+
+        // Homing ALL lifts all 3 Z axes (3, 5, 7) BEFORE X (1) and Y (2), then A1/A2/A3 (4, 6, 8)
+        mock.HomedOrder.Clear();
+        Assert.True(await ctrl.HomeAllAsync());
+        Assert.Equal(new short[] { 3, 5, 7, 1, 2, 4, 6, 8 }, mock.HomedOrder.ToArray());
+
+        // Scoped Z homing homes all 3 Z axes
+        mock.HomedOrder.Clear();
+        Assert.True(await ctrl.HomeAxesAsync("Z"));
+        Assert.Equal(new short[] { 3, 5, 7 }, mock.HomedOrder.ToArray());
+
+        // AKI for headIndex 1 (T2) probes Z2 (GTS axis 5)
+        mock.PrfPos[5] = 0;
+        mock.PrfPos[3] = 0;
+        Assert.True(await ctrl.MeasureToolHeightAsync(headIndex: 1));
+        Assert.Equal(1000, mock.PrfPos[5]); // Retracted Z2 to +10.0 mm
+    }
 }

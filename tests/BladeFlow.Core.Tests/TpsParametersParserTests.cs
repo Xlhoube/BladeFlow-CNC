@@ -45,6 +45,11 @@ public class TpsParametersParserTests
         Assert.Equal(1600.0, profile.TableHeightMm);
         Assert.Equal(CutterMode.TripleHead, profile.CutterMode);
         Assert.Equal(119.873, profile.Axes[0].PulseStep, 3);
+        Assert.Equal("X", profile.Axes[0].Name);
+        Assert.Equal("Z1 (T1)", profile.Axes[2].Name);
+        Assert.Equal("Z2 (T2)", profile.Axes[4].Name);
+        Assert.Equal("Z3 (T3)", profile.Axes[6].Name);
+        Assert.Equal("A3 (T3)", profile.Axes[7].Name);
         Assert.True(profile.Features.Router);
         Assert.True(profile.Features.TapeFunction);
     }

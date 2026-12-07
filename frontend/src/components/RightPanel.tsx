@@ -123,11 +123,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 }) => {
   const [tab, setTab] = useState<'job' | 'manual' | 'tuning'>('job');
   const [jogStep, setJogStep] = useState(10);
+  const [manualZHead, setManualZHead] = useState<number>(activeToolHead);
   const [conveyorStep, setConveyorStep] = useState(200);
   const [spindleRpm, setSpindleRpm] = useState(24000);
   const [selectedMaterial, setSelectedMaterial] = useState(profile.materials[0]?.name || '');
   const [localSpindle, setLocalSpindle] = useState<SpindleConfig>(spindleConfig);
   const layerCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    setManualZHead(activeToolHead);
+  }, [activeToolHead, profile.id]);
 
   useEffect(() => {
     if (!technicianMode && tab === 'tuning') {
@@ -1031,36 +1036,70 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-4 gap-2 text-xs font-semibold">
-                <div />
-                <button onClick={() => onJog('Y', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
-                  Y +
-                </button>
-                <div />
-                <button onClick={() => onJog('Z', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded text-amber-300">
-                  Z +
-                </button>
+              {mountedSlots.length > 1 && (
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-400">Cabeça Z:</span>
+                  <div className="flex gap-1">
+                    {mountedSlots.map((c) => {
+                      const zName = c.index === 1 ? 'Z2' : c.index === 2 ? 'Z3' : 'Z1';
+                      const sel = manualZHead === c.index;
+                      return (
+                        <button
+                          key={c.index}
+                          type="button"
+                          onClick={() => setManualZHead(c.index)}
+                          className={`px-2 py-0.5 rounded border font-mono ${
+                            sel
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
+                              : 'bg-[#0b0f17] border-[#2d3b55] text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          T{c.index + 1} · {zName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
-                <button onClick={() => onJog('X', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
-                  X -
-                </button>
-                <button onClick={onHomeAll} className="bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 py-2 rounded flex items-center justify-center" title="Reset total de todos os eixos (Z → X → Y → A)">
-                  <Home size={14} />
-                </button>
-                <button onClick={() => onJog('X', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
-                  X +
-                </button>
-                <button onClick={() => onJog('Z', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded text-amber-300">
-                  Z -
-                </button>
+              {(() => {
+                const zAxisCmd = manualZHead === 1 ? 'Z2' : manualZHead === 2 ? 'Z3' : 'Z';
+                const zAxisLbl = mountedSlots.length > 1
+                  ? (manualZHead === 1 ? 'Z2' : manualZHead === 2 ? 'Z3' : 'Z1')
+                  : 'Z';
+                return (
+                  <div className="grid grid-cols-4 gap-2 text-xs font-semibold">
+                    <div />
+                    <button onClick={() => onJog('Y', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                      Y +
+                    </button>
+                    <div />
+                    <button onClick={() => onJog(zAxisCmd, jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded text-amber-300">
+                      {zAxisLbl} +
+                    </button>
 
-                <div />
-                <button onClick={() => onJog('Y', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
-                  Y -
-                </button>
-                <div />
-                <div />
-              </div>
+                    <button onClick={() => onJog('X', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                      X -
+                    </button>
+                    <button onClick={onHomeAll} className="bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 py-2 rounded flex items-center justify-center" title="Reset total de todos os eixos (Z → X → Y → A)">
+                      <Home size={14} />
+                    </button>
+                    <button onClick={() => onJog('X', jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                      X +
+                    </button>
+                    <button onClick={() => onJog(zAxisCmd, -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded text-amber-300">
+                      {zAxisLbl} -
+                    </button>
+
+                    <div />
+                    <button onClick={() => onJog('Y', -jogStep)} className="bg-[#0b0f17] hover:bg-[#243049] border border-[#2d3b55] py-2 rounded">
+                      Y -
+                    </button>
+                    <div />
+                    <div />
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-3 gap-1.5 pt-1">
                 <button

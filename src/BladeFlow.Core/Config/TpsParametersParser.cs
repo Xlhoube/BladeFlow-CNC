@@ -117,8 +117,8 @@ public static class TpsParametersParser
             }
         };
 
-        // Parse axes 0..7
-        string[] axisNames = { "X1", "Y", "Z", "A (Rot)", "X2", "Z2", "A2", "Conveyor" };
+        // Parse axes 0..7 (TPS paired head convention: X, Y, Z1/A1 for T1, Z2/A2 for T2, Z3/A3 for T3)
+        string[] axisNames = { "X", "Y", "Z1 (T1)", "A1 (T1)", "Z2 (T2)", "A2 (T2)", "Z3 (T3)", "A3 (T3)" };
         for (int i = 0; i < 8; i++)
         {
             string p = $"Axis{i}";

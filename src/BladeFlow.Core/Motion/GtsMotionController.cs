@@ -84,7 +84,11 @@ public sealed class GtsMotionController : IMotionController
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
+                Z2 = _state.Z2,
+                Z3 = _state.Z3,
                 AngleDeg = _state.AngleDeg,
+                Angle2Deg = _state.Angle2Deg,
+                Angle3Deg = _state.Angle3Deg,
                 ConveyorPosMm = _state.ConveyorPosMm,
                 WorkOriginX = _state.WorkOriginX,
                 WorkOriginY = _state.WorkOriginY,
@@ -428,7 +432,11 @@ public sealed class GtsMotionController : IMotionController
             _state.Y = PulsesToMm(1, axisPos[1]);
             _state.Z = PulsesToMm(2, axisPos[2]);
             _state.AngleDeg = PulsesToMm(3, axisPos[3]);
-            _state.ConveyorPosMm = PulsesToMm(7, axisPos[7]);
+            _state.Z2 = PulsesToMm(4, axisPos[4]);
+            _state.Angle2Deg = PulsesToMm(5, axisPos[5]);
+            _state.Z3 = PulsesToMm(6, axisPos[6]);
+            _state.Angle3Deg = PulsesToMm(7, axisPos[7]);
+            _state.ConveyorPosMm = IsSecondaryZAxisConfigured(6) ? 0.0 : PulsesToMm(7, axisPos[7]);
 
             _state.Io.RawDiMask = di;
             _state.Io.RawDoMask = gpo;
@@ -485,20 +493,22 @@ public sealed class GtsMotionController : IMotionController
         if (norm is not ("XY" or "Z" or "ZA" or "ALL"))
             norm = "ALL";
 
+        var activeZ = GetActiveZAxes();
+        var activeA = GetActiveAAxes();
         short[] safeOrder = norm switch
         {
-            "XY" => new short[] { 3, 1, 2 },
-            "Z" => new short[] { 3 },
-            "ZA" => new short[] { 3, 4 },
-            _ => new short[] { 3, 1, 2, 4 }
+            "XY" => activeZ.Concat(new short[] { 1, 2 }).ToArray(),
+            "Z" => activeZ,
+            "ZA" => activeZ.Concat(activeA).ToArray(),
+            _ => activeZ.Concat(new short[] { 1, 2 }).Concat(activeA).ToArray()
         };
 
         string startMsg = norm switch
         {
-            "XY" => "Reset XY seguro: a recolher Z primeiro...",
-            "Z" => "A executar Reset do eixo Z...",
-            "ZA" => "A executar Reset dos eixos Z e A...",
-            _ => "Homing seguro: a recolher eixo Z primeiro..."
+            "XY" => "Reset XY seguro: a recolher cabeças Z primeiro...",
+            "Z" => "A executar Reset dos eixos Z activos...",
+            "ZA" => "A executar Reset dos eixos Z e A activos...",
+            _ => "Homing seguro: a recolher cabeças Z primeiro..."
         };
 
         string doneMsg = norm switch
@@ -621,20 +631,28 @@ public sealed class GtsMotionController : IMotionController
         {
             "X" => 1,
             "Y" => 2,
-            "Z" => 3,
-            "A" => 4,
+            "Z" or "Z1" => 3,
+            "A" or "A1" => 4,
+            "Z2" => 5,
+            "A2" => 6,
+            "Z3" => 7,
+            "A3" => 8,
             "CONVEYOR" => 8,
             _ => 0
         };
         if (axisNum == 0) return false;
 
+        var st = GetState();
         double currentMm = axisNum switch
         {
-            1 => GetState().X,
-            2 => GetState().Y,
-            3 => GetState().Z,
-            4 => GetState().AngleDeg,
-            8 => GetState().ConveyorPosMm,
+            1 => st.X,
+            2 => st.Y,
+            3 => st.Z,
+            4 => st.AngleDeg,
+            5 => st.Z2,
+            6 => st.Angle2Deg,
+            7 => st.Z3,
+            8 => IsSecondaryZAxisConfigured(6) ? st.Angle3Deg : st.ConveyorPosMm,
             _ => 0
         };
 
@@ -691,7 +709,7 @@ public sealed class GtsMotionController : IMotionController
     /// Automatic Tool Height Initialization (AKI): moves to sensor XY, probes downward slowly until DI contact,
     /// records CalibratedToolZ, and retracts Z safely to +10 mm.
     /// </summary>
-    public async Task<bool> MeasureToolHeightAsync()
+    public async Task<bool> MeasureToolHeightAsync(int headIndex = 0)
     {
         if (!CanMoveHardware(out var reason))
         {
@@ -706,14 +724,28 @@ public sealed class GtsMotionController : IMotionController
             return false;
         }
 
+        short zAxisNum = headIndex switch
+        {
+            1 => 5,
+            2 => 7,
+            _ => 3
+        };
+        int zBit = 1 << (zAxisNum - 1);
+
         lock (_stateLock)
         {
-            _state.StatusMessage = $"AKI: a deslocar para ({_profile.AutoToolHeightX:0.0}, {_profile.AutoToolHeightY:0.0})...";
+            _state.StatusMessage = $"AKI T{headIndex + 1}: a deslocar para ({_profile.AutoToolHeightX:0.0}, {_profile.AutoToolHeightY:0.0})...";
         }
         Notify();
 
-        if (!ExecuteTrapMove(3, 10.0, 10.0)) return false;
-        await WaitForAxisDoneAsync(3, CancellationToken.None);
+        foreach (short zAx in GetActiveZAxes())
+        {
+            if (!ExecuteTrapMove(zAx, 10.0, 10.0)) return false;
+        }
+        foreach (short zAx in GetActiveZAxes())
+        {
+            await WaitForAxisDoneAsync(zAx, CancellationToken.None);
+        }
 
         double probeX = ClampAxisTarget(1, _profile.AutoToolHeightX);
         double probeY = ClampAxisTarget(2, _profile.AutoToolHeightY);
@@ -726,33 +758,33 @@ public sealed class GtsMotionController : IMotionController
         while (zCursor >= -40.0 && !IsSafetyTripped())
         {
             zCursor -= 0.5;
-            if (!ExecuteTrapMove(3, zCursor, 4.0)) break;
-            await WaitForAxisDoneAsync(3, CancellationToken.None);
+            if (!ExecuteTrapMove(zAxisNum, zCursor, 4.0)) break;
+            await WaitForAxisDoneAsync(zAxisNum, CancellationToken.None);
 
             int di;
             lock (_hwLock) _gts.GetDi(GtsNativeBridge.MC_GPI, out di);
             if (IsInputActive(di, probePort, _options.EStopActiveLow))
             {
-                lock (_hwLock) _gts.Stop(1 << 2, 1 << 2);
+                lock (_hwLock) _gts.Stop(zBit, zBit);
                 triggered = true;
                 break;
             }
         }
 
-        ExecuteTrapMove(3, 10.0, 10.0);
-        await WaitForAxisDoneAsync(3, CancellationToken.None);
+        ExecuteTrapMove(zAxisNum, 10.0, 10.0);
+        await WaitForAxisDoneAsync(zAxisNum, CancellationToken.None);
         PollHardwareOnce();
 
         if (!triggered)
         {
-            SetStatus(MachineRunState.Idle, "AKI: sensor de altura não detectado até -40 mm");
+            SetStatus(MachineRunState.Idle, $"AKI T{headIndex + 1}: sensor de altura não detectado até -40 mm");
             return false;
         }
 
         lock (_stateLock)
         {
             _state.CalibratedToolZ = zCursor;
-            _state.StatusMessage = $"Altura calibrada (AKI Z = {zCursor:0.00} mm)";
+            _state.StatusMessage = $"Altura T{headIndex + 1} calibrada (AKI Z = {zCursor:0.00} mm)";
         }
         Notify();
         return true;
@@ -1875,10 +1907,40 @@ public sealed class GtsMotionController : IMotionController
         return activeLow ? !bitHigh : bitHigh;
     }
 
+    private bool IsSecondaryZAxisConfigured(int zeroBasedAxisIdx)
+    {
+        var cfg = _profile.Axes.FirstOrDefault(a => a.Index == zeroBasedAxisIdx);
+        return cfg != null && cfg.PulseStep > 0 && cfg.MaxTravel > 0 && cfg.MaxTravel <= 500.0;
+    }
+
+    private bool IsSecondaryAAxisConfigured(int zeroBasedAxisIdx)
+    {
+        var cfg = _profile.Axes.FirstOrDefault(a => a.Index == zeroBasedAxisIdx);
+        return cfg != null && cfg.PulseStep > 0 && (Math.Abs(cfg.MaxTravel) > 500.0 || Math.Abs(cfg.MinTravel) > 500.0);
+    }
+
+    private short[] GetActiveZAxes()
+    {
+        var list = new List<short> { 3 };
+        if (IsSecondaryZAxisConfigured(4)) list.Add(5);
+        if (IsSecondaryZAxisConfigured(6)) list.Add(7);
+        return list.ToArray();
+    }
+
+    private short[] GetActiveAAxes()
+    {
+        var list = new List<short> { 4 };
+        if (IsSecondaryZAxisConfigured(4) && IsSecondaryAAxisConfigured(5)) list.Add(6);
+        if (IsSecondaryZAxisConfigured(6) && IsSecondaryAAxisConfigured(7)) list.Add(8);
+        return list.ToArray();
+    }
+
     private double ClampAxisTarget(short axisNum, double rawTarget)
     {
         double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
         double maxH = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+        var cfg = GetAxisConfig(axisNum - 1);
+        double maxZTravel = axisNum is 3 or 5 or 7 ? Math.Max(80.0, cfg.MaxTravel) : 80.0;
         bool isHomed;
         lock (_stateLock) isHomed = _state.IsHomed;
 
@@ -1888,7 +1950,7 @@ public sealed class GtsMotionController : IMotionController
             {
                 1 => Math.Clamp(rawTarget, -maxW, maxW),
                 2 => Math.Clamp(rawTarget, -maxH, maxH),
-                3 => Math.Clamp(rawTarget, -60.0, 80.0),
+                3 or 5 or 7 => Math.Clamp(rawTarget, -60.0, maxZTravel),
                 _ => rawTarget
             };
         }
@@ -1897,13 +1959,16 @@ public sealed class GtsMotionController : IMotionController
         {
             1 => Math.Clamp(rawTarget, 0.0, maxW),
             2 => Math.Clamp(rawTarget, 0.0, maxH),
-            3 => Math.Clamp(rawTarget, -50.0, 60.0),
+            3 or 5 or 7 => Math.Clamp(rawTarget, -50.0, Math.Max(60.0, cfg.MaxTravel)),
             _ => rawTarget
         };
     }
 
     private AxisConfig GetAxisConfig(int zeroBasedIndex)
     {
+        var byIndex = _profile.Axes.FirstOrDefault(a => a.Index == zeroBasedIndex);
+        if (byIndex != null)
+            return byIndex;
         if (zeroBasedIndex >= 0 && zeroBasedIndex < _profile.Axes.Count)
             return _profile.Axes[zeroBasedIndex];
         return new AxisConfig { Index = zeroBasedIndex, PulseStep = 100.0, DirFlag = 1, HomeDir = 1, HomingSpeed = 5.0, ManualAcc = 1.0, ManualDec = 0.8 };

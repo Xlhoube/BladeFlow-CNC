@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.35";
+    public const string AppVersion = "0.7.36";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -2674,7 +2674,11 @@ public sealed class BridgeDispatcher : IDisposable
                 "Nenhuma cabeça montada (T1–T3) possui ferramenta compatível com o sensor AKI (apenas EOT, POT e Drag Knife).");
         }
 
-        return await _controller.MeasureToolHeightAsync();
+        int effectiveHead = headIndex >= 0
+            ? headIndex
+            : (TpsToolCatalog.FindFirstAkiCompatibleHeadIndex(_activeProfile) ?? 0);
+
+        return await _controller.MeasureToolHeightAsync(effectiveHead);
     }
 
     private bool SetVacuum(JsonElement p)

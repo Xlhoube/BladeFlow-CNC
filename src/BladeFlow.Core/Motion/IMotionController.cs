@@ -108,7 +108,11 @@ public sealed class ControllerState
     public double X { get; set; }
     public double Y { get; set; }
     public double Z { get; set; } = 10.0;
+    public double Z2 { get; set; } = 10.0;
+    public double Z3 { get; set; } = 10.0;
     public double AngleDeg { get; set; }
+    public double Angle2Deg { get; set; }
+    public double Angle3Deg { get; set; }
     public double ConveyorPosMm { get; set; }
     public double WorkOriginX { get; set; }
     public double WorkOriginY { get; set; }
@@ -164,7 +168,7 @@ public interface IMotionController : IDisposable
     Task<bool> JogAsync(string axis, double deltaMm, double speedMmPerSec, CancellationToken ct = default);
     Task<bool> MoveToAsync(double x, double y, double z, double speedMmPerSec, CancellationToken ct = default);
     Task SetWorkOriginHereAsync();
-    Task<bool> MeasureToolHeightAsync();
+    Task<bool> MeasureToolHeightAsync(int headIndex = 0);
     Task<HeightMapGrid?> ScanHeightMapAsync(
         HeightMapScanRequest request,
         Action<HeightMapScanProgress>? onProgress = null,

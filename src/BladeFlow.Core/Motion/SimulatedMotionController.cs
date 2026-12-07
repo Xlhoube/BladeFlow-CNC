@@ -54,7 +54,11 @@ public sealed class SimulatedMotionController : IMotionController
                 X = _state.X,
                 Y = _state.Y,
                 Z = _state.Z,
+                Z2 = _state.Z2,
+                Z3 = _state.Z3,
                 AngleDeg = _state.AngleDeg,
+                Angle2Deg = _state.Angle2Deg,
+                Angle3Deg = _state.Angle3Deg,
                 ConveyorPosMm = _state.ConveyorPosMm,
                 WorkOriginX = _state.WorkOriginX,
                 WorkOriginY = _state.WorkOriginY,
@@ -225,23 +229,35 @@ public sealed class SimulatedMotionController : IMotionController
                     _state.X = 0;
                     _state.Y = 0;
                     if (_state.Z < 10.0) _state.Z = 10.0;
+                    if (_state.Z2 < 10.0) _state.Z2 = 10.0;
+                    if (_state.Z3 < 10.0) _state.Z3 = 10.0;
                     _state.IsHomed = true;
                     _state.StatusMessage = "Reset XY concluído (X:0, Y:0)";
                     break;
                 case "Z":
                     _state.Z = 10.0;
-                    _state.StatusMessage = "Reset Z concluído (Z:10.0)";
+                    _state.Z2 = 10.0;
+                    _state.Z3 = 10.0;
+                    _state.StatusMessage = "Reset Z concluído (Z1/Z2/Z3: 10.0)";
                     break;
                 case "ZA":
                     _state.Z = 10.0;
+                    _state.Z2 = 10.0;
+                    _state.Z3 = 10.0;
                     _state.AngleDeg = 0;
+                    _state.Angle2Deg = 0;
+                    _state.Angle3Deg = 0;
                     _state.StatusMessage = "Reset Z/A concluído (Z:10.0, A:0°)";
                     break;
                 default:
                     _state.X = 0;
                     _state.Y = 0;
                     _state.Z = 10.0;
+                    _state.Z2 = 10.0;
+                    _state.Z3 = 10.0;
                     _state.AngleDeg = 0;
+                    _state.Angle2Deg = 0;
+                    _state.Angle3Deg = 0;
                     _state.IsHomed = true;
                     _state.StatusMessage = "Homing concluído (Origem máquina 0, 0)";
                     break;
@@ -278,10 +294,22 @@ public sealed class SimulatedMotionController : IMotionController
                 {
                     case "X": _state.X = Math.Clamp(_state.X + deltaMm, 0.0, maxX); break;
                     case "Y": _state.Y = Math.Clamp(_state.Y + deltaMm, 0.0, maxY); break;
-                    case "Z": _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 60.0); break;
-                    case "A": _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0; break;
+                    case "Z":
+                    case "Z1": _state.Z = Math.Clamp(_state.Z + deltaMm, -50.0, 80.0); break;
+                    case "Z2": _state.Z2 = Math.Clamp(_state.Z2 + deltaMm, -50.0, 80.0); break;
+                    case "Z3": _state.Z3 = Math.Clamp(_state.Z3 + deltaMm, -50.0, 80.0); break;
+                    case "A":
+                    case "A1": _state.AngleDeg = ((_state.AngleDeg + deltaMm) % 360.0 + 360.0) % 360.0; break;
+                    case "A2": _state.Angle2Deg = ((_state.Angle2Deg + deltaMm) % 360.0 + 360.0) % 360.0; break;
+                    case "A3": _state.Angle3Deg = ((_state.Angle3Deg + deltaMm) % 360.0 + 360.0) % 360.0; break;
                 }
-                _state.StatusMessage = $"Jog {axis.ToUpperInvariant()} ({speedMmPerSec:0} mm/s) → X:{_state.X:0.0} Y:{_state.Y:0.0} Z:{_state.Z:0.0}";
+                string zLabel = axis.ToUpperInvariant() switch
+                {
+                    "Z2" => $"Z2:{_state.Z2:0.0}",
+                    "Z3" => $"Z3:{_state.Z3:0.0}",
+                    _ => $"Z:{_state.Z:0.0}"
+                };
+                _state.StatusMessage = $"Jog {axis.ToUpperInvariant()} ({speedMmPerSec:0} mm/s) → X:{_state.X:0.0} Y:{_state.Y:0.0} {zLabel}";
             }
         }
         Notify();
@@ -319,21 +347,23 @@ public sealed class SimulatedMotionController : IMotionController
         return Task.CompletedTask;
     }
 
-    public async Task<bool> MeasureToolHeightAsync()
+    public async Task<bool> MeasureToolHeightAsync(int headIndex = 0)
     {
         lock (_gate)
         {
             if (_state.RunState is MachineRunState.EmergencyStop or MachineRunState.Disconnected)
                 return false;
-            _state.StatusMessage = $"AKI: a medir altura da ferramenta em ({_profile.AutoToolHeightX:0.0}, {_profile.AutoToolHeightY:0.0})...";
+            _state.StatusMessage = $"AKI T{headIndex + 1}: a medir altura da ferramenta em ({_profile.AutoToolHeightX:0.0}, {_profile.AutoToolHeightY:0.0})...";
         }
         Notify();
         await Task.Delay(120);
         lock (_gate)
         {
             _state.CalibratedToolZ = -2.5;
-            _state.Z = 10.0;
-            _state.StatusMessage = $"Altura calibrada (AKI Z = {_state.CalibratedToolZ:0.00} mm)";
+            if (headIndex == 1) _state.Z2 = 10.0;
+            else if (headIndex == 2) _state.Z3 = 10.0;
+            else _state.Z = 10.0;
+            _state.StatusMessage = $"Altura T{headIndex + 1} calibrada (AKI Z = {_state.CalibratedToolZ:0.00} mm)";
         }
         Notify();
         return true;
