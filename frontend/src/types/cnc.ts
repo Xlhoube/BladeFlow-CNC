@@ -196,6 +196,12 @@ export interface MachineProfile {
     vCutPort?: number;
     laserPort?: number;
     blowbackPort?: number;
+    dustCoverPort?: number;
+    dustVacuumPort?: number;
+    potPort?: number;
+    useExtendIo?: boolean;
+    vacuumZonesUseExtIo?: boolean;
+    vacuumExtModuleIndex?: number;
     vacuumZonePorts: number[];
   };
   materials: MaterialPreset[];

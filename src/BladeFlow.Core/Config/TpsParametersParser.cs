@@ -224,8 +224,18 @@ public static class TpsParametersParser
             AutoHeightPort = GetInt(portData, "m_iHeightPort", 0),
             VCutPort = GetInt(portData, "m_iVCutPort", 0),
             LaserPort = GetInt(portData, "m_i5VoltPort", 0),
-            BlowbackPort = GetInt(portData, "m_iFanchuiCylinderPort", 0)
+            BlowbackPort = GetInt(portData, "m_iFanchuiCylinderPort", 0),
+            DustCoverPort = userData.ContainsKey("m_iVacumePortCover")
+                ? GetInt(userData, "m_iVacumePortCover", 0)
+                : GetInt(portData, "m_iVacumePortCover", 0),
+            DustVacuumPort = userData.ContainsKey("m_iVacuum_Port")
+                ? GetInt(userData, "m_iVacuum_Port", 0)
+                : GetInt(portData, "m_iVacuum_Port", 0),
+            PotPort = GetInt(portData, "m_iPOTPort", 0),
+            UseExtendIo = GetInt(userData, "m_bUsingExtendIO", 0) == 1
         };
+
+        bool zonesFromMultiArea = false;
         for (int z = 0; z < 16; z++)
         {
             int pNum = GetInt(portData, $"Port{z}m_iArea_nPort", 0);
@@ -247,6 +257,7 @@ public static class TpsParametersParser
                 if (anyRouterStatus && GetInt(portData, $"Port{z}m_iMulti_Area_Port_router_status", 0) != 1)
                     continue;
                 ports.VacuumZonePorts.Add(pNum);
+                zonesFromMultiArea = true;
             }
         }
 
@@ -259,8 +270,16 @@ public static class TpsParametersParser
                 if (GetInt(portData, $"Port{z}m_iMulti_Area_Port_New_status", 0) != 1)
                     continue;
                 ports.VacuumZonePorts.Add(pNum);
+                zonesFromMultiArea = true;
             }
         }
+
+        bool anyPortAbove16 = ports.VacuumZonePorts.Any(p => p > 16);
+        bool anyCollisionWithMainDo = ports.VacuumZonePorts.Any(ports.IsReservedMainBoardOutputPort);
+        ports.VacuumZonesUseExtIo = zonesFromMultiArea
+                                    || anyPortAbove16
+                                    || (ports.UseExtendIo && anyCollisionWithMainDo);
+        ports.VacuumExtModuleIndex = 0;
 
         profile.Ports = ports;
         profile.Features.AirDivision =
@@ -504,6 +523,43 @@ public static class TpsParametersParser
         }
 
         File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+    }
+
+    public static Dictionary<short, ushort> ParseExtMdlDefaultOutputs(string cfgPath)
+    {
+        var result = new Dictionary<short, ushort>();
+        if (string.IsNullOrWhiteSpace(cfgPath) || !File.Exists(cfgPath))
+            return result;
+
+        var sections = ParseIniSections(cfgPath);
+        foreach (var (secName, values) in sections)
+        {
+            if (!secName.StartsWith("module", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string idxStr = secName["module".Length..].Trim();
+            if (!short.TryParse(idxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out short mdlIdx) || mdlIdx < 0)
+                continue;
+
+            if (!values.TryGetValue("defaultoutput", out string? rawVal) || string.IsNullOrWhiteSpace(rawVal))
+                continue;
+
+            string clean = rawVal.Trim();
+            ushort parsedMask;
+            if (clean.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!ushort.TryParse(clean[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out parsedMask))
+                    continue;
+            }
+            else if (!ushort.TryParse(clean, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedMask))
+            {
+                continue;
+            }
+
+            result[mdlIdx] = parsedMask;
+        }
+
+        return result;
     }
 
     private static Dictionary<string, Dictionary<string, string>> ParseIniSections(string path)

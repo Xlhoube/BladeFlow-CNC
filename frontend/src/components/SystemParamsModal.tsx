@@ -55,6 +55,10 @@ export const SystemParamsModal: React.FC<SystemParamsModalProps> = ({
     ...profile.ports,
     blowbackPort: profile.ports.blowbackPort ?? 0,
     laserPort: profile.ports.laserPort ?? 0,
+    dustCoverPort: profile.ports.dustCoverPort ?? 0,
+    vacuumZonesUseExtIo: profile.ports.vacuumZonesUseExtIo ?? false,
+    vacuumExtModuleIndex: profile.ports.vacuumExtModuleIndex ?? 0,
+    vacuumZonePorts: [...(profile.ports.vacuumZonePorts ?? [])],
   });
 
   const [saving, setSaving] = useState(false);
@@ -474,6 +478,7 @@ export const SystemParamsModal: React.FC<SystemParamsModalProps> = ({
                     { key: 'penPort', label: 'Caneta / EOT' },
                     { key: 'vCutPort', label: 'V-Cut' },
                     { key: 'tapeCutPort', label: 'Cortador de Fita' },
+                    { key: 'dustCoverPort', label: 'Copa do Aspirador (Dust Cover)' },
                   ] as const
                 ).map((item) => {
                   const val = Number(ports[item.key] ?? 0);
@@ -504,6 +509,68 @@ export const SystemParamsModal: React.FC<SystemParamsModalProps> = ({
                     </div>
                   );
                 })}
+
+                <div className="mt-3 pt-3 border-t border-[#263248] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-100">Zonas de Vácuo da Mesa</span>
+                    <button
+                      type="button"
+                      data-testid="sys-vac-extmdl-toggle"
+                      onClick={() => setPorts({ ...ports, vacuumZonesUseExtIo: !ports.vacuumZonesUseExtIo })}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-semibold ${
+                        ports.vacuumZonesUseExtIo
+                          ? 'bg-cyan-600/25 border-cyan-400 text-cyan-200'
+                          : 'bg-[#0b0f17] border-[#2d3b55] text-slate-300'
+                      }`}
+                    >
+                      {ports.vacuumZonesUseExtIo
+                        ? 'Placa de Expansão (ExtMdl)'
+                        : 'Placa Principal (DO 1–16)'}
+                    </button>
+                  </div>
+
+                  {ports.vacuumZonesUseExtIo && (
+                    <div className="flex items-center justify-between gap-2 bg-[#0b0f17] px-2.5 py-1.5 rounded border border-[#263248] text-[11px]">
+                      <span className="text-slate-300">Módulo base ExtMdl (`tps_extmdl.cfg`):</span>
+                      <select
+                        value={ports.vacuumExtModuleIndex ?? 0}
+                        onChange={(e) => setPorts({ ...ports, vacuumExtModuleIndex: Number(e.target.value) })}
+                        className="bg-[#111827] border border-[#2d3b55] rounded px-2 py-1 text-slate-100 font-mono"
+                      >
+                        {[0, 1, 2, 3].map((m) => (
+                          <option key={m} value={m}>
+                            Módulo {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {ports.vacuumZonePorts.length > 0 && (
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {ports.vacuumZonePorts.map((zp, idx) => (
+                        <label
+                          key={idx}
+                          className="flex items-center justify-between gap-1 bg-[#0b0f17] px-2 py-1 rounded border border-[#263248] text-[11px]"
+                        >
+                          <span className="font-mono text-slate-400">Z{idx + 1}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={32}
+                            value={zp}
+                            onChange={(e) => {
+                              const next = [...ports.vacuumZonePorts];
+                              next[idx] = Math.max(0, Math.min(32, Number(e.target.value)));
+                              setPorts({ ...ports, vacuumZonePorts: next });
+                            }}
+                            className="w-12 bg-[#111827] border border-[#2d3b55] rounded px-1 py-0.5 text-slate-100 font-mono text-center"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="bg-[#1a2234] border border-[#263248] rounded-lg p-3.5 space-y-2.5">

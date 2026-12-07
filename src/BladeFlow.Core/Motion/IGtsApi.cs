@@ -18,6 +18,9 @@ public interface IGtsApi
     short OpenExtMdl(string dllName = "gts.dll") => 0;
     short CloseExtMdl() => 0;
     short LoadExtConfig(string configPath) => 0;
+    short GetExtIoValue(short mdl, out ushort value) { value = 0; return 0; }
+    short GetExtDoValue(short mdl, out ushort value) { value = 0; return 0; }
+    short SetExtIoBit(short mdl, short index, ushort value) => 0;
     short ClrSts(short axis, short count = 1);
     short ZeroPos(short axis, short count = 1);
     short AxisOn(short axis);
@@ -94,6 +97,24 @@ public sealed class NativeGtsApi : IGtsApi
     public short LoadExtConfig(string configPath)
     {
         try { return GtsNativeBridge.GT_LoadExtConfig(configPath); }
+        catch (EntryPointNotFoundException) { return 0; }
+    }
+
+    public short GetExtIoValue(short mdl, out ushort value)
+    {
+        try { return GtsNativeBridge.GT_GetExtIoValue(mdl, out value); }
+        catch (EntryPointNotFoundException) { value = 0; return 0; }
+    }
+
+    public short GetExtDoValue(short mdl, out ushort value)
+    {
+        try { return GtsNativeBridge.GT_GetExtDoValue(mdl, out value); }
+        catch (EntryPointNotFoundException) { value = 0; return 0; }
+    }
+
+    public short SetExtIoBit(short mdl, short index, ushort value)
+    {
+        try { return GtsNativeBridge.GT_SetExtIoBit(mdl, index, value); }
         catch (EntryPointNotFoundException) { return 0; }
     }
     public short ClrSts(short axis, short count = 1) => GtsNativeBridge.GT_ClrSts(axis, count);

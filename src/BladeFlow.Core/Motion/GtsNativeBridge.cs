@@ -307,7 +307,13 @@ public static class GtsNativeBridge
     public static extern short GT_LoadExtConfig([MarshalAs(UnmanagedType.LPStr)] string pFile);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_ResetExtMdl();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_GetExtIoValue(short mdl, out ushort pValue);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_GetExtDoValue(short mdl, out ushort pValue);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_SetExtIoBit(short mdl, short index, ushort value);

@@ -118,7 +118,52 @@ public sealed class PortMapping
     public int VCutPort { get; set; }
     public int LaserPort { get; set; }
     public int BlowbackPort { get; set; }
+    public int DustCoverPort { get; set; }
+    public int DustVacuumPort { get; set; }
+    public int PotPort { get; set; }
+    public bool UseExtendIo { get; set; }
+    public bool VacuumZonesUseExtIo { get; set; }
+    public int VacuumExtModuleIndex { get; set; }
     public List<int> VacuumZonePorts { get; set; } = new();
+
+    public bool IsReservedMainBoardOutputPort(int oneBasedPort)
+    {
+        if (oneBasedPort <= 0) return false;
+        return oneBasedPort == VacuumPumpPort
+            || oneBasedPort == DualVacuumPumpPort
+            || oneBasedPort == SpindlePort
+            || oneBasedPort == PenPort
+            || oneBasedPort == TapeCutPort
+            || oneBasedPort == VCutPort
+            || oneBasedPort == LaserPort
+            || oneBasedPort == BlowbackPort
+            || oneBasedPort == DustCoverPort
+            || oneBasedPort == DustVacuumPort
+            || oneBasedPort == PotPort;
+    }
+
+    public PortMapping Clone() => new()
+    {
+        StopPort = StopPort,
+        PausePort = PausePort,
+        CollisionAvoidancePort = CollisionAvoidancePort,
+        VacuumPumpPort = VacuumPumpPort,
+        DualVacuumPumpPort = DualVacuumPumpPort,
+        SpindlePort = SpindlePort,
+        PenPort = PenPort,
+        TapeCutPort = TapeCutPort,
+        AutoHeightPort = AutoHeightPort,
+        VCutPort = VCutPort,
+        LaserPort = LaserPort,
+        BlowbackPort = BlowbackPort,
+        DustCoverPort = DustCoverPort,
+        DustVacuumPort = DustVacuumPort,
+        PotPort = PotPort,
+        UseExtendIo = UseExtendIo,
+        VacuumZonesUseExtIo = VacuumZonesUseExtIo,
+        VacuumExtModuleIndex = VacuumExtModuleIndex,
+        VacuumZonePorts = VacuumZonePorts.ToList()
+    };
 }
 
 public sealed class MaterialPreset

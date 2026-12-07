@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.29";
+    public const string AppVersion = "0.7.30";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -2628,22 +2628,7 @@ public sealed class BridgeDispatcher : IDisposable
 
             if (sysOv.Ports != null)
             {
-                profile.Ports = new PortMapping
-                {
-                    StopPort = sysOv.Ports.StopPort,
-                    PausePort = sysOv.Ports.PausePort,
-                    CollisionAvoidancePort = sysOv.Ports.CollisionAvoidancePort,
-                    VacuumPumpPort = sysOv.Ports.VacuumPumpPort,
-                    DualVacuumPumpPort = sysOv.Ports.DualVacuumPumpPort,
-                    SpindlePort = sysOv.Ports.SpindlePort,
-                    PenPort = sysOv.Ports.PenPort,
-                    TapeCutPort = sysOv.Ports.TapeCutPort,
-                    AutoHeightPort = sysOv.Ports.AutoHeightPort,
-                    VCutPort = sysOv.Ports.VCutPort,
-                    LaserPort = sysOv.Ports.LaserPort,
-                    BlowbackPort = sysOv.Ports.BlowbackPort,
-                    VacuumZonePorts = sysOv.Ports.VacuumZonePorts.ToList()
-                };
+                profile.Ports = sysOv.Ports.Clone();
             }
         }
 
@@ -2693,22 +2678,7 @@ public sealed class BridgeDispatcher : IDisposable
                 ManualAcc = a.ManualAcc,
                 ManualDec = a.ManualDec
             }).ToList(),
-            Ports = new PortMapping
-            {
-                StopPort = profile.Ports.StopPort,
-                PausePort = profile.Ports.PausePort,
-                CollisionAvoidancePort = profile.Ports.CollisionAvoidancePort,
-                VacuumPumpPort = profile.Ports.VacuumPumpPort,
-                DualVacuumPumpPort = profile.Ports.DualVacuumPumpPort,
-                SpindlePort = profile.Ports.SpindlePort,
-                PenPort = profile.Ports.PenPort,
-                TapeCutPort = profile.Ports.TapeCutPort,
-                AutoHeightPort = profile.Ports.AutoHeightPort,
-                VCutPort = profile.Ports.VCutPort,
-                LaserPort = profile.Ports.LaserPort,
-                BlowbackPort = profile.Ports.BlowbackPort,
-                VacuumZonePorts = profile.Ports.VacuumZonePorts.ToList()
-            }
+            Ports = profile.Ports.Clone()
         };
     }
 
@@ -2782,6 +2752,27 @@ public sealed class BridgeDispatcher : IDisposable
                 _activeProfile.Ports.PenPort = Math.Clamp(GetInt(portsEl, "penPort", _activeProfile.Ports.PenPort), 0, 16);
                 _activeProfile.Ports.VCutPort = Math.Clamp(GetInt(portsEl, "vCutPort", _activeProfile.Ports.VCutPort), 0, 16);
                 _activeProfile.Ports.TapeCutPort = Math.Clamp(GetInt(portsEl, "tapeCutPort", _activeProfile.Ports.TapeCutPort), 0, 16);
+                _activeProfile.Ports.DustCoverPort = Math.Clamp(GetInt(portsEl, "dustCoverPort", _activeProfile.Ports.DustCoverPort), 0, 16);
+                if (portsEl.TryGetProperty("vacuumZonesUseExtIo", out var extVacEl) &&
+                    (extVacEl.ValueKind == JsonValueKind.True || extVacEl.ValueKind == JsonValueKind.False))
+                {
+                    _activeProfile.Ports.VacuumZonesUseExtIo = extVacEl.GetBoolean();
+                }
+                _activeProfile.Ports.VacuumExtModuleIndex = Math.Clamp(
+                    GetInt(portsEl, "vacuumExtModuleIndex", _activeProfile.Ports.VacuumExtModuleIndex),
+                    0,
+                    7);
+                if (portsEl.TryGetProperty("vacuumZonePorts", out var vzEl) && vzEl.ValueKind == JsonValueKind.Array)
+                {
+                    var updatedZones = new List<int>();
+                    foreach (var item in vzEl.EnumerateArray())
+                    {
+                        if (item.TryGetInt32(out int portNum))
+                            updatedZones.Add(Math.Clamp(portNum, 0, 32));
+                    }
+                    if (updatedZones.Count > 0)
+                        _activeProfile.Ports.VacuumZonePorts = updatedZones;
+                }
             }
         }
 

@@ -614,22 +614,7 @@ public static class TpsMachineCatalog
             }).ToList(),
             Cutters = src.Cutters.Select(c => c.Clone()).ToList(),
             ToolColors = new Dictionary<int, string>(src.ToolColors),
-            Ports = new PortMapping
-            {
-                StopPort = src.Ports.StopPort,
-                PausePort = src.Ports.PausePort,
-                CollisionAvoidancePort = src.Ports.CollisionAvoidancePort,
-                VacuumPumpPort = src.Ports.VacuumPumpPort,
-                DualVacuumPumpPort = src.Ports.DualVacuumPumpPort,
-                SpindlePort = src.Ports.SpindlePort,
-                PenPort = src.Ports.PenPort,
-                TapeCutPort = src.Ports.TapeCutPort,
-                AutoHeightPort = src.Ports.AutoHeightPort,
-                VCutPort = src.Ports.VCutPort,
-                LaserPort = src.Ports.LaserPort,
-                BlowbackPort = src.Ports.BlowbackPort,
-                VacuumZonePorts = src.Ports.VacuumZonePorts.ToList()
-            },
+            Ports = src.Ports.Clone(),
             Materials = src.Materials.Select(m => new MaterialPreset
             {
                 Name = m.Name,

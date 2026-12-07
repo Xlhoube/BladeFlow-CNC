@@ -44,7 +44,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.29');
+  const [appVersion, setAppVersion] = useState<string>('0.7.30');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);

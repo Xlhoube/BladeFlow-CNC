@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using BladeFlow.Core.Models;
 using BladeFlow.Core.Motion;
@@ -30,6 +31,24 @@ internal sealed class MockGtsApi : IGtsApi
     public bool CrdInitialized { get; private set; }
     public int CrdStarts { get; private set; }
     public Action<MockGtsApi, short>? OnAxisUpdated { get; set; }
+    public bool ExtMdlOpened { get; private set; }
+    public string? ExtConfigLoaded { get; private set; }
+    public readonly Dictionary<short, ushort> ExtDoMasks = new();
+    public readonly List<(short Mdl, short BitIndex, ushort Value)> ExtIoCalls = new();
+
+    public short OpenExtMdl(string dllName = "gts.dll") { ExtMdlOpened = true; return 0; }
+    public short CloseExtMdl() { ExtMdlOpened = false; return 0; }
+    public short LoadExtConfig(string configPath) { ExtConfigLoaded = configPath; return 0; }
+    public short GetExtIoValue(short mdl, out ushort value) { value = ExtDoMasks.GetValueOrDefault(mdl); return 0; }
+    public short GetExtDoValue(short mdl, out ushort value) { value = ExtDoMasks.GetValueOrDefault(mdl); return 0; }
+    public short SetExtIoBit(short mdl, short index, ushort value)
+    {
+        ExtIoCalls.Add((mdl, index, value));
+        ushort cur = ExtDoMasks.GetValueOrDefault(mdl);
+        ushort bit = (ushort)(1 << index);
+        ExtDoMasks[mdl] = value != 0 ? (ushort)(cur | bit) : (ushort)(cur & ~bit);
+        return 0;
+    }
 
     public short SetCardNo(short cardNo) { CardNo = cardNo; return 0; }
     public short Open(short channel = 0, short param = 1) { IsOpen = true; return 0; }
@@ -346,5 +365,158 @@ public class GtsMotionControllerTests
         Assert.False(mock.Servos[1]);
         Assert.Equal(1, mock.DoGpoMask & 1);
         Assert.Equal(MachineRunState.Disconnected, ctrl.GetState().RunState);
+    }
+
+    [Fact]
+    public async Task ExtMdlVacuumZonesRouteToSetExtIoBitWithoutTouchingMainGpoOrDustCover()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowExtMdlVac_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "tps_extmdl.cfg"),
+                """
+                [module0]
+                type=3
+                address=0
+                defaultoutput=0xffff
+                [module1]
+                type=3
+                address=1
+                defaultoutput=0xffff
+                """);
+
+            var profile = CreateProfile();
+            profile.SourceFolderPath = tempDir;
+            profile.Ports.VacuumPumpPort = 4;
+            profile.Ports.LaserPort = 5;
+            profile.Ports.SpindlePort = 6;
+            profile.Ports.TapeCutPort = 1;
+            profile.Ports.PotPort = 8;
+            profile.Ports.DustCoverPort = 2;
+            profile.Ports.UseExtendIo = true;
+            profile.Ports.VacuumZonesUseExtIo = true;
+            profile.Ports.VacuumExtModuleIndex = 0;
+            profile.Ports.VacuumZonePorts = new List<int> { 1, 2, 3, 4, 5, 6, 7, 8 };
+            profile.VacuumZonesX = 4;
+            profile.VacuumZonesY = 2;
+
+            var mock = new MockGtsApi();
+            mock.ExtDoMasks[0] = 0xFFFF;
+            using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, OutputsActiveLow = true });
+            Assert.True(await ctrl.ConnectAsync(profile));
+            Assert.True(mock.ExtMdlOpened);
+
+            int initialMainGpo = mock.DoGpoMask;
+
+            // Toggling zones 1..8 must ONLY write to ExtMdl0 bits 0..7 (Active-Low -> 0 = ON) and NEVER alter main MC_GPO
+            for (int z = 0; z < 8; z++)
+                ctrl.SetVacuumZone(z, true);
+
+            Assert.Equal(initialMainGpo, mock.DoGpoMask);
+            for (int z = 0; z < 8; z++)
+                Assert.True(ctrl.GetState().Io.VacuumZonesOn[z]);
+            Assert.Equal(0xFF00, mock.ExtDoMasks[0]);
+
+            // StopAsync & EmergencyStop must turn off ExtMdl bits (write 1) and still leave main board non-pump outputs untouched
+            await ctrl.StopAsync();
+            Assert.Equal(initialMainGpo, mock.DoGpoMask);
+            Assert.Equal(0xFFFF, mock.ExtDoMasks[0]);
+
+            ctrl.SetVacuumZone(1, true);
+            Assert.Equal(initialMainGpo, mock.DoGpoMask);
+            ctrl.EmergencyStop();
+            Assert.Equal(initialMainGpo, mock.DoGpoMask);
+            Assert.Equal(0xFFFF, mock.ExtDoMasks[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExtMdlDefaultOutputZeroUsesActiveHighPolarity()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowExtMdlZero_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "tps_extmdl.cfg"),
+                """
+                [module0]
+                type=3
+                address=0
+                defaultoutput=0
+                """);
+
+            var profile = CreateProfile();
+            profile.SourceFolderPath = tempDir;
+            profile.Ports.VacuumZonesUseExtIo = true;
+            profile.Ports.VacuumZonePorts = new List<int> { 1, 2 };
+
+            var mock = new MockGtsApi();
+            using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, OutputsActiveLow = true });
+            await ctrl.ConnectAsync(profile);
+
+            int initialMainGpo = mock.DoGpoMask;
+            ctrl.SetVacuumZone(1, true);
+
+            Assert.Equal(initialMainGpo, mock.DoGpoMask);
+            Assert.Contains((short)0, mock.ExtIoCalls.ConvertAll(c => c.Mdl));
+            Assert.Equal(((short)0, (short)1, (ushort)1), mock.ExtIoCalls[^1]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExtMdlClosedBlocksVacuumZoneWithoutFallingBackToMainBoard()
+    {
+        var profile = CreateProfile();
+        profile.SourceFolderPath = string.Empty; // No tps_extmdl.cfg opened
+        profile.Ports.VacuumZonesUseExtIo = true;
+        profile.Ports.VacuumZonePorts = new List<int> { 1, 2 };
+
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, OutputsActiveLow = true });
+        await ctrl.ConnectAsync(profile);
+
+        int initialMainGpo = mock.DoGpoMask;
+        ctrl.SetVacuumZone(1, true);
+
+        Assert.Equal(initialMainGpo, mock.DoGpoMask);
+        Assert.Empty(mock.ExtIoCalls);
+        Assert.False(ctrl.GetState().Io.VacuumZonesOn[1]);
+        Assert.Contains("expansão", ctrl.GetState().StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task MainBoardModeBlocksVacuumZoneMappedOntoReservedActuatorPort()
+    {
+        var profile = CreateProfile();
+        profile.Ports.VacuumZonesUseExtIo = false;
+        profile.Ports.SpindlePort = 6;
+        profile.Ports.DustCoverPort = 7;
+        profile.Ports.VacuumZonePorts = new List<int> { 6, 7 };
+
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, OutputsActiveLow = true });
+        await ctrl.ConnectAsync(profile);
+
+        int initialMainGpo = mock.DoGpoMask;
+        ctrl.SetVacuumZone(0, true);
+        ctrl.SetVacuumZone(1, true);
+
+        Assert.Equal(initialMainGpo, mock.DoGpoMask);
+        Assert.False(ctrl.GetState().Io.VacuumZonesOn[0]);
+        Assert.False(ctrl.GetState().Io.VacuumZonesOn[1]);
+        Assert.Contains("reservada", ctrl.GetState().StatusMessage, StringComparison.OrdinalIgnoreCase);
     }
 }

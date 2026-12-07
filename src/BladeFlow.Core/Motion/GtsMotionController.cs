@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Ports;
@@ -6,6 +7,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using BladeFlow.Core.Config;
 using BladeFlow.Core.Models;
 using BladeFlow.Core.Spindle;
 
@@ -31,6 +33,8 @@ public sealed class GtsMotionController : IMotionController
     private CancellationTokenSource? _jobCts;
     private volatile bool _paused;
     private bool _extMdlOpened;
+    private Dictionary<short, ushort> _extMdlDefaultOutputs = new();
+    private string? _extMdlInitError;
     private readonly ControllerState _state;
 
     public GtsMotionController(
@@ -154,17 +158,31 @@ public sealed class GtsMotionController : IMotionController
                 }
 
                 string extCfgPath = Path.Combine(profile.SourceFolderPath, "tps_extmdl.cfg");
+                if (!File.Exists(extCfgPath))
+                    extCfgPath = Path.Combine(profile.SourceFolderPath, "ExtModule.cfg");
+
+                _extMdlDefaultOutputs.Clear();
+                _extMdlInitError = null;
+                _extMdlOpened = false;
+
                 if (File.Exists(extCfgPath))
                 {
+                    _extMdlDefaultOutputs = TpsParametersParser.ParseExtMdlDefaultOutputs(extCfgPath);
                     short extOpenRc = _gts.OpenExtMdl("gts.dll");
+                    if (extOpenRc != 0 && !string.IsNullOrWhiteSpace(_state.GtsDllPath))
+                        extOpenRc = _gts.OpenExtMdl(_state.GtsDllPath);
+
                     if (extOpenRc == 0)
                     {
                         short extLoadRc = _gts.LoadExtConfig(extCfgPath);
-                        _extMdlOpened = extLoadRc == 0;
+                        if (extLoadRc == 0)
+                            _extMdlOpened = true;
+                        else
+                            _extMdlInitError = $"GT_LoadExtConfig falhou (código {extLoadRc})";
                     }
                     else
                     {
-                        _extMdlOpened = false;
+                        _extMdlInitError = $"GT_OpenExtMdl falhou (código {extOpenRc})";
                     }
                 }
             }
@@ -1063,15 +1081,30 @@ public sealed class GtsMotionController : IMotionController
         lock (_stateLock) zoneCount = _state.Io.VacuumZonesOn.Length;
         if (zoneIndex < 0 || zoneIndex >= zoneCount || !CanWriteOutput(enabled)) return;
         int port = zoneIndex < _profile.Ports.VacuumZonePorts.Count ? _profile.Ports.VacuumZonePorts[zoneIndex] : 0;
+
+        bool ok = true;
+        string targetLabel = $"DO {port}";
+        string? blockReason = null;
         if (port > 0)
         {
-            lock (_hwLock) SetOutputPortLocked(port, enabled);
+            lock (_hwLock) ok = SetVacuumZonePortLocked(port, enabled, out targetLabel, out blockReason);
         }
+
+        if (!ok)
+        {
+            lock (_stateLock)
+            {
+                _state.StatusMessage = blockReason ?? $"Zona vácuo {zoneIndex + 1} ({targetLabel}) bloqueada por segurança.";
+            }
+            Notify();
+            return;
+        }
+
         lock (_stateLock)
         {
             if (zoneIndex < _state.Io.VacuumZonesOn.Length)
                 _state.Io.VacuumZonesOn[zoneIndex] = enabled;
-            _state.StatusMessage = $"Zona vácuo {zoneIndex + 1} (DO {port}): {(enabled ? "ON" : "OFF")}";
+            _state.StatusMessage = $"Zona vácuo {zoneIndex + 1} ({targetLabel}): {(enabled ? "ON" : "OFF")}";
         }
         PollHardwareOnce();
     }
@@ -1604,7 +1637,57 @@ public sealed class GtsMotionController : IMotionController
         if (_profile.Ports.BlowbackPort > 0)
             SetOutputPortLocked(_profile.Ports.BlowbackPort, false);
         foreach (int zPort in _profile.Ports.VacuumZonePorts)
-            SetOutputPortLocked(zPort, false);
+        {
+            if (zPort > 0)
+                SetVacuumZonePortLocked(zPort, false, out _, out _);
+        }
+    }
+
+    private bool SetVacuumZonePortLocked(int oneBasedPort, bool active, out string targetLabel, out string? blockReason)
+    {
+        blockReason = null;
+        if (oneBasedPort <= 0)
+        {
+            targetLabel = "N/D";
+            return true;
+        }
+
+        bool useExt = _profile.Ports.VacuumZonesUseExtIo || oneBasedPort > 16;
+        if (useExt)
+        {
+            int effectivePort = oneBasedPort > 16 && !_profile.Ports.VacuumZonesUseExtIo
+                ? oneBasedPort - 16
+                : oneBasedPort;
+            short mdl = (short)(Math.Clamp(_profile.Ports.VacuumExtModuleIndex, 0, 7) + (effectivePort - 1) / 16);
+            short bitIdx = (short)((effectivePort - 1) % 16);
+            targetLabel = $"ExtMdl{mdl} DO {bitIdx + 1}";
+
+            if (!_extMdlOpened)
+            {
+                string detail = string.IsNullOrWhiteSpace(_extMdlInitError) ? string.Empty : $" ({_extMdlInitError})";
+                blockReason = $"Módulo de expansão I/O (tps_extmdl.cfg) não está aberto{detail} — {targetLabel} bloqueada por segurança.";
+                return false;
+            }
+
+            bool activeLow = _extMdlDefaultOutputs.TryGetValue(mdl, out ushort defMask)
+                ? (defMask & (1 << bitIdx)) != 0
+                : _options.OutputsActiveLow;
+            ushort hwLevel = activeLow
+                ? (ushort)(active ? 0 : 1)
+                : (ushort)(active ? 1 : 0);
+            _gts.SetExtIoBit(mdl, bitIdx, hwLevel);
+            return true;
+        }
+
+        targetLabel = $"DO {oneBasedPort}";
+        if (active && _profile.Ports.IsReservedMainBoardOutputPort(oneBasedPort))
+        {
+            blockReason = $"Bloqueado por segurança: DO {oneBasedPort} está reservada a outra função da máquina (fresa/laser/bomba/copa). Verifica o modo ExtMdl nos Parâmetros de Sistema.";
+            return false;
+        }
+
+        SetOutputPortLocked(oneBasedPort, active);
+        return true;
     }
 
     private void SetOutputPortLocked(int oneBasedPort, bool active)
@@ -1716,6 +1799,11 @@ public sealed class GtsMotionController : IMotionController
                     TurnOffCriticalOutputsLocked();
                     for (short ax = 1; ax <= 8; ax++)
                         _gts.AxisOff(ax);
+                    if (_extMdlOpened)
+                    {
+                        _gts.CloseExtMdl();
+                        _extMdlOpened = false;
+                    }
                     _gts.Close();
                 }
             }
