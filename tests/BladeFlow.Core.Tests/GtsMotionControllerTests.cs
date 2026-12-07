@@ -568,4 +568,52 @@ public class GtsMotionControllerTests
         Assert.True(await ctrl.ExecutePlanAsync(plan, new JobExecutionOptions { DryRun = false }));
         Assert.True(mock.CrdStarts > 0);
     }
+
+    [Fact]
+    public async Task ConnectAsyncPopulatesExtMdlDiagnosticSnapshotFields()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "BladeFlowExtDiag_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "tps_extmdl.cfg"),
+                """
+                [module0]
+                type=3
+                address=0
+                defaultoutput=0xffff
+                """);
+
+            var profileWithCfg = CreateProfile();
+            profileWithCfg.SourceFolderPath = tempDir;
+            profileWithCfg.Ports.VacuumZonesUseExtIo = true;
+            profileWithCfg.Ports.VacuumExtModuleIndex = 0;
+
+            var mock = new MockGtsApi();
+            using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, OutputsActiveLow = true });
+            Assert.True(await ctrl.ConnectAsync(profileWithCfg));
+
+            var ioOk = ctrl.GetState().Io;
+            Assert.True(ioOk.ExtMdlConfigFound);
+            Assert.True(ioOk.ExtMdlOpened);
+            Assert.True(ioOk.ExtMdlActiveLow);
+            Assert.Contains("tps_extmdl.cfg", ioOk.ExtMdlStatusDetail ?? string.Empty);
+
+            var profileMissing = CreateProfile();
+            profileMissing.SourceFolderPath = string.Empty;
+            profileMissing.Ports.VacuumZonesUseExtIo = true;
+
+            Assert.True(await ctrl.ConnectAsync(profileMissing));
+            var ioMissing = ctrl.GetState().Io;
+            Assert.False(ioMissing.ExtMdlConfigFound);
+            Assert.False(ioMissing.ExtMdlOpened);
+            Assert.Contains("ausente", ioMissing.ExtMdlStatusDetail ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

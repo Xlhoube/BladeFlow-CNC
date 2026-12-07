@@ -1062,12 +1062,91 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                         </div>
 
                         <div className="space-y-1.5">
+                          {(() => {
+                            const usesExt = Boolean(profile.ports.vacuumZonesUseExtIo);
+                            const extMod = profile.ports.vacuumExtModuleIndex ?? 0;
+                            const zonePorts = profile.ports.vacuumZonePorts ?? [];
+                            const reservedPairs: Array<{ port: number; label: string }> = [
+                              { port: profile.ports.vacuumPumpPort, label: 'Bomba Vácuo' },
+                              { port: profile.ports.dualVacuumPumpPort ?? 0, label: 'Bomba Vácuo 2' },
+                              { port: profile.ports.spindlePort, label: 'Fresa' },
+                              { port: profile.ports.penPort, label: 'Caneta/EOT' },
+                              { port: profile.ports.tapeCutPort, label: 'Cortador Fita' },
+                              { port: profile.ports.vCutPort ?? 0, label: 'V-Cut' },
+                              { port: profile.ports.laserPort ?? 0, label: 'Laser' },
+                              { port: profile.ports.blowbackPort ?? 0, label: 'Sopro' },
+                              { port: profile.ports.dustCoverPort ?? 0, label: 'Copa Aspirador' },
+                              { port: profile.ports.dustVacuumPort ?? 0, label: 'Aspirador' },
+                              { port: profile.ports.potPort ?? 0, label: 'POT' },
+                            ];
+                            const conflicts = !usesExt
+                              ? zonePorts
+                                  .map((zp, idx) => {
+                                    const hit = reservedPairs.find((r) => r.port > 0 && r.port === zp);
+                                    return hit ? `Z${idx + 1}→DO ${zp} (${hit.label})` : null;
+                                  })
+                                  .filter((x): x is string => Boolean(x))
+                              : [];
+
+                            const isRedError =
+                              (usesExt && state.mode === 'GtsHardware' && !state.io.extMdlOpened) ||
+                              conflicts.length > 0;
+                            const isAmberWarn =
+                              !isRedError &&
+                              usesExt &&
+                              state.mode !== 'GtsHardware' &&
+                              !state.io.extMdlConfigFound;
+
+                            const boxStyle = isRedError
+                              ? 'bg-red-500/15 border-red-500/50 text-red-200'
+                              : isAmberWarn
+                                ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                                : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200';
+
+                            let diagText = '';
+                            if (usesExt) {
+                              if (state.mode === 'GtsHardware' && !state.io.extMdlOpened) {
+                                diagText = `Alerta ExtMdl: zonas configuradas para Placa de Expansão (Módulo ${extMod}), mas tps_extmdl.cfg não está aberto (${state.io.extMdlStatusDetail || 'ausente'}). As zonas ficam bloqueadas por segurança sem tocar na placa principal.`;
+                              } else if (state.mode !== 'GtsHardware' && !state.io.extMdlConfigFound) {
+                                diagText = `Aviso ExtMdl: zonas configuradas para Placa de Expansão (Módulo ${extMod}), mas tps_extmdl.cfg está ausente na pasta da máquina. Reimporta a pasta TPSParameters completa antes de ligar a placa GTS.`;
+                              } else {
+                                const polText = (state.io.extMdlActiveLow ?? true) ? 'Active-Low (0xFFFF)' : 'Active-High';
+                                diagText = `Destino das zonas de vácuo: ExtMdl Módulo ${extMod} (${state.io.extMdlStatusDetail || 'tps_extmdl.cfg OK'} · ${polText} · ${totalZones} zonas · Sem conflitos com placa principal).`;
+                              }
+                            } else if (conflicts.length > 0) {
+                              diagText = `Conflito detectado na Placa Principal: ${conflicts.join(', ')}. O BladeFlow bloqueia essas zonas automaticamente — activa "Placa de Expansão (ExtMdl)" em Parâmetros de Sistema → I/O se esta máquina tiver módulo de expansão.`;
+                            } else {
+                              const portList = zonePorts.slice(0, totalZones).map((p) => `DO ${p}`).join(', ') || 'DO padrão';
+                              diagText = `Destino das zonas de vácuo: Placa Principal GTS (${portList} · Sem conflitos com bomba, laser, fresa ou copa).`;
+                            }
+
+                            return (
+                              <div
+                                data-testid="wizard-io-vacuum-diag"
+                                className={`rounded-md border px-3 py-2 text-[11px] leading-relaxed ${boxStyle}`}
+                              >
+                                {diagText}
+                              </div>
+                            );
+                          })()}
                           <div className="text-[11px] font-semibold text-slate-300">
                             Zonas de Vácuo ({totalZones} {totalZones === 1 ? 'zona' : 'zonas'} · grelha {vacGrid.cols}×{vacGrid.rows})
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             {Array.from({ length: totalZones }, (_, zIdx) => {
                               const on = Boolean(state.io.vacuumZonesOn[zIdx]);
+                              const rawPort = (profile.ports.vacuumZonePorts ?? [])[zIdx] ?? 0;
+                              const usesExt = Boolean(profile.ports.vacuumZonesUseExtIo) || rawPort > 16;
+                              const extMod =
+                                (profile.ports.vacuumExtModuleIndex ?? 0) +
+                                (rawPort > 0 ? Math.floor((rawPort - 1) / 16) : 0);
+                              const extBit = rawPort > 0 ? ((rawPort - 1) % 16) + 1 : 0;
+                              const portLabel =
+                                rawPort > 0
+                                  ? usesExt
+                                    ? ` (Ext${extMod}·${extBit})`
+                                    : ` (DO ${rawPort})`
+                                  : '';
                               return (
                                 <button
                                   key={zIdx}
@@ -1083,7 +1162,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                                       : 'bg-[#111827] border-[#263248] text-slate-400'
                                   }`}
                                 >
-                                  Z{zIdx + 1}: {on ? 'ON' : 'OFF'}
+                                  Z{zIdx + 1}{portLabel}: {on ? 'ON' : 'OFF'}
                                 </button>
                               );
                             })}

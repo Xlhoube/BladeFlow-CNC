@@ -1,7 +1,9 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BladeFlow.Core.Config;
 using BladeFlow.Core.Models;
 
 namespace BladeFlow.Core.Motion;
@@ -72,6 +74,10 @@ public sealed class SimulatedMotionController : IMotionController
                     PenDown = _state.Io.PenDown,
                     LaserOn = _state.Io.LaserOn,
                     BlowbackOn = _state.Io.BlowbackOn,
+                    ExtMdlOpened = _state.Io.ExtMdlOpened,
+                    ExtMdlConfigFound = _state.Io.ExtMdlConfigFound,
+                    ExtMdlActiveLow = _state.Io.ExtMdlActiveLow,
+                    ExtMdlStatusDetail = _state.Io.ExtMdlStatusDetail,
                     RawDiMask = _state.Io.RawDiMask,
                     RawDoMask = _state.Io.RawDoMask,
                     LimitPosMask = _state.Io.LimitPosMask,
@@ -86,11 +92,35 @@ public sealed class SimulatedMotionController : IMotionController
 
     public Task<bool> ConnectAsync(MachineProfile profile)
     {
+        bool extCfgFound = false;
+        bool extActiveLow = _options.OutputsActiveLow;
+        string extDetail = "tps_extmdl.cfg ausente na pasta da máquina";
+        if (!string.IsNullOrWhiteSpace(profile.SourceFolderPath))
+        {
+            string extCfgPath = Path.Combine(profile.SourceFolderPath, "tps_extmdl.cfg");
+            if (!File.Exists(extCfgPath))
+                extCfgPath = Path.Combine(profile.SourceFolderPath, "ExtModule.cfg");
+
+            if (File.Exists(extCfgPath))
+            {
+                extCfgFound = true;
+                var defOutputs = TpsParametersParser.ParseExtMdlDefaultOutputs(extCfgPath);
+                short mod = (short)Math.Clamp(profile.Ports.VacuumExtModuleIndex, 0, 7);
+                if (defOutputs.TryGetValue(mod, out ushort mask))
+                    extActiveLow = mask != 0;
+                extDetail = $"{Path.GetFileName(extCfgPath)} pronto para GTS";
+            }
+        }
+
         lock (_gate)
         {
             _profile = profile;
             int zoneCount = Math.Clamp(Math.Max(1, profile.VacuumZonesX) * Math.Max(1, profile.VacuumZonesY), 1, 32);
             _state.Io.VacuumZonesOn = new bool[zoneCount];
+            _state.Io.ExtMdlConfigFound = extCfgFound;
+            _state.Io.ExtMdlOpened = false;
+            _state.Io.ExtMdlActiveLow = extActiveLow;
+            _state.Io.ExtMdlStatusDetail = extDetail;
             _state.RunState = MachineRunState.Idle;
             _state.ServoEnabled = !_options.MonitorOnly;
             _state.MonitorOnly = _options.MonitorOnly;

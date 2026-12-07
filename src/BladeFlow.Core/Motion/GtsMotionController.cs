@@ -103,6 +103,10 @@ public sealed class GtsMotionController : IMotionController
                     PenDown = _state.Io.PenDown,
                     LaserOn = _state.Io.LaserOn,
                     BlowbackOn = _state.Io.BlowbackOn,
+                    ExtMdlOpened = _state.Io.ExtMdlOpened,
+                    ExtMdlConfigFound = _state.Io.ExtMdlConfigFound,
+                    ExtMdlActiveLow = _state.Io.ExtMdlActiveLow,
+                    ExtMdlStatusDetail = _state.Io.ExtMdlStatusDetail,
                     RawDiMask = _state.Io.RawDiMask,
                     RawDoMask = _state.Io.RawDoMask,
                     LimitPosMask = _state.Io.LimitPosMask,
@@ -143,6 +147,8 @@ public sealed class GtsMotionController : IMotionController
                 return Task.FromResult(false);
             }
 
+            bool extCfgFound = false;
+            string extDetail = "tps_extmdl.cfg ausente na pasta da máquina";
             if (!string.IsNullOrWhiteSpace(profile.SourceFolderPath))
             {
                 string cfgPath = Path.Combine(profile.SourceFolderPath, "TPSTechEightAxis.cfg");
@@ -167,6 +173,7 @@ public sealed class GtsMotionController : IMotionController
 
                 if (File.Exists(extCfgPath))
                 {
+                    extCfgFound = true;
                     _extMdlDefaultOutputs = TpsParametersParser.ParseExtMdlDefaultOutputs(extCfgPath);
                     short extOpenRc = _gts.OpenExtMdl("gts.dll");
                     if (extOpenRc != 0 && !string.IsNullOrWhiteSpace(_state.GtsDllPath))
@@ -176,18 +183,44 @@ public sealed class GtsMotionController : IMotionController
                     {
                         short extLoadRc = _gts.LoadExtConfig(extCfgPath);
                         if (extLoadRc == 0)
+                        {
                             _extMdlOpened = true;
+                            extDetail = $"{Path.GetFileName(extCfgPath)} carregado";
+                        }
                         else
+                        {
                             _extMdlInitError = $"GT_LoadExtConfig falhou (código {extLoadRc})";
+                            extDetail = _extMdlInitError;
+                        }
                     }
                     else
                     {
                         _extMdlInitError = $"GT_OpenExtMdl falhou (código {extOpenRc})";
+                        extDetail = _extMdlInitError;
                     }
                 }
             }
+            else
+            {
+                _extMdlDefaultOutputs.Clear();
+                _extMdlInitError = null;
+                _extMdlOpened = false;
+            }
 
             _gts.ClrSts(1, 8);
+
+            short vacMod = (short)Math.Clamp(profile.Ports.VacuumExtModuleIndex, 0, 7);
+            bool extActiveLow = _extMdlDefaultOutputs.TryGetValue(vacMod, out ushort defMask)
+                ? defMask != 0
+                : _options.OutputsActiveLow;
+
+            lock (_stateLock)
+            {
+                _state.Io.ExtMdlConfigFound = extCfgFound;
+                _state.Io.ExtMdlOpened = _extMdlOpened;
+                _state.Io.ExtMdlActiveLow = extActiveLow;
+                _state.Io.ExtMdlStatusDetail = extDetail;
+            }
         }
 
         lock (_stateLock)
@@ -242,6 +275,7 @@ public sealed class GtsMotionController : IMotionController
             _state.Io.SpindleOn = false;
             _state.Io.PenDown = false;
             _state.Io.LaserOn = false;
+            _state.Io.ExtMdlOpened = false;
             _state.StatusMessage = "Placa GTS desligada com segurança";
         }
         Notify();

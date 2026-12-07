@@ -431,6 +431,10 @@ export interface ControllerState {
     penDown: boolean;
     laserOn?: boolean;
     blowbackOn?: boolean;
+    extMdlOpened?: boolean;
+    extMdlConfigFound?: boolean;
+    extMdlActiveLow?: boolean;
+    extMdlStatusDetail?: string | null;
     rawDiMask: number;
     rawDoMask: number;
     limitPosMask: number;

@@ -72,6 +72,10 @@ public sealed class DigitalIoSnapshot
     public bool PenDown { get; set; }
     public bool LaserOn { get; set; }
     public bool BlowbackOn { get; set; }
+    public bool ExtMdlOpened { get; set; }
+    public bool ExtMdlConfigFound { get; set; }
+    public bool ExtMdlActiveLow { get; set; } = true;
+    public string? ExtMdlStatusDetail { get; set; }
 
     // Raw hardware diagnostics (Phase 2)
     public int RawDiMask { get; set; }
