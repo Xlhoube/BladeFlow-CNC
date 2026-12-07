@@ -29,6 +29,7 @@ public sealed class HardwareSafetyOptions
     public bool EStopActiveLow { get; set; } = true;
     public bool CollisionActiveLow { get; set; } = false;
     public bool OutputsActiveLow { get; set; } = true;
+    public bool RequireHomingBeforeCut { get; set; } = false;
     public short CardNumber { get; set; } = 0;
 
     public HardwareSafetyOptions Normalize() => new()
@@ -38,6 +39,7 @@ public sealed class HardwareSafetyOptions
         EStopActiveLow = EStopActiveLow,
         CollisionActiveLow = CollisionActiveLow,
         OutputsActiveLow = OutputsActiveLow,
+        RequireHomingBeforeCut = RequireHomingBeforeCut,
         CardNumber = CardNumber
     };
 }

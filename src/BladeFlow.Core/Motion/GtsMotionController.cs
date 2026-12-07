@@ -1292,6 +1292,14 @@ public sealed class GtsMotionController : IMotionController
             return false;
         }
 
+        bool isHomed;
+        lock (_stateLock) isHomed = _state.IsHomed;
+        if (_options.RequireHomingBeforeCut && !isHomed)
+        {
+            SetStatus(GetRunStateUnsafe(), "Reset obrigatório: executa primeiro o Reset de Todos os Eixos (Homing) antes de iniciar o corte.");
+            return false;
+        }
+
         var jobOpts = (options ?? new JobExecutionOptions()).Normalize();
         _jobCts?.Cancel();
         _jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

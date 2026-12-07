@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Home } from 'lucide-react';
 import { bridge } from './bridge/nativeBridge';
 import { resolveKeyboardJog, type KeyboardJogTier } from './constants/jog';
 import { buildLayerToolUpdate, type LayerToolTarget } from './constants/canvasHitTest';
@@ -44,7 +45,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.30');
+  const [appVersion, setAppVersion] = useState<string>('0.7.31');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -519,9 +520,15 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleHomeAxes = async (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => {
+  const handleHomeAxes = async (
+    axes: 'XY' | 'Z' | 'ZA' | 'ALL',
+    opts?: { autoEnableServos?: boolean }
+  ) => {
     try {
-      const ok = await bridge.invoke<boolean>('motion.home', { axes });
+      const ok = await bridge.invoke<boolean>('motion.home', {
+        axes,
+        autoEnableServos: Boolean(opts?.autoEnableServos),
+      });
       if (!ok) {
         if (state?.monitorOnly) {
           alert('Modo Só Leitura activo — desactive em Controlo Manual para movimentar os eixos.');
@@ -569,6 +576,10 @@ export const App: React.FC = () => {
         if (state.runState === 'Running') void bridge.invoke('motion.pause');
         else if (state.runState === 'Paused') void bridge.invoke('motion.resume');
         else if (state.runState !== 'Homing' && state.runState !== 'EmergencyStop' && !state.io.eStopActive) {
+          if (state.mode === 'GtsHardware' && productionReady && !state.isHomed) {
+            alert('Reset obrigatório: executa primeiro o Reset de Todos os Eixos (Homing) antes de iniciar o corte.');
+            return;
+          }
           void bridge.invoke('motion.startJob', { simulateOnly: false, ...jobOptions });
         }
         return;
@@ -1322,6 +1333,10 @@ export const App: React.FC = () => {
     );
   }
 
+  const requiresStartupHoming = Boolean(
+    state.mode === 'GtsHardware' && productionReady && !state.isHomed
+  );
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0f17] text-slate-100 overflow-hidden">
       <TopBar
@@ -1331,6 +1346,7 @@ export const App: React.FC = () => {
         gtsAvailable={gtsAvailable}
         dryRun={jobOptions.dryRun}
         technicianMode={technicianMode}
+        productionReady={productionReady}
         onOpenMachineLibrary={handleOpenMachineLibrary}
         onImportFile={handleImportFile}
         onModeChange={handleModeChange}
@@ -1340,12 +1356,16 @@ export const App: React.FC = () => {
         onSetOriginAtLaser={() => void handleSetOriginAtLaser()}
         onGoToOrigin={() => void handleGoToOrigin()}
         onHomeAxes={(axes) => void handleHomeAxes(axes)}
-        onStartJob={(simulateOnly) =>
-          bridge.invoke('motion.startJob', {
+        onStartJob={(simulateOnly) => {
+          if (!simulateOnly && requiresStartupHoming) {
+            alert('Reset obrigatório: executa primeiro o Reset de Todos os Eixos (Homing) antes de iniciar o corte.');
+            return;
+          }
+          void bridge.invoke('motion.startJob', {
             simulateOnly,
             ...jobOptions,
-          })
-        }
+          });
+        }}
         onPauseResume={() =>
           bridge.invoke(state.runState === 'Paused' ? 'motion.resume' : 'motion.pause')
         }
@@ -1353,6 +1373,38 @@ export const App: React.FC = () => {
         onEStop={() => bridge.invoke('motion.estop')}
         onResetAlarm={() => bridge.invoke('motion.reset')}
       />
+
+      {requiresStartupHoming && (
+        <div
+          data-testid="startup-homing-banner"
+          className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/40 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-center gap-2 text-amber-200 font-medium">
+            <AlertTriangle size={15} className="shrink-0 text-amber-400" />
+            <span>
+              <strong>Reset obrigatório de arranque (Máquina Real GTS):</strong> executa o Reset de Todos os Eixos (Z → X → Y → A) para referenciar a mesa antes de iniciar o corte.
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="startup-homing-btn"
+            disabled={
+              state.runState === 'Homing' ||
+              state.runState === 'EmergencyStop' ||
+              state.io.eStopActive
+            }
+            onClick={() => void handleHomeAxes('ALL', { autoEnableServos: true })}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition shrink-0"
+          >
+            <Home size={14} />
+            <span>
+              {state.runState === 'Homing'
+                ? 'A executar Reset (Z → X → Y → A)...'
+                : 'Fazer Reset de Todos os Eixos'}
+            </span>
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 flex min-h-0 relative">
         <LeftToolbar

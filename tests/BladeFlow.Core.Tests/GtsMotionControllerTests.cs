@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using BladeFlow.Core.Models;
 using BladeFlow.Core.Motion;
+using BladeFlow.Core.Planning;
 using Xunit;
 
 namespace BladeFlow.Core.Tests;
@@ -518,5 +519,53 @@ public class GtsMotionControllerTests
         Assert.False(ctrl.GetState().Io.VacuumZonesOn[0]);
         Assert.False(ctrl.GetState().Io.VacuumZonesOn[1]);
         Assert.Contains("reservada", ctrl.GetState().StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RequireHomingBeforeCutBlocksExecutionUntilHomed()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(
+            mock,
+            new HardwareSafetyOptions
+            {
+                MonitorOnly = false,
+                SpeedLimitPercent = 100,
+                RequireHomingBeforeCut = true
+            });
+
+        var profile = CreateProfile();
+        await ctrl.ConnectAsync(profile);
+        Assert.True(ctrl.SetServoEnabled(true));
+        Assert.False(ctrl.GetState().IsHomed);
+
+        var doc = new VectorDocument
+        {
+            Layers = new List<VectorLayer>
+            {
+                new()
+                {
+                    Operation = CutOperationType.Router,
+                    SpeedMmPerSec = 40,
+                    DepthMm = 2.0,
+                    Passes = 1,
+                    Paths = new List<VectorPath>
+                    {
+                        new() { Points = new List<Point2D> { new(10, 10), new(60, 10) } }
+                    }
+                }
+            }
+        };
+        var plan = ToolpathPlanner.Generate(doc, profile);
+
+        Assert.False(await ctrl.ExecutePlanAsync(plan, new JobExecutionOptions { DryRun = false }));
+        Assert.Equal(0, mock.CrdStarts);
+        Assert.Contains("Reset obrigatório", ctrl.GetState().StatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(await ctrl.HomeAllAsync());
+        Assert.True(ctrl.GetState().IsHomed);
+
+        Assert.True(await ctrl.ExecutePlanAsync(plan, new JobExecutionOptions { DryRun = false }));
+        Assert.True(mock.CrdStarts > 0);
     }
 }

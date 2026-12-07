@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.30";
+    public const string AppVersion = "0.7.31";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -69,13 +69,15 @@ public sealed class BridgeDispatcher : IDisposable
         _jobOptions.ApplyHeightMap = _activeProfile.Features.HasHeightMapSensor &&
             ((_activeProfile.HeightMap?.Enabled ?? false) || (_activeProfile.LocalHeightMap?.Enabled ?? false));
 
+        bool prodReady = IsProfileProductionReady(_activeProfile.Id);
         _hardwareSafety = new HardwareSafetyOptions
         {
-            MonitorOnly = !IsProfileProductionReady(_activeProfile.Id),
+            MonitorOnly = !prodReady,
             SpeedLimitPercent = _settings.PreferredSpeedLimitPercent,
             EStopActiveLow = _settings.EStopActiveLow,
             CollisionActiveLow = _settings.CollisionActiveLow,
-            OutputsActiveLow = _settings.OutputsActiveLow
+            OutputsActiveLow = _settings.OutputsActiveLow,
+            RequireHomingBeforeCut = prodReady
         }.Normalize();
 
         _spindleController.Configure(_settings.Spindle);
@@ -756,7 +758,8 @@ public sealed class BridgeDispatcher : IDisposable
             SpeedLimitPercent = _hardwareSafety.SpeedLimitPercent,
             EStopActiveLow = _hardwareSafety.EStopActiveLow,
             CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
-            OutputsActiveLow = _hardwareSafety.OutputsActiveLow
+            OutputsActiveLow = _hardwareSafety.OutputsActiveLow,
+            RequireHomingBeforeCut = ready
         }.Normalize();
         ApplySafetyOptionsToActiveController();
         SaveSettings();
@@ -915,7 +918,8 @@ public sealed class BridgeDispatcher : IDisposable
             SpeedLimitPercent = _hardwareSafety.SpeedLimitPercent,
             EStopActiveLow = _hardwareSafety.EStopActiveLow,
             CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
-            OutputsActiveLow = _hardwareSafety.OutputsActiveLow
+            OutputsActiveLow = _hardwareSafety.OutputsActiveLow,
+            RequireHomingBeforeCut = ready
         }.Normalize();
         ApplySafetyOptionsToActiveController();
 
@@ -1791,6 +1795,7 @@ public sealed class BridgeDispatcher : IDisposable
             if (!nativeApi.EnsureLoaded(out dllPath))
                 throw new InvalidOperationException("Falha ao carregar gts.dll (verifique se a versão é 64-bit x64).");
 
+            _hardwareSafety.RequireHomingBeforeCut = IsProfileProductionReady(_activeProfile.Id);
             var nextCtrl = new GtsMotionController(nativeApi, _hardwareSafety, dllPath, _spindleController);
             bool opened = await nextCtrl.ConnectAsync(_activeProfile);
             if (!opened)
@@ -1836,6 +1841,7 @@ public sealed class BridgeDispatcher : IDisposable
             EStopActiveLow = p.TryGetProperty("eStopActiveLow", out var es) ? es.GetBoolean() : _hardwareSafety.EStopActiveLow,
             CollisionActiveLow = p.TryGetProperty("collisionActiveLow", out var co) ? co.GetBoolean() : _hardwareSafety.CollisionActiveLow,
             OutputsActiveLow = p.TryGetProperty("outputsActiveLow", out var oa) ? oa.GetBoolean() : _hardwareSafety.OutputsActiveLow,
+            RequireHomingBeforeCut = IsProfileProductionReady(_activeProfile.Id),
             CardNumber = _hardwareSafety.CardNumber
         }.Normalize();
 
@@ -3418,6 +3424,20 @@ public sealed class BridgeDispatcher : IDisposable
 
     private bool StartJob(JsonElement p)
     {
+        bool simulateOnly = p.ValueKind == JsonValueKind.Object &&
+                            p.TryGetProperty("simulateOnly", out var so) &&
+                            so.GetBoolean();
+
+        if (_controller.Mode == ControllerMode.GtsHardware &&
+            !simulateOnly &&
+            IsProfileProductionReady(_activeProfile.Id) &&
+            !_controller.GetState().IsHomed)
+        {
+            const string msg = "Reset obrigatório: faz primeiro o Reset de Todos os Eixos (Homing) antes de iniciar o corte na máquina real.";
+            AppendLog($"Corte bloqueado (arranque sem Homing): {msg}");
+            throw new InvalidOperationException(msg);
+        }
+
         var opts = new JobExecutionOptions
         {
             DryRun = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("dryRun", out var dr) ? dr.GetBoolean() : _jobOptions.DryRun,
@@ -3437,6 +3457,21 @@ public sealed class BridgeDispatcher : IDisposable
     {
         string rawAxes = p.ValueKind == JsonValueKind.Object ? GetStr(p, "axes") : "";
         string scope = string.IsNullOrWhiteSpace(rawAxes) ? "ALL" : rawAxes.Trim().ToUpperInvariant();
+        bool autoEnableServos = p.ValueKind == JsonValueKind.Object &&
+                                p.TryGetProperty("autoEnableServos", out var aes) &&
+                                aes.GetBoolean();
+
+        if (autoEnableServos &&
+            _controller.Mode == ControllerMode.GtsHardware &&
+            IsProfileProductionReady(_activeProfile.Id))
+        {
+            var st = _controller.GetState();
+            if (!st.MonitorOnly && !st.Io.EStopActive && !st.Io.CollisionTriggered && !st.ServoEnabled)
+            {
+                _controller.SetServoEnabled(true);
+            }
+        }
+
         bool ok = scope == "ALL"
             ? await _controller.HomeAllAsync()
             : await _controller.HomeAxesAsync(scope);

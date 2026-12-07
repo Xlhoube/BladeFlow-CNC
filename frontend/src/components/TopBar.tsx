@@ -23,6 +23,7 @@ interface TopBarProps {
   gtsAvailable: boolean;
   dryRun: boolean;
   technicianMode: boolean;
+  productionReady?: boolean;
   onOpenMachineLibrary: () => void;
   onImportFile: () => void;
   onModeChange: (mode: 'Simulation' | 'GtsHardware') => void;
@@ -46,6 +47,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   gtsAvailable,
   dryRun,
   technicianMode,
+  productionReady = false,
   onOpenMachineLibrary,
   onImportFile,
   onModeChange,
@@ -65,6 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isPaused = state.runState === 'Paused';
   const isHoming = state.runState === 'Homing';
   const isEStop = state.runState === 'EmergencyStop' || state.io.eStopActive;
+  const requiresStartupHoming = state.mode === 'GtsHardware' && productionReady && !state.isHomed;
 
   const badgeText =
     state.mode === 'Simulation'
@@ -250,9 +253,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         <button
+          type="button"
+          data-testid="topbar-cut-btn"
           onClick={() => onStartJob(false)}
-          disabled={isRunning || isEStop}
-          className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
+          disabled={isRunning || isHoming || isEStop || requiresStartupHoming}
+          title={
+            requiresStartupHoming
+              ? 'Reset obrigatório: executa primeiro o Reset de Todos os Eixos (Homing) antes de iniciar o corte'
+              : 'Iniciar corte na máquina (Atalho F5)'
+          }
+          className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold px-2.5 py-1.5 rounded-md transition"
         >
           <Play size={13} />
           <span>Cortar</span>
