@@ -28,6 +28,9 @@ internal sealed class MockGtsApi : IGtsApi
     public readonly int[] TargetPos = new int[9];
     public readonly double[] TargetVel = new double[9];
     public readonly List<short> HomedOrder = new();
+    public readonly Dictionary<short, GtsNativeBridge.THomePrm> LastHomePrm = new();
+    public int HomeInitCalls { get; private set; }
+    public short FailAxisOnForAxis { get; set; } = -1;
     public readonly List<(int X, int Y, int Z, double Vel)> LnXyzCalls = new();
     public bool CrdInitialized { get; private set; }
     public int CrdStarts { get; private set; }
@@ -68,7 +71,13 @@ internal sealed class MockGtsApi : IGtsApi
             PrfPos[i] = 0;
         return 0;
     }
-    public short AxisOn(short axis) { Servos[axis] = true; AxisStatus[axis] |= GtsNativeBridge.STS_SERVO_ON; return 0; }
+    public short AxisOn(short axis)
+    {
+        if (axis == FailAxisOnForAxis) return -1;
+        Servos[axis] = true;
+        AxisStatus[axis] |= GtsNativeBridge.STS_SERVO_ON;
+        return 0;
+    }
     public short AxisOff(short axis) { Servos[axis] = false; AxisStatus[axis] &= ~GtsNativeBridge.STS_SERVO_ON; return 0; }
     public short GetSts(short axis, out int status) { status = AxisStatus[axis]; return 0; }
     public short GetPrfPos(short profile, out double pos) { pos = PrfPos[profile]; return 0; }
@@ -90,8 +99,14 @@ internal sealed class MockGtsApi : IGtsApi
         return 0;
     }
     public short Stop(int mask, int option) { StopCalls++; return 0; }
+    public short HomeInit() { HomeInitCalls++; return 0; }
     public short GetHomePrm(short axis, out GtsNativeBridge.THomePrm prm) { prm = default; return 0; }
-    public short GoHome(short axis, ref GtsNativeBridge.THomePrm prm) { HomedOrder.Add(axis); return 0; }
+    public short GoHome(short axis, ref GtsNativeBridge.THomePrm prm)
+    {
+        HomedOrder.Add(axis);
+        LastHomePrm[axis] = prm;
+        return 0;
+    }
     public short GetHomeStatus(short axis, out GtsNativeBridge.THomeStatus status)
     {
         status = new GtsNativeBridge.THomeStatus { Run = 0, Error = 0 };
@@ -233,6 +248,7 @@ public class GtsMotionControllerTests
         using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 50 });
         await ctrl.ConnectAsync(CreateProfile());
         ctrl.SetServoEnabled(true);
+        await ctrl.HomeAllAsync();
 
         Assert.True(await ctrl.JogAsync("X", 5000.0, 100.0));
         Assert.Equal(2500.0, ctrl.GetState().X, 2);
@@ -615,5 +631,82 @@ public class GtsMotionControllerTests
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task UnusedSecondaryAxesAlarmsDoNotTripAlarmOrKillVacuumPump()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, OutputsActiveLow = true });
+        await ctrl.ConnectAsync(CreateProfile());
+
+        ctrl.SetVacuumMaster(true);
+        Assert.True(ctrl.GetState().Io.VacuumMasterOn);
+
+        // Axis 6 (unused secondary axis) alarm bit must NOT trip safety or turn off vacuum pump
+        mock.AxisStatus[6] |= GtsNativeBridge.STS_ALARM;
+        ctrl.PollHardwareOnce();
+        Assert.Equal(MachineRunState.Idle, ctrl.GetState().RunState);
+        Assert.Equal(0, mock.DoGpoMask & 1); // VacuumPumpPort=1 Active-Low stays ON (0)
+
+        // Axis 1 (primary X) alarm bit MUST trip safety and turn off outputs
+        mock.AxisStatus[1] |= GtsNativeBridge.STS_ALARM;
+        ctrl.PollHardwareOnce();
+        Assert.Equal(MachineRunState.Alarm, ctrl.GetState().RunState);
+        Assert.Equal(1, mock.DoGpoMask & 1); // VacuumPumpPort=1 turned OFF (1)
+        Assert.Contains("Eixo 1", ctrl.GetState().StatusMessage);
+    }
+
+    [Fact]
+    public async Task PreHomingJogAllowsNegativeRelativeMoveUntilHomed()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 50 });
+        await ctrl.ConnectAsync(CreateProfile());
+        Assert.True(ctrl.SetServoEnabled(true));
+        Assert.False(ctrl.GetState().IsHomed);
+
+        // Pre-homing: X-5 and Y-5 are allowed in both directions
+        Assert.True(await ctrl.JogAsync("X", -5.0, 15.0));
+        Assert.Equal(-5.0, ctrl.GetState().X, 2);
+        Assert.True(await ctrl.JogAsync("Y", -5.0, 15.0));
+        Assert.Equal(-5.0, ctrl.GetState().Y, 2);
+
+        // After Homing: clamped strictly to [0, TableWidth]
+        Assert.True(await ctrl.HomeAllAsync());
+        Assert.True(ctrl.GetState().IsHomed);
+        Assert.True(await ctrl.JogAsync("X", -5.0, 15.0));
+        Assert.Equal(0.0, ctrl.GetState().X, 2);
+    }
+
+    [Fact]
+    public async Task HomeAllCallsHomeInitAndAssignsValidHomeModes()
+    {
+        var mock = new MockGtsApi();
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 10 });
+        await ctrl.ConnectAsync(CreateProfile());
+        Assert.True(ctrl.SetServoEnabled(true));
+
+        Assert.True(await ctrl.HomeAllAsync());
+        Assert.True(mock.HomeInitCalls >= 4);
+        Assert.Equal((short)11, mock.LastHomePrm[1].Mode);
+        Assert.Equal((short)11, mock.LastHomePrm[2].Mode);
+        Assert.Equal((short)20, mock.LastHomePrm[3].Mode);
+        Assert.Equal((short)20, mock.LastHomePrm[4].Mode);
+    }
+
+    [Fact]
+    public async Task SetServoEnabledSucceedsWhenUnusedSecondaryAxisFailsAxisOn()
+    {
+        var mock = new MockGtsApi { FailAxisOnForAxis = 6 };
+        using var ctrl = new GtsMotionController(mock, new HardwareSafetyOptions { MonitorOnly = false, SpeedLimitPercent = 10 });
+        await ctrl.ConnectAsync(CreateProfile());
+
+        Assert.True(ctrl.SetServoEnabled(true));
+        Assert.True(mock.Servos[1]);
+        Assert.True(mock.Servos[2]);
+        Assert.True(mock.Servos[3]);
+        Assert.True(mock.Servos[4]);
+        Assert.False(mock.Servos[6]);
     }
 }

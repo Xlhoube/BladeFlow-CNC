@@ -53,9 +53,10 @@ interface CommissioningModalProps {
     outputsActiveLow?: boolean;
   }) => Promise<void>;
   onSetServo: (enabled: boolean) => Promise<void>;
-  onJog: (axis: string, deltaMm: number, speedMmPerSec?: number) => Promise<void>;
+  onResetAlarm?: () => Promise<void>;
+  onJog: (axis: string, deltaMm: number, speedMmPerSec?: number) => Promise<boolean>;
   onStopMotion: () => Promise<void>;
-  onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<void>;
+  onHomeAxes: (axes: 'XY' | 'Z' | 'ZA' | 'ALL') => Promise<boolean>;
   onMeasureHeight: (headIndex: number) => Promise<void>;
   onSaveAkiPosition: (akiX: number, akiY: number) => Promise<void>;
   onToggleVacuumMaster: (enabled: boolean) => Promise<void>;
@@ -117,6 +118,7 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
   onBypassAllForSimulation,
   onUpdateSafetyOptions,
   onSetServo,
+  onResetAlarm,
   onJog,
   onStopMotion,
   onHomeAxes,
@@ -777,6 +779,83 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                       </div>
                     )}
 
+                    {/* Live GTS Hardware Status Strip for Steps 4-7 */}
+                    {(currentStep.id === 'io_outputs' ||
+                      currentStep.id === 'servos_jog_10' ||
+                      currentStep.id === 'homing_aki' ||
+                      currentStep.id === 'dry_run_air') && (
+                      <div
+                        data-testid="wizard-hw-status-strip"
+                        className="bg-[#0b0f17] border border-[#263248] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono"
+                      >
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>
+                            Estado:{' '}
+                            <strong
+                              className={
+                                state.runState === 'Alarm' || state.runState === 'EmergencyStop'
+                                  ? 'text-red-400'
+                                  : 'text-cyan-300'
+                              }
+                            >
+                              {state.runState}
+                            </strong>
+                          </span>
+                          <span>
+                            Só Leitura:{' '}
+                            <strong className={state.monitorOnly ? 'text-amber-300' : 'text-emerald-300'}>
+                              {state.monitorOnly ? 'SIM' : 'NÃO'}
+                            </strong>
+                          </span>
+                          <span>
+                            Servos:{' '}
+                            <strong className={state.servoEnabled ? 'text-emerald-300' : 'text-slate-400'}>
+                              {state.servoEnabled ? 'ON' : 'OFF'}
+                            </strong>
+                          </span>
+                          <span>
+                            E-Stop:{' '}
+                            <strong className={state.io.eStopActive ? 'text-red-400' : 'text-emerald-300'}>
+                              {state.io.eStopActive ? 'ACTIVO' : 'OK'}
+                            </strong>
+                          </span>
+                          <span>
+                            Anticolisão:{' '}
+                            <strong className={state.io.collisionTriggered ? 'text-red-400' : 'text-emerald-300'}>
+                              {state.io.collisionTriggered ? 'ACTIVA' : 'OK'}
+                            </strong>
+                          </span>
+                          <span>
+                            Alarme Eixos:{' '}
+                            <strong
+                              className={
+                                state.io.axisStatusMasks.slice(0, 4).some((s) => (s & 0x02) !== 0)
+                                  ? 'text-red-400'
+                                  : 'text-emerald-300'
+                              }
+                            >
+                              {state.io.axisStatusMasks.slice(0, 4).some((s) => (s & 0x02) !== 0) ? 'FAULT' : 'OK'}
+                            </strong>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {(state.runState === 'Alarm' || state.runState === 'EmergencyStop') && onResetAlarm && (
+                            <button
+                              type="button"
+                              data-testid="wizard-reset-alarm"
+                              onClick={() => void onResetAlarm()}
+                              className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] transition"
+                            >
+                              Limpar Alarme
+                            </button>
+                          )}
+                        </div>
+                        <div className="w-full text-[10px] text-slate-400 truncate">
+                          Última mensagem: <span className="text-slate-200">{state.statusMessage}</span>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Step-specific interactive controls */}
                     {currentStep.id === 'env_dlls' && (
                       <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
@@ -1000,6 +1079,28 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
 
                     {currentStep.id === 'io_outputs' && (
                       <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        {state.monitorOnly && (
+                          <div className="bg-amber-500/15 border border-amber-500/40 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                            <span>
+                              O modo <b>Só Leitura</b> do Passo 2 bloqueia as saídas digitais. Desbloqueia as saídas I/O (os servos continuam desligados em segurança).
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="wizard-unlock-io_outputs"
+                              disabled={runningStepId === 'io_outputs'}
+                              onClick={() => void execRunStep('io_outputs')}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 transition"
+                            >
+                              <Unlock size={13} />
+                              <span>
+                                {runningStepId === 'io_outputs'
+                                  ? 'A desbloquear...'
+                                  : '1. Desbloquear Saídas I/O (Servos OFF)'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs text-slate-300">
                             Testa manualmente as saídas digitais com os servos desligados:
@@ -1018,46 +1119,54 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
+                            disabled={state.monitorOnly}
                             onClick={async () => {
                               markOutputTested('Vácuo');
                               await onToggleVacuumMaster(!state.io.vacuumMasterOn);
                             }}
-                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-semibold ${
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-semibold disabled:opacity-45 ${
                               state.io.vacuumMasterOn
                                 ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200'
                                 : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
                             }`}
                           >
                             <Wind size={13} />
-                            <span>Vácuo Principal: {state.io.vacuumMasterOn ? 'ON' : 'OFF'}</span>
+                            <span>
+                              Vácuo Principal (DO {profile.ports.vacuumPumpPort}):{' '}
+                              {state.io.vacuumMasterOn ? 'ON' : 'OFF'}
+                            </span>
                           </button>
                           <button
                             type="button"
+                            disabled={state.monitorOnly || (profile.ports.blowbackPort ?? 0) <= 0}
                             onClick={async () => {
                               markOutputTested('Blowback');
                               await onToggleBlowback(!state.io.blowbackOn);
                             }}
-                            className={`px-3 py-1.5 rounded border text-xs font-semibold ${
+                            className={`px-3 py-1.5 rounded border text-xs font-semibold disabled:opacity-45 ${
                               state.io.blowbackOn
                                 ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200'
                                 : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
                             }`}
                           >
-                            Sopro (Blowback): {state.io.blowbackOn ? 'ON' : 'OFF'}
+                            Sopro (DO {profile.ports.blowbackPort ?? 0}):{' '}
+                            {state.io.blowbackOn ? 'ON' : 'OFF'}
                           </button>
                           <button
                             type="button"
+                            disabled={state.monitorOnly || (profile.ports.laserPort ?? 0) <= 0}
                             onClick={async () => {
                               markOutputTested('Laser');
                               await onToggleLaser(!state.io.laserOn);
                             }}
-                            className={`px-3 py-1.5 rounded border text-xs font-semibold ${
+                            className={`px-3 py-1.5 rounded border text-xs font-semibold disabled:opacity-45 ${
                               state.io.laserOn
                                 ? 'bg-red-600/30 border-red-400 text-red-200'
                                 : 'bg-[#161f30] border-[#2d3b55] text-slate-200'
                             }`}
                           >
-                            Laser: {state.io.laserOn ? 'ON' : 'OFF'}
+                            Laser (DO {profile.ports.laserPort ?? 0}):{' '}
+                            {state.io.laserOn ? 'ON' : 'OFF'}
                           </button>
                         </div>
 
@@ -1208,8 +1317,15 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                         const dirKey = `${axis}${sign > 0 ? '+' : '-'}` as JogDirKey;
                         setStepError(null);
                         try {
-                          await onJog(axis, sign * jogStepMm, 15);
-                          setTestedJogDirs((prev) => ({ ...prev, [dirKey]: true }));
+                          const ok = await onJog(axis, sign * jogStepMm, 15);
+                          if (ok) {
+                            setTestedJogDirs((prev) => ({ ...prev, [dirKey]: true }));
+                          } else {
+                            setStepError(
+                              state.statusMessage ||
+                                `A placa GTS não executou o movimento ${dirKey} — verifica alarmes, limites e servos.`
+                            );
+                          }
                         } catch (err) {
                           setStepError(err instanceof Error ? err.message : `Falha ao mover ${dirKey}.`);
                         }
@@ -1357,10 +1473,37 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
 
                     {currentStep.id === 'homing_aki' && (
                       <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        {(!state.servoEnabled || state.monitorOnly) && (
+                          <div className="bg-amber-500/15 border border-amber-500/40 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                            <span>
+                              Os servos precisam de estar activos a 10% para executar o Homing ou movimentar a cabeça.
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="wizard-step6-arm-servos"
+                              disabled={runningStepId === 'servos_jog_10'}
+                              onClick={() => void execRunStep('servos_jog_10')}
+                              className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 transition"
+                            >
+                              Activar Servos (10%) para Movimentar Cabeça
+                            </button>
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            onClick={() => void onHomeAxes('ALL')}
+                            data-testid="wizard-run-homing"
+                            onClick={async () => {
+                              setStepError(null);
+                              const ok = await onHomeAxes('ALL');
+                              if (!ok) {
+                                setStepError(
+                                  state.statusMessage ||
+                                    'Falha ao executar o Homing na placa GTS — verifica servos, fins de curso e estado de alarme.'
+                                );
+                              }
+                            }}
                             className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition border ${
                               state.isHomed
                                 ? 'bg-emerald-600/25 border-emerald-400 text-emerald-200'
@@ -1496,7 +1639,11 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               <button
                                 type="button"
                                 disabled={!state.servoEnabled || state.monitorOnly}
-                                onClick={() => void onJog('X', -akiJogStepMm, 25)}
+                                onClick={async () => {
+                                  setStepError(null);
+                                  const ok = await onJog('X', -akiJogStepMm, 25);
+                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover X-.');
+                                }}
                                 className="ml-1 px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
                               >
                                 X-
@@ -1504,7 +1651,11 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               <button
                                 type="button"
                                 disabled={!state.servoEnabled || state.monitorOnly}
-                                onClick={() => void onJog('X', akiJogStepMm, 25)}
+                                onClick={async () => {
+                                  setStepError(null);
+                                  const ok = await onJog('X', akiJogStepMm, 25);
+                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover X+.');
+                                }}
                                 className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
                               >
                                 X+
@@ -1512,7 +1663,11 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               <button
                                 type="button"
                                 disabled={!state.servoEnabled || state.monitorOnly}
-                                onClick={() => void onJog('Y', -akiJogStepMm, 25)}
+                                onClick={async () => {
+                                  setStepError(null);
+                                  const ok = await onJog('Y', -akiJogStepMm, 25);
+                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover Y-.');
+                                }}
                                 className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
                               >
                                 Y-
@@ -1520,13 +1675,47 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
                               <button
                                 type="button"
                                 disabled={!state.servoEnabled || state.monitorOnly}
-                                onClick={() => void onJog('Y', akiJogStepMm, 25)}
+                                onClick={async () => {
+                                  setStepError(null);
+                                  const ok = await onJog('Y', akiJogStepMm, 25);
+                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover Y+.');
+                                }}
                                 className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
                               >
                                 Y+
                               </button>
+                              <button
+                                type="button"
+                                disabled={!state.servoEnabled || state.monitorOnly}
+                                onClick={async () => {
+                                  setStepError(null);
+                                  const ok = await onJog('Z', -akiJogStepMm, 15);
+                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover Z-.');
+                                }}
+                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                              >
+                                Z-
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!state.servoEnabled || state.monitorOnly}
+                                onClick={async () => {
+                                  setStepError(null);
+                                  const ok = await onJog('Z', akiJogStepMm, 15);
+                                  if (!ok) setStepError(state.statusMessage || 'Não foi possível mover Z+.');
+                                }}
+                                className="px-2 py-0.5 rounded bg-[#0b0f17] hover:bg-cyan-500/20 disabled:opacity-40 border border-[#2d3b55] font-mono text-slate-200"
+                              >
+                                Z+
+                              </button>
                             </div>
                           </div>
+
+                          {(!state.servoEnabled || state.monitorOnly) && (
+                            <div className="text-[11px] text-amber-300">
+                              Botões X-/X+/Y-/Y+/Z-/Z+ ficam disponíveis após clicar em &quot;Activar Servos (10%) para Movimentar Cabeça&quot;.
+                            </div>
+                          )}
 
                           <div className="flex flex-wrap items-center gap-2">
                             <button
@@ -1620,7 +1809,26 @@ export const CommissioningModal: React.FC<CommissioningModalProps> = ({
 
                     {currentStep.id === 'dry_run_air' && (
                       <div className="bg-[#0e1420] border border-[#263248] rounded-lg p-4 space-y-3">
+                        <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-lg p-3 text-xs text-cyan-100 leading-relaxed">
+                          <strong className="text-cyan-300">O que é o Teste em Corte no Ar?</strong>
+                          <p className="mt-1 text-slate-300">
+                            É um ensaio de segurança sem tocar no material: a cabeça desenha um quadrado de teste de 100×100 mm com o eixo <b>Z levantado a +10 mm</b> e a fresa desligada, para verificar o movimento suave dos eixos X, Y e rotação A antes de cortar material real.
+                          </p>
+                        </div>
+
                         <div className="flex flex-wrap items-center gap-2">
+                          {(!state.servoEnabled || state.monitorOnly) && (
+                            <button
+                              type="button"
+                              data-testid="wizard-step7-arm-servos"
+                              disabled={runningStepId === 'servos_jog_10'}
+                              onClick={() => void execRunStep('servos_jog_10')}
+                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition"
+                            >
+                              <Play size={14} />
+                              <span>1. Activar Servos (10%)</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             data-testid="wizard-run-dry_run_air"

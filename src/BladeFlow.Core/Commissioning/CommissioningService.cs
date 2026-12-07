@@ -201,7 +201,8 @@ public static class CommissioningService
         string? gtsDllPath,
         bool mvAvailable,
         string? mvDllPath,
-        bool allowWithoutCamera = true)
+        bool allowWithoutCamera = true,
+        string? mv32BitPath = null)
     {
         var checks = new List<string>
         {
@@ -213,9 +214,11 @@ public static class CommissioningService
                 : "Googoltech gts.dll NÃO encontrada (colocar gts.dll 64-bit na pasta da app ou TPSParameters)",
             mvAvailable
                 ? $"Hikvision MvCameraControl.dll x64 encontrada: {mvDllPath}"
-                : allowWithoutCamera
-                    ? "Aviso (opcional): Hikvision MvCameraControl.dll ausente — movimento GTS pronto; instala o Hikvision MVS x64 ou usa 'Localizar MvCameraControl.dll...' apenas se a máquina tiver câmara CCD."
-                    : "Hikvision MvCameraControl.dll NÃO encontrada (instalar MVS Runtime x64 ou avançar sem CCD se não tiver câmara)"
+                : !string.IsNullOrWhiteSpace(mv32BitPath)
+                    ? $"Aviso: encontrada apenas versão 32-bit em {mv32BitPath} — o BladeFlow requer 64-bit (Win64_x64\\MvCameraControl.dll). Instala o MVS x64 ou usa 'Localizar MvCameraControl.dll...'."
+                    : allowWithoutCamera
+                        ? "Aviso (opcional): Hikvision MvCameraControl.dll ausente — movimento GTS pronto; instala o Hikvision MVS x64 ou usa 'Localizar MvCameraControl.dll...' apenas se a máquina tiver câmara CCD."
+                        : "Hikvision MvCameraControl.dll NÃO encontrada (instalar MVS Runtime x64 ou avançar sem CCD se não tiver câmara)"
         };
 
         if (!is64BitProcess || !gtsAvailable)

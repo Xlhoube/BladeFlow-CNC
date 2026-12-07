@@ -833,7 +833,7 @@ class NativeBridge {
       case 'app.init':
         this.syncMockProfileAndDoc();
         return {
-          appVersion: '0.7.32',
+          appVersion: '0.7.33',
           profiles: this.mockProfiles,
           catalog: MOCK_CATALOG,
           activeProfileId: this.mockActiveProfile.id,
@@ -1555,6 +1555,20 @@ class NativeBridge {
             state: this.cloneMockState(),
             gtsAvailable: true,
             mvAvailable: true,
+          };
+        }
+        if (stepId === 'io_outputs') {
+          this.mockState.monitorOnly = false;
+          this.mockState.servoEnabled = false;
+          this.emitMock();
+          return {
+            stepId,
+            passed: false,
+            status: 'Pending',
+            message: 'Saídas I/O desbloqueadas (Servos continuam DESLIGADOS).',
+            checks: ['Modo Só Leitura desactivado', 'Servos DESLIGADOS'],
+            snapshot: this.buildMockCommissioning(),
+            state: this.cloneMockState(),
           };
         }
         if (stepId === 'gts_readonly') {

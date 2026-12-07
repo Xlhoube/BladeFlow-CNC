@@ -23,7 +23,7 @@ namespace BladeFlow.App;
 
 public sealed class BridgeDispatcher : IDisposable
 {
-    public const string AppVersion = "0.7.32";
+    public const string AppVersion = "0.7.33";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -1083,6 +1083,9 @@ public sealed class BridgeDispatcher : IDisposable
         {
             string? gtsPath = FindGtsDllForCurrentProfile();
             string? mvPath = FindMvCameraDllForCurrentProfile();
+            string? mv32Path = mvPath == null
+                ? HikvisionNativeBridge.Find32BitMvCameraDllPath(_activeProfile.SourceFolderPath, GetNativeDllSearchFolders())
+                : null;
             bool gtsOk = gtsPath != null;
             bool mvOk = mvPath != null;
 
@@ -1092,7 +1095,8 @@ public sealed class BridgeDispatcher : IDisposable
                 gtsPath,
                 mvOk,
                 mvPath,
-                allowWithoutCamera);
+                allowWithoutCamera,
+                mv32Path);
 
             CommissioningService.SetStepStatus(rec, "env_dlls", outcome.Status, outcome.OperatorNote);
             SaveSettings();
@@ -1157,6 +1161,40 @@ public sealed class BridgeDispatcher : IDisposable
             };
         }
 
+        if (string.Equals(stepId, "io_outputs", StringComparison.OrdinalIgnoreCase))
+        {
+            _hardwareSafety = new HardwareSafetyOptions
+            {
+                MonitorOnly = false,
+                SpeedLimitPercent = Math.Min(_hardwareSafety.SpeedLimitPercent, 10),
+                EStopActiveLow = _hardwareSafety.EStopActiveLow,
+                CollisionActiveLow = _hardwareSafety.CollisionActiveLow,
+                OutputsActiveLow = _hardwareSafety.OutputsActiveLow,
+                RequireHomingBeforeCut = _hardwareSafety.RequireHomingBeforeCut,
+                CardNumber = _hardwareSafety.CardNumber
+            }.Normalize();
+            ApplySafetyOptionsToActiveController();
+            _controller.SetServoEnabled(false);
+            var st = _controller.GetState();
+            AppendLog("Assistente Passo 4: saídas I/O desbloqueadas com servos DESLIGADOS.");
+
+            return new
+            {
+                stepId = "io_outputs",
+                passed = false,
+                status = CommissioningStepStatus.Pending,
+                message = "Saídas I/O desbloqueadas (Servos continuam DESLIGADOS). Testa agora o Vácuo Principal e as zonas Z1..Zn.",
+                checks = new List<string>
+                {
+                    st.MonitorOnly ? "Aviso: Só Leitura ainda activo." : "Modo Só Leitura desactivado.",
+                    !st.ServoEnabled ? "Servos mantidos DESLIGADOS (seguro)." : "Aviso: servos activos.",
+                    $"Polaridade saídas Active-Low: {(st.OutputsActiveLow ? "SIM" : "NÃO")}"
+                },
+                snapshot = BuildCommissioningSnapshot(),
+                state = st
+            };
+        }
+
         if (string.Equals(stepId, "servos_jog_10", StringComparison.OrdinalIgnoreCase))
         {
             _hardwareSafety = new HardwareSafetyOptions
@@ -1193,6 +1231,47 @@ public sealed class BridgeDispatcher : IDisposable
 
         if (string.Equals(stepId, "dry_run_air", StringComparison.OrdinalIgnoreCase))
         {
+            var curSt = _controller.GetState();
+            if (curSt.Io.EStopActive || curSt.Io.CollisionTriggered || curSt.RunState == MachineRunState.Alarm)
+            {
+                string errMsg = $"Não é possível iniciar Corte no Ar: {curSt.StatusMessage}";
+                return new
+                {
+                    stepId = "dry_run_air",
+                    passed = false,
+                    status = CommissioningStepStatus.Failed,
+                    message = errMsg,
+                    checks = new List<string>
+                    {
+                        $"Estado actual: {curSt.RunState}",
+                        "Limpa o alarme ou solta o E-Stop/Anticolisão antes de tentar novamente."
+                    },
+                    snapshot = BuildCommissioningSnapshot(),
+                    state = curSt,
+                    jobOptions = _jobOptions
+                };
+            }
+
+            if (curSt.MonitorOnly || !curSt.ServoEnabled)
+            {
+                const string errMsg = "Não é possível iniciar Corte no Ar: activa primeiro os servos a 10% (clica em '1. Activar Servos (10%)').";
+                return new
+                {
+                    stepId = "dry_run_air",
+                    passed = false,
+                    status = CommissioningStepStatus.Failed,
+                    message = errMsg,
+                    checks = new List<string>
+                    {
+                        curSt.MonitorOnly ? "Só Leitura activo (bloqueia movimento)" : "Só Leitura desactivado",
+                        curSt.ServoEnabled ? "Servos ligados" : "Servos desligados"
+                    },
+                    snapshot = BuildCommissioningSnapshot(),
+                    state = curSt,
+                    jobOptions = _jobOptions
+                };
+            }
+
             var dryOpts = new JobExecutionOptions
             {
                 DryRun = true,

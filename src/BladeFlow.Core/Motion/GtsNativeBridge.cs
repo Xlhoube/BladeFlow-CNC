@@ -243,6 +243,9 @@ public static class GtsNativeBridge
     public static extern short GT_Stop(int mask, int option);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern short GT_HomeInit();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern short GT_GetHomePrm(short axis, out THomePrm pHomePrm);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]

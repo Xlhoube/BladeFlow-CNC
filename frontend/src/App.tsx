@@ -45,7 +45,7 @@ import type {
 } from './types/cnc';
 
 export const App: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>('0.7.32');
+  const [appVersion, setAppVersion] = useState<string>('0.7.33');
   const [appInitialized, setAppInitialized] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogFamilyDto[]>([]);
   const [profiles, setProfiles] = useState<MachineProfile[]>([]);
@@ -523,12 +523,14 @@ export const App: React.FC = () => {
   const handleHomeAxes = async (
     axes: 'XY' | 'Z' | 'ZA' | 'ALL',
     opts?: { autoEnableServos?: boolean }
-  ) => {
+  ): Promise<boolean> => {
     try {
-      const ok = await bridge.invoke<boolean>('motion.home', {
-        axes,
-        autoEnableServos: Boolean(opts?.autoEnableServos),
-      });
+      const ok = Boolean(
+        await bridge.invoke<boolean>('motion.home', {
+          axes,
+          autoEnableServos: Boolean(opts?.autoEnableServos),
+        })
+      );
       if (!ok) {
         if (state?.monitorOnly) {
           alert('Modo Só Leitura activo — desactive em Controlo Manual para movimentar os eixos.');
@@ -536,8 +538,10 @@ export const App: React.FC = () => {
           alert('Active os servos antes de executar o reset dos eixos.');
         }
       }
+      return ok;
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Não foi possível executar o reset dos eixos.');
+      return false;
     }
   };
 
@@ -1566,13 +1570,16 @@ export const App: React.FC = () => {
           onSetServo={async (enabled) => {
             await bridge.invoke('motion.setServo', { enabled });
           }}
+          onResetAlarm={async () => {
+            await bridge.invoke('motion.reset');
+          }}
           onJog={async (axis, deltaMm, speedMmPerSec = 15) => {
-            await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
+            return Boolean(await bridge.invoke<boolean>('motion.jog', { axis, deltaMm, speedMmPerSec }));
           }}
           onStopMotion={async () => {
             await bridge.invoke('motion.stop');
           }}
-          onHomeAxes={handleHomeAxes}
+          onHomeAxes={(axes) => handleHomeAxes(axes)}
           onMeasureHeight={async (headIndex) => {
             await bridge.invoke('motion.measureHeight', { headIndex });
           }}
@@ -1655,7 +1662,9 @@ export const App: React.FC = () => {
           onJog={async (axis, deltaMm, speedMmPerSec) => {
             await bridge.invoke('motion.jog', { axis, deltaMm, speedMmPerSec });
           }}
-          onHomeAxes={(axes) => handleHomeAxes(axes)}
+          onHomeAxes={async (axes) => {
+            await handleHomeAxes(axes);
+          }}
           onMeasureHeight={(headIndex) => bridge.invoke<boolean>('motion.measureHeight', { headIndex })}
           onToggleLaser={(enabled) => handleToggleLaser(enabled)}
           onCaptureCamera={() => bridge.invoke<CameraFrameDto>('ccd.captureFrame')}

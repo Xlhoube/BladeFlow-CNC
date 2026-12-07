@@ -76,7 +76,7 @@ public sealed class AppSettings
     public Dictionary<string, VacuumGridOverrideRecord> VacuumGridOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, SystemParamsOverrideRecord> SystemOverridesByProfile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool EStopActiveLow { get; set; } = true;
-    public bool CollisionActiveLow { get; set; } = true;
+    public bool CollisionActiveLow { get; set; } = false;
     public bool OutputsActiveLow { get; set; } = true;
     public int PreferredSpeedLimitPercent { get; set; } = 10;
     public SpindleConfig Spindle { get; set; } = new();

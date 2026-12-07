@@ -33,6 +33,7 @@ public sealed class GtsMotionController : IMotionController
     private CancellationTokenSource? _jobCts;
     private volatile bool _paused;
     private bool _extMdlOpened;
+    private bool _wasFaultTripped;
     private Dictionary<short, ushort> _extMdlDefaultOutputs = new();
     private string? _extMdlInitError;
     private readonly ControllerState _state;
@@ -208,6 +209,7 @@ public sealed class GtsMotionController : IMotionController
             }
 
             _gts.ClrSts(1, 8);
+            _wasFaultTripped = false;
 
             short vacMod = (short)Math.Clamp(profile.Ports.VacuumExtModuleIndex, 0, 7);
             bool extActiveLow = _extMdlDefaultOutputs.TryGetValue(vacMod, out ushort defMask)
@@ -301,15 +303,20 @@ public sealed class GtsMotionController : IMotionController
             if (enabled)
             {
                 _gts.ClrSts(1, 8);
-                for (short ax = 1; ax <= 8; ax++)
+                for (short ax = 1; ax <= 4; ax++)
                 {
-                    if (_gts.AxisOn(ax) != 0)
+                    short rc = _gts.AxisOn(ax);
+                    if (rc != 0)
                     {
                         for (short rollback = 1; rollback < ax; rollback++)
                             _gts.AxisOff(rollback);
-                        SetStatus(MachineRunState.Alarm, $"Falha ao ligar servo do eixo {ax}");
+                        SetStatus(MachineRunState.Alarm, $"Falha ao ligar servo do eixo {ax} (código {rc})");
                         return false;
                     }
+                }
+                for (short ax = 5; ax <= 8; ax++)
+                {
+                    _gts.AxisOn(ax);
                 }
             }
             else
@@ -323,6 +330,8 @@ public sealed class GtsMotionController : IMotionController
         lock (_stateLock)
         {
             _state.ServoEnabled = enabled;
+            if (enabled && _state.RunState == MachineRunState.Alarm && !_state.Io.EStopActive && !_state.Io.CollisionTriggered)
+                _state.RunState = MachineRunState.Idle;
             _state.StatusMessage = enabled
                 ? $"Servos GTS activos (limite velocidade {_options.SpeedLimitPercent}%)"
                 : "Servos GTS desligados";
@@ -382,9 +391,19 @@ public sealed class GtsMotionController : IMotionController
 
         bool eStop = IsInputActive(di, _profile.Ports.StopPort, _options.EStopActiveLow);
         bool collision = IsInputActive(di, _profile.Ports.CollisionAvoidancePort, _options.CollisionActiveLow);
-        bool anyServoAlarm = axisSts.Any(s => (s & GtsNativeBridge.STS_ALARM) != 0);
+        int alarmAxisIdx = -1;
+        for (int a = 0; a < 4; a++)
+        {
+            if ((axisSts[a] & GtsNativeBridge.STS_ALARM) != 0)
+            {
+                alarmAxisIdx = a;
+                break;
+            }
+        }
+        bool anyServoAlarm = alarmAxisIdx >= 0;
+        bool faultNow = eStop || collision || anyServoAlarm;
 
-        if (eStop || collision || anyServoAlarm)
+        if (faultNow && (eStop || !_wasFaultTripped))
         {
             _jobCts?.Cancel();
             _ = _spindle.StopAsync();
@@ -399,6 +418,7 @@ public sealed class GtsMotionController : IMotionController
                 }
             }
         }
+        _wasFaultTripped = faultNow;
 
         lock (_stateLock)
         {
@@ -440,7 +460,7 @@ public sealed class GtsMotionController : IMotionController
             else if (anyServoAlarm)
             {
                 _state.RunState = MachineRunState.Alarm;
-                _state.StatusMessage = "ALARME: Falha no driver servo";
+                _state.StatusMessage = $"ALARME: Falha no driver servo (Eixo {alarmAxisIdx + 1} · Sts=0x{axisSts[alarmAxisIdx]:X4})";
             }
         }
         Notify();
@@ -502,7 +522,13 @@ public sealed class GtsMotionController : IMotionController
 
             if (!await HomeSingleAxisAsync(ax, ct))
             {
-                SetStatus(MachineRunState.Alarm, $"Falha no homing do eixo {ax}");
+                string detail;
+                lock (_stateLock) detail = _state.StatusMessage;
+                string errMsg = detail.Contains("GoHome", StringComparison.OrdinalIgnoreCase) ||
+                                detail.Contains("HomeError", StringComparison.OrdinalIgnoreCase)
+                    ? detail
+                    : $"Falha no homing do eixo {ax}";
+                SetStatus(MachineRunState.Alarm, errMsg);
                 return false;
             }
         }
@@ -527,15 +553,25 @@ public sealed class GtsMotionController : IMotionController
 
         lock (_hwLock)
         {
+            _gts.HomeInit();
             _gts.ClrSts(axisNum, 1);
             _gts.GetHomePrm(axisNum, out var prm);
+            if (prm.Mode == 0)
+                prm.Mode = axisNum <= 2 ? (short)11 : (short)20; // 11=HOME_MODE_LIMIT_HOME, 20=HOME_MODE_HOME
             prm.MoveDir = (short)(cfg.HomeDir >= 0 ? 1 : -1);
+            prm.Edge = 0;
             prm.VelHigh = velPulsesPerMs;
             prm.VelLow = Math.Max(0.05, velPulsesPerMs * 0.25);
-            prm.Acc = Math.Max(0.1, cfg.ManualAcc);
-            prm.Dec = Math.Max(0.1, cfg.ManualDec);
-            if (_gts.GoHome(axisNum, ref prm) != 0)
+            prm.Acc = Math.Max(0.1, cfg.ManualAcc > 0 ? cfg.ManualAcc : 0.5);
+            prm.Dec = Math.Max(0.1, cfg.ManualDec > 0 ? cfg.ManualDec : 0.5);
+            if (prm.EscapeStep == 0)
+                prm.EscapeStep = 500;
+            short goRc = _gts.GoHome(axisNum, ref prm);
+            if (goRc != 0)
+            {
+                lock (_stateLock) _state.StatusMessage = $"Falha GT_GoHome eixo {axisNum} (código {goRc}, Mode={prm.Mode})";
                 return false;
+            }
         }
 
         for (int attempt = 0; attempt < 400; attempt++)
@@ -552,7 +588,11 @@ public sealed class GtsMotionController : IMotionController
                 _gts.GetHomeStatus(axisNum, out hs);
             }
 
-            if (hs.Error != 0) return false;
+            if (hs.Error != 0)
+            {
+                lock (_stateLock) _state.StatusMessage = $"Erro Homing eixo {axisNum} (HomeError={hs.Error}, Stage={hs.Stage})";
+                return false;
+            }
             if (hs.Run == 0)
             {
                 lock (_hwLock) _gts.ZeroPos(axisNum, 1);
@@ -1541,7 +1581,9 @@ public sealed class GtsMotionController : IMotionController
         {
             if (_gts.SetCrdPrm(1, ref prm) != 0) return false;
             if (_gts.CrdClear(1, 0) != 0) return false;
-            return _gts.InitLookAhead(1, 0, 5.0, synAccMax, 200) == 0;
+            // Best-effort Look-Ahead: fall back to standard CRD interpolation if InitLookAhead returns non-zero
+            _ = _gts.InitLookAhead(1, 0, 5.0, synAccMax, 200);
+            return true;
         }
     }
 
@@ -1604,26 +1646,59 @@ public sealed class GtsMotionController : IMotionController
         double speedLimit = _options.SpeedLimitPercent / 100.0;
         double effectiveSpeedMmSec = Math.Max(1.0, speedMmPerSec * speedLimit);
         double velPulsesPerMs = Math.Max(0.1, (effectiveSpeedMmSec * pulseStep) / 1000.0);
+        double baseAcc = cfg.ManualAcc > 0 ? cfg.ManualAcc : 0.5;
+        double baseDec = cfg.ManualDec > 0 ? cfg.ManualDec : 0.5;
 
         lock (_hwLock)
         {
             _gts.ClrSts(axisNum, 1);
-            if (_gts.PrfTrap(axisNum) != 0) return false;
+            short rc = _gts.PrfTrap(axisNum);
+            if (rc != 0)
+            {
+                _gts.GetSts(axisNum, out int sts);
+                SetStatus(GetRunStateUnsafe(), $"GT_PrfTrap eixo {axisNum} falhou (rc={rc}, Sts=0x{sts:X4})");
+                return false;
+            }
             _gts.GetTrapPrm(axisNum, out var prm);
-            prm.Acc = Math.Max(0.05, cfg.ManualAcc * speedLimit);
-            prm.Dec = Math.Max(0.05, cfg.ManualDec * speedLimit);
+            prm.Acc = Math.Max(0.05, baseAcc * speedLimit);
+            prm.Dec = Math.Max(0.05, baseDec * speedLimit);
             prm.VelStart = 0;
             prm.SmoothTime = 20;
-            if (_gts.SetTrapPrm(axisNum, ref prm) != 0) return false;
-            if (_gts.SetVel(axisNum, velPulsesPerMs) != 0) return false;
-            if (_gts.SetPos(axisNum, targetPulses) != 0) return false;
-            return _gts.Update(1 << (axisNum - 1)) == 0;
+            rc = _gts.SetTrapPrm(axisNum, ref prm);
+            if (rc != 0)
+            {
+                _gts.GetSts(axisNum, out int sts);
+                SetStatus(GetRunStateUnsafe(), $"GT_SetTrapPrm eixo {axisNum} falhou (rc={rc}, Sts=0x{sts:X4})");
+                return false;
+            }
+            rc = _gts.SetVel(axisNum, velPulsesPerMs);
+            if (rc != 0)
+            {
+                _gts.GetSts(axisNum, out int sts);
+                SetStatus(GetRunStateUnsafe(), $"GT_SetVel eixo {axisNum} falhou (rc={rc}, Sts=0x{sts:X4})");
+                return false;
+            }
+            rc = _gts.SetPos(axisNum, targetPulses);
+            if (rc != 0)
+            {
+                _gts.GetSts(axisNum, out int sts);
+                SetStatus(GetRunStateUnsafe(), $"GT_SetPos eixo {axisNum} falhou (rc={rc}, Sts=0x{sts:X4})");
+                return false;
+            }
+            rc = _gts.Update(1 << (axisNum - 1));
+            if (rc != 0)
+            {
+                _gts.GetSts(axisNum, out int sts);
+                SetStatus(GetRunStateUnsafe(), $"GT_Update eixo {axisNum} falhou (rc={rc}, Sts=0x{sts:X4})");
+                return false;
+            }
+            return true;
         }
     }
 
     private async Task WaitForAxisDoneAsync(short axisNum, CancellationToken ct)
     {
-        for (int i = 0; i < 200; i++)
+        for (int i = 0; i < 400; i++)
         {
             if (ct.IsCancellationRequested || IsSafetyTripped()) break;
             int sts;
@@ -1746,13 +1821,32 @@ public sealed class GtsMotionController : IMotionController
         return activeLow ? !bitHigh : bitHigh;
     }
 
-    private double ClampAxisTarget(short axisNum, double rawTarget) => axisNum switch
+    private double ClampAxisTarget(short axisNum, double rawTarget)
     {
-        1 => Math.Clamp(rawTarget, 0.0, _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0),
-        2 => Math.Clamp(rawTarget, 0.0, _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0),
-        3 => Math.Clamp(rawTarget, -50.0, 60.0),
-        _ => rawTarget
-    };
+        double maxW = _profile.TableWidthMm > 0 ? _profile.TableWidthMm : 2500.0;
+        double maxH = _profile.TableHeightMm > 0 ? _profile.TableHeightMm : 1600.0;
+        bool isHomed;
+        lock (_stateLock) isHomed = _state.IsHomed;
+
+        if (!isHomed)
+        {
+            return axisNum switch
+            {
+                1 => Math.Clamp(rawTarget, -maxW, maxW),
+                2 => Math.Clamp(rawTarget, -maxH, maxH),
+                3 => Math.Clamp(rawTarget, -60.0, 80.0),
+                _ => rawTarget
+            };
+        }
+
+        return axisNum switch
+        {
+            1 => Math.Clamp(rawTarget, 0.0, maxW),
+            2 => Math.Clamp(rawTarget, 0.0, maxH),
+            3 => Math.Clamp(rawTarget, -50.0, 60.0),
+            _ => rawTarget
+        };
+    }
 
     private AxisConfig GetAxisConfig(int zeroBasedIndex)
     {

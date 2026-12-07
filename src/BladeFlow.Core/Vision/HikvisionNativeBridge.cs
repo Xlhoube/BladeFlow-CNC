@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -206,11 +207,14 @@ public static class HikvisionNativeBridge
             @"C:\Program Files\Common Files\MVS\Runtime\Win64_x64",
             @"C:\Program Files\MVS\Runtime\Win64_x64",
             @"C:\Program Files (x86)\MVS\Runtime\Win64_x64",
+            @"C:\MVS\Runtime\Win64_x64",
+            @"C:\MVS\Development\Bin\win64",
             @"C:\Program Files\MVS\Development\Bin\win64",
             @"C:\Program Files (x86)\MVS\Development\Bin\win64",
             @"D:\Program Files (x86)\Common Files\MVS\Runtime\Win64_x64",
             @"D:\Program Files\Common Files\MVS\Runtime\Win64_x64",
-            @"D:\MVS\Runtime\Win64_x64"
+            @"D:\MVS\Runtime\Win64_x64",
+            @"D:\MVS\Development\Bin\win64"
         };
 
         string commonPf = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
@@ -222,12 +226,42 @@ public static class HikvisionNativeBridge
             if (string.IsNullOrWhiteSpace(root)) continue;
             mvsDirs.Add(Path.Combine(root, "MVS", "Runtime", "Win64_x64"));
             mvsDirs.Add(Path.Combine(root, "MVS", "Development", "Bin", "win64"));
+            mvsDirs.Add(Path.Combine(root, "MVS", "Applications", "Win64"));
+        }
+
+        foreach (string regDir in QueryMvsInstallDirectoriesFromRegistry())
+        {
+            mvsDirs.Add(regDir);
+            mvsDirs.Add(Path.Combine(regDir, "Runtime", "Win64_x64"));
+            mvsDirs.Add(Path.Combine(regDir, "Development", "Bin", "win64"));
+            mvsDirs.Add(Path.Combine(regDir, "Applications", "Win64"));
+            mvsDirs.Add(Path.Combine(regDir, "Win64_x64"));
         }
 
         foreach (string dir in mvsDirs)
         {
             hit = ProbeCandidateFile(Path.Combine(dir, DllName));
             if (hit != null) return hit;
+        }
+
+        // Dynamic scan for MVS / Hikvision directories under Program Files / Common Files
+        foreach (string root in new[] { commonPfX86, commonPf, pf, pfX86 })
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+            try
+            {
+                foreach (string dir in Directory.EnumerateDirectories(root, "*MVS*"))
+                {
+                    hit = ProbeFolderDirectAndSubdirs(dir);
+                    if (hit != null) return hit;
+                    hit = ProbeCandidateFile(Path.Combine(dir, "Development", "Bin", "win64", DllName));
+                    if (hit != null) return hit;
+                }
+            }
+            catch
+            {
+                // Ignore restricted directories
+            }
         }
 
         // 7. Standard TPS Studio installation folders across common drives
@@ -391,6 +425,137 @@ public static class HikvisionNativeBridge
         }
 
         return null;
+    }
+
+    public static string? Find32BitMvCameraDllPath(
+        string? profileSourceFolder = null,
+        IEnumerable<string>? additionalSearchFolders = null)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+
+        var dirs = new List<string>
+        {
+            AppContext.BaseDirectory,
+            @"C:\Program Files (x86)\Common Files\MVS\Runtime\Win32_i86",
+            @"C:\Program Files\Common Files\MVS\Runtime\Win32_i86",
+            @"C:\Program Files (x86)\MVS\Runtime\Win32_i86",
+            @"C:\Program Files (x86)\MVS\Development\Bin\win32",
+            @"C:\MVS\Runtime\Win32_i86",
+            @"C:\TPS",
+            @"C:\TPSStudio",
+            @"C:\TPSCuttingStudio"
+        };
+
+        if (!string.IsNullOrWhiteSpace(profileSourceFolder))
+        {
+            string clean = profileSourceFolder.Trim().Trim('"').TrimEnd('\\', '/');
+            if (!string.IsNullOrEmpty(clean))
+            {
+                dirs.Add(clean);
+                var p = Directory.GetParent(clean);
+                if (p != null) dirs.Add(p.FullName);
+            }
+        }
+
+        if (additionalSearchFolders != null)
+        {
+            foreach (string folder in additionalSearchFolders)
+            {
+                if (string.IsNullOrWhiteSpace(folder)) continue;
+                string clean = folder.Trim().Trim('"').TrimEnd('\\', '/');
+                if (string.IsNullOrEmpty(clean)) continue;
+                dirs.Add(clean);
+                var p = Directory.GetParent(clean);
+                if (p != null) dirs.Add(p.FullName);
+            }
+        }
+
+        foreach (string regDir in QueryMvsInstallDirectoriesFromRegistry())
+        {
+            dirs.Add(regDir);
+            dirs.Add(Path.Combine(regDir, "Runtime", "Win32_i86"));
+            dirs.Add(Path.Combine(regDir, "Development", "Bin", "win32"));
+        }
+
+        foreach (string dir in dirs)
+        {
+            foreach (string rel in new[] { "", "Win32_i86", "win32", "x86" })
+            {
+                try
+                {
+                    string candidate = string.IsNullOrEmpty(rel)
+                        ? Path.Combine(dir, DllName)
+                        : Path.Combine(dir, rel, DllName);
+                    if (File.Exists(candidate) && IsExplicitly32BitPe(candidate))
+                        return Path.GetFullPath(candidate);
+                }
+                catch
+                {
+                    // Ignore invalid path
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static IEnumerable<string> QueryMvsInstallDirectoriesFromRegistry()
+    {
+        var dirs = new List<string>();
+        if (!OperatingSystem.IsWindows())
+            return dirs;
+
+        string[] keys =
+        {
+            @"HKLM\SOFTWARE\MVS",
+            @"HKLM\SOFTWARE\WOW6432Node\MVS",
+            @"HKLM\SOFTWARE\Hikrobot\MVS",
+            @"HKCU\SOFTWARE\MVS"
+        };
+
+        foreach (string regKey in keys)
+        {
+            try
+            {
+                using var proc = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = "reg.exe",
+                        Arguments = $"query \"{regKey}\" /s",
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    }
+                };
+                if (!proc.Start()) continue;
+                string output = proc.StandardOutput.ReadToEnd();
+                proc.WaitForExit(1200);
+                if (string.IsNullOrWhiteSpace(output)) continue;
+
+                foreach (string rawLine in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string line = rawLine.Trim();
+                    int regIdx = line.IndexOf("REG_SZ", StringComparison.OrdinalIgnoreCase);
+                    if (regIdx < 0) continue;
+                    if (!line.Contains("Path", StringComparison.OrdinalIgnoreCase) &&
+                        !line.Contains("Dir", StringComparison.OrdinalIgnoreCase) &&
+                        !line.Contains("MVS", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string val = line[(regIdx + "REG_SZ".Length)..].Trim().Trim('"').TrimEnd('\\', '/');
+                    if (val.Length > 2 && (val[1] == ':' || val.StartsWith(@"\\")) && Directory.Exists(val))
+                        dirs.Add(val);
+                }
+            }
+            catch
+            {
+                // Registry query optional
+            }
+        }
+
+        return dirs;
     }
 
     public static bool IsMvCameraDllAvailable(

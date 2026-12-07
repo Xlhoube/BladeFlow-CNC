@@ -34,6 +34,7 @@ public interface IGtsApi
     short SetPos(short profile, int pos);
     short Update(int mask);
     short Stop(int mask, int option);
+    short HomeInit() => 0;
     short GetHomePrm(short axis, out GtsNativeBridge.THomePrm prm);
     short GoHome(short axis, ref GtsNativeBridge.THomePrm prm);
     short GetHomeStatus(short axis, out GtsNativeBridge.THomeStatus status);
@@ -62,6 +63,8 @@ public sealed class NativeGtsApi : IGtsApi
 {
     private readonly string? _hintFolder;
     private readonly IReadOnlyList<string>? _additionalTpsFolders;
+    private IntPtr _lookAheadBuf = IntPtr.Zero;
+    private int _lookAheadCapacity;
 
     public NativeGtsApi(string? profileSourceFolder = null, IEnumerable<string>? additionalTpsFolders = null)
     {
@@ -130,6 +133,13 @@ public sealed class NativeGtsApi : IGtsApi
     public short SetPos(short profile, int pos) => GtsNativeBridge.GT_SetPos(profile, pos);
     public short Update(int mask) => GtsNativeBridge.GT_Update(mask);
     public short Stop(int mask, int option) => GtsNativeBridge.GT_Stop(mask, option);
+
+    public short HomeInit()
+    {
+        try { return GtsNativeBridge.GT_HomeInit(); }
+        catch (EntryPointNotFoundException) { return 0; }
+    }
+
     public short GetHomePrm(short axis, out GtsNativeBridge.THomePrm prm) => GtsNativeBridge.GT_GetHomePrm(axis, out prm);
     public short GoHome(short axis, ref GtsNativeBridge.THomePrm prm) => GtsNativeBridge.GT_GoHome(axis, ref prm);
     public short GetHomeStatus(short axis, out GtsNativeBridge.THomeStatus status) => GtsNativeBridge.GT_GetHomeStatus(axis, out status);
@@ -140,7 +150,18 @@ public sealed class NativeGtsApi : IGtsApi
     public short SetCrdPrm(short crd, ref GtsNativeBridge.TCrdPrm crdPrm) => GtsNativeBridge.GT_SetCrdPrm(crd, ref crdPrm);
     public short CrdClear(short crd, short fifo = 0) => GtsNativeBridge.GT_CrdClear(crd, fifo);
     public short CrdSpace(short crd, out int space, short fifo = 0) => GtsNativeBridge.GT_CrdSpace(crd, out space, fifo);
-    public short InitLookAhead(short crd, short fifo, double t, double accMax, short n) => GtsNativeBridge.GT_InitLookAhead(crd, fifo, t, accMax, n, IntPtr.Zero);
+    public short InitLookAhead(short crd, short fifo, double t, double accMax, short n)
+    {
+        int cap = Math.Max((int)n, 1);
+        if (_lookAheadBuf == IntPtr.Zero || cap > _lookAheadCapacity)
+        {
+            if (_lookAheadBuf != IntPtr.Zero)
+                Marshal.FreeHGlobal(_lookAheadBuf);
+            _lookAheadBuf = Marshal.AllocHGlobal(cap * 512);
+            _lookAheadCapacity = cap;
+        }
+        return GtsNativeBridge.GT_InitLookAhead(crd, fifo, t, accMax, n, _lookAheadBuf);
+    }
     public short CrdDataFlush(short crd, short fifo = 0) => GtsNativeBridge.GT_CrdData(crd, IntPtr.Zero, fifo);
     public short LnXY(short crd, int x, int y, double synVel, double synAcc, double velEnd = 0, short fifo = 0) => GtsNativeBridge.GT_LnXY(crd, x, y, synVel, synAcc, velEnd, fifo);
     public short LnXYZ(short crd, int x, int y, int z, double synVel, double synAcc, double velEnd = 0, short fifo = 0) => GtsNativeBridge.GT_LnXYZ(crd, x, y, z, synVel, synAcc, velEnd, fifo);
